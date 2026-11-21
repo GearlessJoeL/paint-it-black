@@ -147,3 +147,17 @@ test('a structural request permits clean full-document edits and rejects newly r
   assert.equal(result.pageCount, 1);
   assert.equal((await fs.readFile(result.texPath, 'utf8')).trim(), updated.trim());
 });
+
+test('chat regeneration does not apply shifted draft bullet IDs to the master', async (t) => {
+  const draft = MASTER.replace(`\\resumeItem{${FIRST_BULLET}}\n`, '');
+  const { service } = await createFixture(t, [
+    { tailoredLatex: draft },
+    { slots: [{ id: 'B1', latex: 'Documented how to repeat seven checks.' }] },
+  ]);
+  const result = await service.runTailorJob({ ...POSTING, userPrompt: 'Remove the first bullet' });
+  await assert.rejects(service.runChatTurn({
+    ...POSTING, folderSlug: result.folderSlug, message: 'Start over from my master',
+  }), /Regenerate Fresh/);
+  assert.equal((await fs.readFile(result.texPath, 'utf8')).trim(), draft.trim());
+  assert.equal((await service.listRevisions(result.folderSlug)).length, 1);
+});

@@ -1248,6 +1248,10 @@ export class TailorService {
     // Modification or Generation path -> resolve LaTeX, compile 1-page PDF + auto-repair + archive
     const baseTexForCompile = intent === 'generate' || !hasDraft ? masterLatex : currentLatex;
     const slotsOnly = shouldUseLatexSlots(activeSlots, userMessage);
+    if (intent === 'generate' && hasDraft && (slotsOnly || !rawFullTex) &&
+        !extractCompatibleSlotUpdates(masterLatex, currentLatex)) {
+      throw new Error('The draft structure differs from the master. Use Regenerate Fresh to tailor from the master.');
+    }
     const rawTex = this.#resolveOutputLatex(baseTexForCompile, payload, { slotsOnly, emit, jobId });
 
     const isFreshGenerate = intent === 'generate' || !hasDraft;
