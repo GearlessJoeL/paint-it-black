@@ -293,6 +293,10 @@ export function needsFullLatexEdit(instruction = '') {
   return STRUCTURAL_ACTION_RE.test(text) && STRUCTURAL_TARGET_RE.test(text);
 }
 
+export function shouldUseLatexSlots(slots, instruction) {
+  return Array.isArray(slots) && slots.length > 0 && !needsFullLatexEdit(instruction);
+}
+
 export function buildTailorPrompt({
   skillDoc,
   masterFilename,
@@ -311,8 +315,7 @@ export function buildTailorPrompt({
 }) {
   const trimmedJd = String(jobDescription || '').trim().slice(0, 14_000);
   const trimmedCustom = String(userPrompt || '').trim();
-  const fullLatexMode = needsFullLatexEdit(trimmedCustom);
-  const useSlots = !fullLatexMode && Array.isArray(slots) && slots.length > 0;
+  const useSlots = shouldUseLatexSlots(slots, trimmedCustom);
   const condensedSkill = condenseSkillDoc(skillDoc);
 
   const sections = [
@@ -374,6 +377,7 @@ export function buildRepairPrompt({
   previousLatex,
   slots = [],
   compileResult,
+  preserveSlots = false,
   sessionSeeded = false,
   unified = false,
 }) {
@@ -400,7 +404,7 @@ export function buildRepairPrompt({
     );
   }
 
-  const useSlots = Array.isArray(slots) && slots.length > 0 && compileResult.ok;
+  const useSlots = slots.length > 0 && (preserveSlots || compileResult.ok);
   const sections = [
     'Fix the LaTeX/layout issues below so the resume compiles cleanly to strictly **1 page** with minimal overfull warnings.',
     '- Do NOT call tools; return ONLY raw JSON.',
@@ -437,8 +441,7 @@ export function buildFeedbackPrompt({
   polishPasses = 1,
 }) {
   const trimmedJd = String(jobDescription || '').trim().slice(0, 12_000);
-  const fullLatexMode = needsFullLatexEdit(feedback);
-  const useSlots = !fullLatexMode && Array.isArray(slots) && slots.length > 0;
+  const useSlots = shouldUseLatexSlots(slots, feedback);
   const condensedSkill = condenseSkillDoc(skillDoc);
 
   const sections = [
@@ -486,7 +489,7 @@ export function buildChatPrompt({
   sessionSeeded = false,
 }) {
   const fullLatexMode = needsFullLatexEdit(userMessage);
-  const useSlots = !fullLatexMode && Array.isArray(slots) && slots.length > 0;
+  const useSlots = shouldUseLatexSlots(slots, userMessage);
   const activeLatexSource = (hasDraft && currentLatex ? currentLatex : masterLatex).trim();
   const recentHistory = (Array.isArray(history) ? history : [])
     .slice(fullLatexMode ? -10 : -6)

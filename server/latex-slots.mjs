@@ -2,6 +2,22 @@ const IMMUTABLE_SECTION_RE =
   /^(?:education|publications?|awards?|honors?|honours?|certifications?|references?)$/i;
 
 const SKILLS_SECTION_RE = /(?:technical\s+)?skills/i;
+const REDACTION_PLACEHOLDER_RE = /\[(?:PERSON_NAME|EMAIL|ADDRESS|PHONE|SSN|CREDIT_CARD|IP_ADDRESS|REDACTED)\]/gi;
+
+export function hasNewRedactionPlaceholders(original, proposed) {
+  const counts = new Map();
+  for (const placeholder of original.replaceAll('\\_', '_').match(REDACTION_PLACEHOLDER_RE) || []) {
+    const token = placeholder.toUpperCase();
+    counts.set(token, (counts.get(token) || 0) + 1);
+  }
+  for (const placeholder of proposed.replaceAll('\\_', '_').match(REDACTION_PLACEHOLDER_RE) || []) {
+    const token = placeholder.toUpperCase();
+    const remaining = counts.get(token) || 0;
+    if (remaining === 0) return true;
+    counts.set(token, remaining - 1);
+  }
+  return false;
+}
 
 /**
  * Fix accidental double-escaped LaTeX commands from JSON output (e.g. `\\textbf` -> `\textbf`, `\%` kept valid)
@@ -209,6 +225,20 @@ export function extractLatexSlots(tex) {
     slots,
     hasSlots: slots.length > 0,
   };
+}
+
+// Accept prose from a provider's unsolicited full document only when we can map
+// every editable field back to the same entry in the original template.
+export function extractCompatibleSlotUpdates(baseTex, proposedTex) {
+  const { slots: base } = extractLatexSlots(baseTex);
+  const { slots: proposed } = extractLatexSlots(proposedTex);
+  if (!base.length || base.length !== proposed.length || base.some((slot, index) =>
+    slot.id !== proposed[index].id || slot.kind !== proposed[index].kind || slot.label !== proposed[index].label)) {
+    return null;
+  }
+  return proposed.flatMap((slot, index) => slot.content === base[index].content
+    ? []
+    : [{ id: slot.id, latex: slot.content }]);
 }
 
 /**

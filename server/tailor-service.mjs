@@ -4,7 +4,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
 import { checkLatexToolchain, compileLatex } from './latex.mjs';
-import { applyLatexSlots, extractLatexSlots, sanitizeLatexCommands } from './latex-slots.mjs';
+import {
+  applyLatexSlots,
+  extractCompatibleSlotUpdates,
+  extractLatexSlots,
+  hasNewRedactionPlaceholders,
+  sanitizeLatexCommands,
+} from './latex-slots.mjs';
 import {
   CHAT_OUTPUT_SCHEMA,
   FEEDBACK_OUTPUT_SCHEMA,
@@ -17,6 +23,7 @@ import {
   buildRepairPrompt,
   buildTailorPrompt,
   selectMasterResume,
+  shouldUseLatexSlots,
 } from './prompt-builder.mjs';
 import { buildOutputNames, resolveSafeTailoredDir } from './slug.mjs';
 
@@ -325,22 +332,42 @@ export class TailorService {
     return health;
   }
 
-  #resolveOutputLatex(baseTex, payload) {
+  #resolveOutputLatex(baseTex, payload, { slotsOnly, emit, jobId }) {
     const rawFull = cleanLatexString(payload?.tailoredLatex);
-    if (rawFull) {
+    if (rawFull && !slotsOnly) {
       assertValidLatexSkeleton(rawFull);
+      if (hasNewRedactionPlaceholders(baseTex, rawFull)) {
+        throw new Error('The model returned redacted resume details. No PDF was saved. Try regenerating from the master or using a different backend.');
+      }
       return rawFull;
     }
 
-    if (Array.isArray(payload?.slots)) {
-      const { latex } = applyLatexSlots(baseTex, payload.slots);
-      assertValidLatexSkeleton(latex);
-      return latex;
+    let updates = Array.isArray(payload?.slots) ? payload.slots : null;
+    if (slotsOnly && rawFull && !updates?.length) {
+      updates = extractCompatibleSlotUpdates(baseTex, rawFull);
+      if (!updates) {
+        throw new Error('The model changed the resume structure instead of editing its text. Try regenerating or choosing a different model.');
+      }
+    }
+    if (!updates) {
+      throw new Error('The model returned neither resume edits nor a complete LaTeX document. Try regenerating or choosing a different model.');
     }
 
-    throw new Error(
-      'Generated LaTeX is incomplete (missing \\documentclass, \\begin{document}, or \\end{document}).',
-    );
+    const baseSlots = new Map(extractLatexSlots(baseTex).slots.map((slot) => [slot.id, slot]));
+    const safeUpdates = updates.filter((update) => {
+      const before = baseSlots.get(String(update?.id || '').trim())?.content || '';
+      return !hasNewRedactionPlaceholders(before, cleanLatexString(update?.latex));
+    });
+    const { latex, appliedCount } = applyLatexSlots(baseTex, safeUpdates);
+    if (updates.length > 0 && appliedCount === 0) {
+      throw new Error('The model returned no usable resume edits. Try regenerating from the master or choosing a different model.');
+    }
+    if (safeUpdates.length < updates.length) {
+      emit('agent', { jobId, kind: 'status', text: 'Kept the original text where the model returned redacted details.' });
+    }
+
+    assertValidLatexSkeleton(latex);
+    return latex;
   }
 
   #extractApiConfig(input = {}) {
@@ -475,12 +502,34 @@ export class TailorService {
     return null;
   }
 
-  async #compileWithAutoRepair({
+  async #compileWithAutoRepair(options) {
+    const { targetDir, texPath } = options;
+    // Compile alongside the archive so relative LaTeX assets still resolve, but
+    // leave the current draft in place until its replacement compiles.
+    const buildName = `resume-build-${crypto.randomBytes(8).toString('hex')}`;
+    const texFilename = `${buildName}.tex`;
+    const buildTexPath = path.join(targetDir, texFilename);
+    try {
+      const result = await this.#compileDraft(options, texFilename, buildTexPath);
+      const pdfPath = path.join(targetDir, 'resume.pdf');
+      const logPath = path.join(targetDir, 'resume.log');
+      await fs.rename(buildTexPath, texPath);
+      await fs.rename(result.compileResult.pdfPath, pdfPath);
+      await fs.rename(result.compileResult.logPath, logPath).catch(() => {});
+      return { ...result, compileResult: { ...result.compileResult, pdfPath, logPath } };
+    } finally {
+      const files = await fs.readdir(targetDir).catch(() => []);
+      await Promise.all(files.filter((name) => name.startsWith(`${buildName}.`))
+        .map((name) => fs.rm(path.join(targetDir, name), { force: true }).catch(() => {})));
+    }
+  }
+
+  async #compileDraft({
     jobId,
     targetDir,
-    texPath,
     tailoredLatex,
     masterLatex,
+    slotsOnly,
     agent,
     sessionKey = '',
     model,
@@ -489,13 +538,13 @@ export class TailorService {
     conversationId,
     signal,
     emit,
-  }) {
+  }, texFilename, texPath) {
     let currentTex = tailoredLatex;
     await fs.writeFile(texPath, currentTex + '\n', 'utf8');
 
     let compileResult = await compileLatex({
       workDir: targetDir,
-      texFilename: 'resume.tex',
+      texFilename,
       env: this.env,
       signal,
     });
@@ -533,6 +582,7 @@ export class TailorService {
         previousLatex: currentTex,
         slots: currentSlots,
         compileResult,
+        preserveSlots: slotsOnly,
         sessionSeeded: isSeeded,
         unified: typeof agent.runUnifiedTurn === 'function',
       });
@@ -551,7 +601,11 @@ export class TailorService {
         jobId,
       });
 
-      currentTex = this.#resolveOutputLatex(currentTex, repairResult.data);
+      currentTex = this.#resolveOutputLatex(currentTex, repairResult.data, {
+        slotsOnly: slotsOnly || (compileResult.ok && currentSlots.length > 0),
+        emit,
+        jobId,
+      });
       if (Array.isArray(repairResult.data?.fixNotes)) {
         repairNotes.push(...repairResult.data.fixNotes);
       } else if (repairResult.data?.reply) {
@@ -561,7 +615,7 @@ export class TailorService {
       await fs.writeFile(texPath, currentTex + '\n', 'utf8');
       compileResult = await compileLatex({
         workDir: targetDir,
-        texFilename: 'resume.tex',
+        texFilename,
         env: this.env,
         signal,
       });
@@ -623,6 +677,7 @@ export class TailorService {
     ]);
 
     const masterSlots = extractLatexSlots(masterLatex).slots;
+    const slotsOnly = shouldUseLatexSlots(masterSlots, input.userPrompt);
     const sessionKey = String(input.sessionKey || input.sourceUrl || '').trim() || jobId;
     const polishPasses = input.fastMode === false ? 2 : 1;
     const prompt = buildTailorPrompt({
@@ -677,7 +732,7 @@ export class TailorService {
         input.jobTitle ||
         'Role',
     ).trim();
-    let tailoredLatex = this.#resolveOutputLatex(masterLatex, payload);
+    let tailoredLatex = this.#resolveOutputLatex(masterLatex, payload, { slotsOnly, emit, jobId });
 
     const names = buildOutputNames(companyName, jobTitle);
     const { targetDir } = resolveSafeTailoredDir(resumeRepoDir, names.folderSlug);
@@ -696,8 +751,6 @@ export class TailorService {
       missingKeywords: payload.missingKeywords,
       jobDescription,
     });
-    await fs.writeFile(jobMdPath, jobMd, 'utf8');
-
     emit('stage', {
       jobId,
       step: 'compile',
@@ -711,6 +764,7 @@ export class TailorService {
       texPath,
       tailoredLatex,
       masterLatex,
+      slotsOnly,
       agent,
       sessionKey,
       model: input.model || '',
@@ -725,6 +779,7 @@ export class TailorService {
     const { compileResult, attempts, repairNotes } = compiled;
 
     await fs.copyFile(compileResult.pdfPath, namedPdfPath);
+    await fs.writeFile(jobMdPath, jobMd, 'utf8');
 
     const completedAt = new Date().toISOString();
     const snapshot = await this.#saveRevisionSnapshot({
@@ -898,6 +953,7 @@ export class TailorService {
     const sessionKey = String(input.sessionKey || folderSlug).trim();
     const polishPasses = input.fastMode === false ? 2 : 1;
     const activeSlots = extractLatexSlots(mode === 'iterate' ? currentLatex : masterLatex).slots;
+    const slotsOnly = shouldUseLatexSlots(activeSlots, feedback);
     const prompt =
       mode === 'iterate'
         ? buildFeedbackPrompt({
@@ -948,7 +1004,7 @@ export class TailorService {
     });
 
     const payload = agentResult.data;
-    let tailoredLatex = this.#resolveOutputLatex(mode === 'iterate' ? currentLatex : masterLatex, payload);
+    let tailoredLatex = this.#resolveOutputLatex(mode === 'iterate' ? currentLatex : masterLatex, payload, { slotsOnly, emit, jobId });
 
     emit('stage', {
       jobId,
@@ -963,6 +1019,7 @@ export class TailorService {
       texPath,
       tailoredLatex,
       masterLatex,
+      slotsOnly,
       agent,
       sessionKey,
       model: input.model || '',
@@ -1190,7 +1247,8 @@ export class TailorService {
 
     // Modification or Generation path -> resolve LaTeX, compile 1-page PDF + auto-repair + archive
     const baseTexForCompile = intent === 'generate' || !hasDraft ? masterLatex : currentLatex;
-    const rawTex = this.#resolveOutputLatex(baseTexForCompile, payload);
+    const slotsOnly = shouldUseLatexSlots(activeSlots, userMessage);
+    const rawTex = this.#resolveOutputLatex(baseTexForCompile, payload, { slotsOnly, emit, jobId });
 
     const isFreshGenerate = intent === 'generate' || !hasDraft;
     const companyName = String(
@@ -1246,17 +1304,6 @@ export class TailorService {
       }
     }
 
-    if (isFreshGenerate || !existingJobMd) {
-      const jobMd = buildJobMarkdown({
-        companyName,
-        jobTitle,
-        sourceUrl,
-        extractedKeywords: payload.extractedKeywords,
-        jobDescription,
-      });
-      await fs.writeFile(jobMdPath, jobMd, 'utf8');
-    }
-
     emit('stage', {
       jobId,
       step: 'compile',
@@ -1270,6 +1317,7 @@ export class TailorService {
       texPath,
       tailoredLatex: rawTex,
       masterLatex,
+      slotsOnly,
       agent,
       sessionKey,
       model: input.model || '',
@@ -1282,6 +1330,16 @@ export class TailorService {
 
     const { tailoredLatex, compileResult, attempts, repairNotes } = compiled;
     await fs.copyFile(compileResult.pdfPath, namedPdfPath);
+    if (isFreshGenerate || !existingJobMd) {
+      const jobMd = buildJobMarkdown({
+        companyName,
+        jobTitle,
+        sourceUrl,
+        extractedKeywords: payload.extractedKeywords,
+        jobDescription,
+      });
+      await fs.writeFile(jobMdPath, jobMd, 'utf8');
+    }
 
     const completedAt = new Date().toISOString();
     const snapshot = await this.#saveRevisionSnapshot({

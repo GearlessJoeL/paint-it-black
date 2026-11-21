@@ -4,10 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
-import { loadConfig } from '../config.mjs';
 import { createCompanionServer } from '../index.mjs';
 
-const FALLBACK_SAMPLE_TEX = `\\documentclass[11pt,letterpaper]{article}
+const SLOTLESS_SAMPLE_TEX = `\\documentclass[11pt,letterpaper]{article}
 \\begin{document}
 \\section*{Highlights of Qualifications}
 Backend engineer experienced in Go, Kubernetes, and distributed systems.
@@ -34,13 +33,8 @@ function parseSseStream(rawText) {
 }
 
 test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, and serves PDF', async () => {
-  const configuredRepo = loadConfig().resumeRepoDir;
-  const masterTex = await fs
-    .readFile(path.join(configuredRepo, 'resume.tex'), 'utf8')
-    .catch(() => FALLBACK_SAMPLE_TEX);
-  const skillDoc = await fs
-    .readFile(path.join(configuredRepo, 'SKILL.md'), 'utf8')
-    .catch(() => '# Resume Tailoring Rules\nKeep resume strictly to 1 page.\n');
+  const masterTex = SLOTLESS_SAMPLE_TEX;
+  const skillDoc = '# Resume Tailoring Rules\nKeep resume strictly to 1 page.\n';
 
   const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-tailor-server-test-'));
   const tmpRevs = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-tailor-revs-test-'));
