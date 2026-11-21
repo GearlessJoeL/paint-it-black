@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crisp PNG icons (16, 48, 128) for the Resume Tailor Chrome extension."""
+"""Generate Paint It Black's Chrome extension icons at 16, 48, and 128 px."""
 
 import os
 from pathlib import Path
@@ -17,13 +17,13 @@ def render_icon(size: int) -> Image.Image:
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # Background rounded square (deep slate indigo)
+    # Matte black tile behind the warm ivory document.
     pad = max(2, s // 16)
     radius = s // 4
     draw.rounded_rectangle(
         [pad, pad, s - pad, s - pad],
         radius=radius,
-        fill=(24, 52, 92, 255),
+        fill=(24, 23, 21, 255),
     )
 
     # Document page silhouette inside
@@ -34,7 +34,7 @@ def render_icon(size: int) -> Image.Image:
     fold = int(s * 0.14)
     doc_radius = max(2, s // 24)
 
-    # White document body with folded top-right corner
+    # Ivory document body with folded top-right corner
     doc_poly = [
         (doc_l, doc_t),
         (doc_r - fold, doc_t),
@@ -42,7 +42,7 @@ def render_icon(size: int) -> Image.Image:
         (doc_r, doc_b),
         (doc_l, doc_b),
     ]
-    draw.polygon(doc_poly, fill=(248, 250, 252, 255))
+    draw.polygon(doc_poly, fill=(250, 246, 234, 255))
 
     # Folded corner accent
     fold_poly = [
@@ -50,7 +50,7 @@ def render_icon(size: int) -> Image.Image:
         (doc_r - fold, doc_t + fold),
         (doc_r, doc_t + fold),
     ]
-    draw.polygon(fold_poly, fill=(147, 197, 253, 255))
+    draw.polygon(fold_poly, fill=(184, 173, 151, 255))
 
     # Resume lines inside document
     line_l = int(s * 0.34)
@@ -59,7 +59,7 @@ def render_icon(size: int) -> Image.Image:
     draw.rounded_rectangle(
         [line_l, int(s * 0.34), int(s * 0.56), int(s * 0.34) + line_h],
         radius=max(1, line_h // 2),
-        fill=(37, 99, 235, 255),
+        fill=(41, 39, 34, 255),
     )
     # Content lines
     for y_frac, x_end in [(0.47, 0.66), (0.58, 0.62), (0.69, 0.54)]:
@@ -67,7 +67,7 @@ def render_icon(size: int) -> Image.Image:
         draw.rounded_rectangle(
             [line_l, y, int(s * x_end), y + max(2, int(s * 0.045))],
             radius=max(1, int(s * 0.022)),
-            fill=(100, 116, 139, 255),
+            fill=(112, 106, 95, 255),
         )
 
     # Four-point AI sparkle badge in bottom-right corner
@@ -85,7 +85,7 @@ def render_icon(size: int) -> Image.Image:
         (cx - r_outer, cy),
         (cx - r_inner, cy - r_inner),
     ]
-    draw.polygon(sparkle, fill=(56, 189, 248, 255))
+    draw.polygon(sparkle, fill=(168, 157, 134, 255))
 
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
