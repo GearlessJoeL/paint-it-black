@@ -111,4 +111,5 @@ flowchart TD
 - [Setup skill for AI agents](.agents/skills/paint-it-black-setup/SKILL.md)
 - [Fictional computer science resume sample](resume-sample/)
 
-Inspired by [Resume Matcher](https://github.com/srbhr/Resume-Matcher).
+Inspired by [Resume Matcher](https://github.com/srbhr/Resume-Matcher) and
+[Reactive Resume](https://github.com/reactive-resume/reactive-resume).
