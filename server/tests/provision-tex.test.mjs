@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { ensureTex, tinyTexAsset, verifyTexArchive, missingLatexFile, texPackagesForFile } from '../../scripts/provision-tex.mjs';
 
-async function fixture(t, { missingPackage = false, failInstall = false, oldRemoteYear = false } = {}) {
+async function fixture(t, { missingPackage = false, failInstall = false, oldRemoteYear = false, xetexExit } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-it-black-tex-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const home = path.join(dir, "Home & user's data");
@@ -15,7 +15,9 @@ async function fixture(t, { missingPackage = false, failInstall = false, oldRemo
   const source = path.join(dir, 'bundle', 'TinyTeX');
   const texBin = path.join(source, 'bin', 'test-platform');
   await fs.mkdir(texBin, { recursive: true });
-  for (const tool of ['pdflatex', 'tlmgr']) await fs.writeFile(path.join(texBin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const tools = ['pdflatex', 'tlmgr'];
+  if (xetexExit !== undefined) tools.push('xetex', 'fmtutil-sys');
+  for (const tool of tools) await fs.writeFile(path.join(texBin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const archive = path.join(dir, 'fixture.tar.gz');
   const pack = spawnSync('/usr/bin/tar', ['-czf', archive, '-C', path.dirname(source), 'TinyTeX'], { encoding: 'utf8' });
   assert.equal(pack.status, 0, pack.stderr);
@@ -44,7 +46,29 @@ async function fixture(t, { missingPackage = false, failInstall = false, oldRemo
       await fs.writeFile(path.join(out, 'paint-it-black-preflight.pdf'), '%PDF-1.7\nfixture');
       return { code: 0, output: 'Output written on paint-it-black-preflight.pdf (1 page, 24 bytes).' };
     }
+    if (path.basename(binary) === 'xetex') {
+      assert.deepEqual(args, ['--version']);
+      return { code: xetexExit, output: '' };
+    }
+    if (path.basename(binary) === 'fmtutil-sys') {
+      const root = path.resolve(path.dirname(binary), '../..');
+      assert.equal(options.env.TEXMFHOME, path.join(root, 'texmf-local'));
+      assert.equal(options.env.TEXMFSYSCONFIG, path.join(root, 'texmf-config'));
+      assert.equal(args[0], '--disablefmt');
+      const config = path.join(options.env.TEXMFSYSCONFIG, 'web2c', 'fmtutil.cnf');
+      const format = args[1].split('/')[0];
+      const current = await fs.readFile(config, 'utf8').catch(() => '');
+      if (current.includes(`#! ${format} xetex `)) return { code: 0, output: 'Already disabled.' };
+      await fs.mkdir(path.dirname(config), { recursive: true });
+      await fs.appendFile(config, `#! ${format} xetex language.dat -etex ${format}.ini\n`);
+      return { code: 1, output: 'Saved.' };
+    }
     assert.equal(path.basename(binary), 'tlmgr');
+    if (xetexExit === 127) {
+      const config = await fs.readFile(path.join(options.env.TEXMFSYSCONFIG, 'web2c', 'fmtutil.cnf'), 'utf8');
+      assert.match(config, /^#! xetex xetex /m);
+      assert.match(config, /^#! xelatex xetex /m);
+    }
     if (oldRemoteYear && args[1] === 'https://mirrors.ctan.org/systems/texlive/tlnet') {
       return { code: 1, output: 'tlmgr: Local TeX Live (2026) is older than remote repository (2027).' };
     }
@@ -95,6 +119,26 @@ test('fresh setup prepares portable TeX, resolves template packages, and atomica
   assert.deepEqual(repeated, result);
   assert.equal(f.downloads(), 1);
   assert.deepEqual((await fs.readdir(path.join(f.dataDir, 'runtime'))).sort(), ['tex']);
+});
+
+test('managed TinyTeX skips unavailable XeTeX formats before package setup on a minimal host', async (t) => {
+  const f = await fixture(t, { xetexExit: 127 });
+  const result = await ensureTex(f.options);
+  assert.ok(result.managed);
+  assert.ok(f.calls.some((call) => call.args.includes('--self')));
+  const config = path.join(f.dataDir, 'runtime', 'tex', 'texmf-config', 'web2c', 'fmtutil.cnf');
+  const original = await fs.readFile(config, 'utf8');
+  assert.match(original, /^#! xetex xetex /m);
+  assert.match(original, /^#! xelatex xetex /m);
+  assert.deepEqual(await ensureTex(f.options), result);
+  assert.equal(await fs.readFile(config, 'utf8'), original);
+});
+
+test('managed TinyTeX leaves working XeTeX enabled', async (t) => {
+  const f = await fixture(t, { xetexExit: 0 });
+  assert.ok((await ensureTex(f.options)).managed);
+  assert.ok(f.calls.some((call) => path.basename(call.binary) === 'xetex'));
+  assert.ok(!f.calls.some((call) => path.basename(call.binary) === 'fmtutil-sys'));
 });
 
 test('a working existing compiler is reused after preflight without modifying it or downloading', async (t) => {

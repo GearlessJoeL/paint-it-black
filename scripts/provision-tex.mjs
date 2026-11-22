@@ -195,6 +195,39 @@ async function managedPreflight(texBin, templatePath, env, run, log, manager = {
   throw new Error('The resume needs more LaTeX packages than setup could resolve. Rerun setup to continue.');
 }
 
+async function prepareManagedTexEnvironment(texBin, env, run) {
+  const xetex = path.join(texBin, 'xetex');
+  if (!await executable(xetex)) return env;
+  const probe = await run(xetex, ['--version'], { env: withTexBin(texBin, env), timeoutMs: 10_000 });
+  if (probe.code === 0) return env;
+
+  // tlmgr rebuilds formats during package updates. A minimal Linux host can
+  // run pdfLaTeX even when the bundled XeTeX needs unavailable shared libraries.
+  const root = path.resolve(texBin, '../..');
+  const texConfig = path.join(root, 'texmf-config');
+  const texLocal = path.join(root, 'texmf-local');
+  const managedEnv = {
+    ...env, TEXMFHOME: texLocal, TEXMFLOCAL: texLocal,
+    TEXMFSYSCONFIG: texConfig, TEXMFSYSVAR: path.join(root, 'texmf-var'),
+  };
+  const formats = ['xetex', 'xelatex'];
+  const fmtutil = path.join(texBin, 'fmtutil-sys');
+  for (const format of formats) {
+    const result = await run(fmtutil, ['--disablefmt', `${format}/xetex`], {
+      env: withTexBin(texBin, managedEnv), timeoutMs: 30_000,
+    });
+    // fmtutil returns 1 when it saves a change and 0 when already disabled.
+    if (![0, 1].includes(result.code)) {
+      throw new Error(`Could not configure managed TinyTeX to skip ${format}. ${result.output.slice(-800)}`);
+    }
+  }
+  const config = await fs.readFile(path.join(texConfig, 'web2c', 'fmtutil.cnf'), 'utf8').catch(() => '');
+  if (!formats.every((format) => new RegExp(`^#!\\s+${format}\\s+xetex\\s`, 'm').test(config))) {
+    throw new Error('Could not verify that unavailable XeTeX formats were disabled in managed TinyTeX.');
+  }
+  return managedEnv;
+}
+
 async function existingTexBins(env, managedRoot) {
   const home = env.HOME || os.homedir();
   const candidates = (env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.resolve(dir));
@@ -238,7 +271,8 @@ export async function ensureTex({
       if ((await preflight(managedBin, templatePath, env, run)).ok) return { texBin: managedBin, managed: false };
       throw new Error(`The existing TeX directory at ${target} is not managed by Paint It Black and was left unchanged.`);
     }
-    await managedPreflight(managedBin, templatePath, env, run, log);
+    const managedEnv = await prepareManagedTexEnvironment(managedBin, env, run);
+    await managedPreflight(managedBin, templatePath, managedEnv, run, log);
     return { texBin: managedBin, managed: true };
   }
 
@@ -273,12 +307,13 @@ export async function ensureTex({
     }
     if (!texBin) throw new Error('TinyTeX archive contains no usable pdfLaTeX compiler.');
     log('Preparing LaTeX resume packages…');
+    const managedEnv = await prepareManagedTexEnvironment(texBin, env, run);
     const manager = { repository: REPOSITORY };
     for (const args of [['update', '--self'], ['install', ...REQUIRED_PACKAGES]]) {
-      const result = await tlmgrCommand(texBin, args, env, run, manager);
+      const result = await tlmgrCommand(texBin, args, managedEnv, run, manager);
       if (result.code !== 0) throw new Error(`TinyTeX package preparation failed. ${result.output.slice(-1200)}`);
     }
-    await managedPreflight(texBin, templatePath, env, run, log, manager);
+    await managedPreflight(texBin, templatePath, managedEnv, run, log, manager);
     await fs.writeFile(path.join(extractedRoot, OWNER_MARKER), JSON.stringify({ release: asset.release, sha256: asset.sha256, repository: manager.repository }) + '\n');
     // Never remove another TeX installation; an incomplete owned destination
     // needs an explicit repair rather than silently overwriting arbitrary data.
