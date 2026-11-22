@@ -3,6 +3,12 @@
 Tailor your resume to the job posting open in Chrome. Generate a draft in the
 side panel, refine it in chat, and save a one-page PDF.
 
+## Why "Paint It Black"?
+
+I got tired of rewriting the same LaTeX bullets for every job posting. I already
+had AI tools I liked, so I built Paint It Black to use them in Chrome without
+another subscription. The name is a nod to the Rolling Stones' *Paint It, Black*.
+
 ![Paint It Black workflow: open a job posting, generate, edit, and save a resume](docs/screenshots/sidepanel-workflow.gif)
 
 *Demo with a fictional resume and job posting. AI wait times are shortened.*
