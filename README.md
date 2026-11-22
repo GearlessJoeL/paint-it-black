@@ -13,6 +13,13 @@ another subscription. The name is a nod to the Rolling Stones' *Paint It, Black*
 
 *Demo with a fictional resume and job posting. AI wait times are shortened.*
 
+<details>
+<summary>See the full PDF preview</summary>
+
+![One-page PDF from the fictional resume demo](docs/screenshots/resume-preview.png)
+
+</details>
+
 ## Get started
 
 Paint It Black works on macOS, Linux, and Windows with WSL2. You'll need Chrome,
@@ -25,6 +32,13 @@ your own PDF or self-contained LaTeX resume, and one of these AI backends:
 2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked**. Choose the `extension` folder printed by setup. For Windows Chrome, open the WSL folder through `\\wsl.localhost\<Distro>\`.
 3. In the setup page, choose your AI backend and import your resume. A PDF is converted to editable LaTeX. A `.tex` file is compiled locally.
 
+<details>
+<summary>See the setup screenshot</summary>
+
+![First-run setup in an earlier demo profile](docs/screenshots/onboarding.png)
+
+</details>
+
 ## Tailor a resume
 
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
@@ -32,6 +46,21 @@ Review the draft, ask for edits in the sidebar, and click **Save PDF** when it's
 
 Drafts are archived on your computer. AI requests send the relevant resume content
 and job description to the backend you choose.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Posting["Job posting in Chrome"] --> Panel["Side panel"]
+    Panel <-->|"Local HTTP"| Companion["Local companion · port 8787"]
+    Panel -. Wake when needed .-> Wake["Chrome Native Messaging"]
+    Wake -.-> Companion
+    Master["Master resume and tailoring rules"] --> Companion
+    Companion <-->|"Prompt and edits"| AI["Selected AI agent or API"]
+    Companion --> Compile["Compile with LaTeX"]
+    Compile --> Archive["Local PDF and revision history"]
+    Archive -->|"PDF via companion"| Preview["Chrome preview and Save PDF"]
+```
 
 ## Resources
 
