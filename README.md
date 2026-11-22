@@ -5,6 +5,8 @@ side panel, refine it in chat, and save a one-page PDF.
 
 ## Why "Paint It Black"?
 
+> *"I see a red door and I want it painted black / No colors anymore, I want them to turn black."* — The Rolling Stones
+
 I got tired of rewriting the same LaTeX bullets for every job posting. I already
 had AI tools I liked, so I built Paint It Black to use them in Chrome without
 another subscription. The name is a nod to the Rolling Stones' *Paint It, Black*.
