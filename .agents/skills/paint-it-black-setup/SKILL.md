@@ -15,11 +15,22 @@ bash scripts/setup.sh
 
 The [installer](../../../scripts/setup.sh) reuses or prepares Node and LaTeX, validates a local compile, copies the companion to a stable per-user directory, and registers background startup. Keep the existing app data directory on upgrades so configured resumes and archives stay available. Setup can restart the companion, so wait for any active import or generation to finish before rerunning it.
 
-For provisioning without changing login services, use `bash scripts/setup.sh --prepare-only`. This still installs the companion files and does not start the service.
+To provision the runtime and companion files without registering or starting the service, run:
+
+```bash
+bash scripts/setup.sh --prepare-only
+```
 
 ## Finish in Chrome
 
-1. In `chrome://extensions`, enable **Developer mode** and choose **Load unpacked**. Use the `extension` directory printed by setup, normally `~/.local/share/paint-it-black/companion/extension`. On Windows, convert the printed WSL path with `wslpath -w` and use it in Windows Chrome. For an extension already loaded from that directory, click **Reload** after an upgrade.
+1. In `chrome://extensions`, enable **Developer mode** and choose **Load unpacked**. Use the `extension` directory printed by setup, normally `~/.local/share/paint-it-black/companion/extension`. For an extension already loaded from that directory, click **Reload** after an upgrade.
+
+   On Windows, substitute the printed WSL path and use the result in Windows Chrome.
+
+   ```bash
+   wslpath -w '/path/printed/by/setup/extension'
+   ```
+
 2. In the setup page, choose the user's backend. The user signs in to their chosen CLI or enters their API key directly in Chrome. An existing local model endpoint can also be used. The installer does not configure provider credentials.
 3. If no resume is configured, have the user select their own text-based PDF or self-contained LaTeX file. PDF conversion sends extracted text to the selected backend. LaTeX import compiles locally without AI conversion. Review the one-page import in Chrome. The bundled sample is fictional and is only used for setup preflight unless the user explicitly selects it.
 
@@ -33,7 +44,19 @@ curl -fsS --max-time 45 http://127.0.0.1:8787/api/health
 curl -fsS --max-time 5 http://127.0.0.1:8787/api/setup/status
 ```
 
-- **Ping fails.** On macOS, inspect `launchctl print "gui/$(id -u)/com.local.resume_tailor.server"` and `~/Library/Logs/resume-tailor/server.log`. On Linux or WSL with a user systemd session, inspect `systemctl --user status resume-tailor.service`. WSL without a user systemd session uses Windows Startup and a keepalive launcher with logs at `~/.local/state/resume-tailor/server.log`. If the port is occupied, identify the listener before stopping or replacing any process.
+- **Ping fails.** On macOS, check the service and `~/Library/Logs/resume-tailor/server.log`.
+
+  ```bash
+  launchctl print "gui/$(id -u)/com.local.resume_tailor.server"
+  ```
+
+  On Linux or WSL with a user systemd session, check the user service.
+
+  ```bash
+  systemctl --user status resume-tailor.service
+  ```
+
+  WSL without a user systemd session uses Windows Startup and a keepalive launcher with logs at `~/.local/state/resume-tailor/server.log`. If the port is occupied, identify the listener before stopping or replacing any process.
 - **Ping works but Chrome is offline.** Check the companion URL and click **Reconnect**. Verify Chrome was loaded from the installed extension path. If Native Messaging registration failed, use the [installer's platform-specific registrations](../../../scripts/install-autostart.sh) to diagnose the issue. A successful ping confirms a listener, while startup registration is verified separately.
 - **LaTeX or an AI backend is missing.** Check `latex.installed` and the selected backend in `/api/health`. Use installer output for missing TeX. After installing or signing in to a CLI on the companion's OS, click **Reconnect** to refresh its availability and models. For API backends using a key stored in Chrome, verify readiness in the side panel because the health endpoint cannot see that key.
 - **Resume still required.** `/api/setup/status` reports `resumeConfigured`. If false on a new install, finish the user-selected import. If an existing resume disappeared, check its configured location before importing a replacement. Keep the original resume and local archive intact.

@@ -38,16 +38,28 @@ git clone https://github.com/GearlessJoeL/paint-it-black.git
 cd paint-it-black
 ```
 
-From the project folder, run `bash scripts/setup.sh`. On Windows, run it inside
-WSL2. On macOS, you can also open `Setup.command`. The installer prepares Node.js
-and LaTeX and sets up the companion to start automatically.
+Run the installer from the project folder. On Windows, run it inside WSL2. On
+macOS, you can also open `Setup.command`.
+
+```bash
+bash scripts/setup.sh
+```
+
+The installer prepares Node.js and LaTeX and sets up the companion to start
+automatically.
 
 ### 2. Load Paint It Black in Chrome
 
 Open `chrome://extensions`, turn on **Developer mode**, and click **Load unpacked**.
-Select the `extension` folder printed by the installer. On Windows, run
-`wslpath -w` on that folder path inside WSL2 to get the path for Chrome's folder
-picker. Pin Paint It Black to your toolbar for easy access.
+Select the `extension` folder printed by the installer. On Windows, replace the
+example path below with the printed path, run the command inside WSL2, and paste
+the result into Chrome's folder picker.
+
+```bash
+wslpath -w '/path/printed/by/setup/extension'
+```
+
+Pin Paint It Black to your toolbar for easy access.
 
 ### 3. Choose your backend and import your resume
 
