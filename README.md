@@ -26,15 +26,43 @@ dropped Simplify and built Paint It Black to use them right in Chrome.
 
 ## Get started
 
-Paint It Black works on macOS, Linux, and Windows with WSL2. You'll need Chrome,
-your own PDF or self-contained LaTeX resume, and one of these AI backends:
+You'll need Chrome, your own resume, and one AI backend. Setup runs on macOS,
+Linux, and Windows with WSL2.
 
-- A signed-in local agent: Codex, Claude Code, or Antigravity.
-- An API key for OpenAI, OpenRouter, Anthropic, or Gemini, or a local model endpoint such as Ollama.
+### 1. Install the local companion
 
-1. Clone or download this repo. On macOS, open `Setup.command`. On Linux or inside WSL2, run `bash scripts/setup.sh` from the project folder. Setup prepares Node.js and LaTeX and starts the local companion.
-2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked**. Choose the `extension` folder printed by setup. For Windows Chrome, open the WSL folder through `\\wsl.localhost\<Distro>\`.
-3. In the setup page, choose your AI backend and import your resume. A PDF is converted to editable LaTeX. A `.tex` file is compiled locally.
+Use **Code → Download ZIP** and extract the project, or clone it and open the folder:
+
+```bash
+git clone https://github.com/GearlessJoeL/paint-it-black.git
+cd paint-it-black
+```
+
+From the project folder, run `bash scripts/setup.sh`. On Windows, run it inside
+WSL2. On macOS, you can also open `Setup.command`. The installer prepares Node.js
+and LaTeX and sets up the companion to start automatically.
+
+### 2. Load Paint It Black in Chrome
+
+Open `chrome://extensions`, turn on **Developer mode**, and click **Load unpacked**.
+Select the `extension` folder printed by the installer. On Windows, run
+`wslpath -w` on that folder path inside WSL2 to get the path for Chrome's folder
+picker. Pin Paint It Black to your toolbar for easy access.
+
+### 3. Choose your backend and import your resume
+
+In the extension's setup tab, choose how to run the AI:
+
+- **Local agent:** Install and sign in to Codex, Claude Code, or Antigravity on the system running the companion. Then select it in Chrome.
+- **API key:** Choose **API key / local endpoint**, select OpenAI, OpenRouter, Anthropic, or Gemini, and paste your key. The **Model** field can use the provider default or a model ID you enter.
+- **Local endpoint:** Select **Local endpoint** and enter the server URL and model ID for a running service such as Ollama, LM Studio, or vLLM.
+
+Choose a text-based PDF or self-contained `.tex` file and click **Import my resume**.
+A PDF sends its extracted text to the selected backend for conversion to editable
+LaTeX. A `.tex` file compiles locally. Click **Review imported PDF** to check the
+one-page result before you start tailoring.
+
+If the setup tab opened before the installer finished, click **Reconnect**.
 
 <details>
 <summary>See the setup screenshot</summary>
