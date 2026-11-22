@@ -796,6 +796,7 @@ export class TailorService {
         matchedKeywords: payload.matchedKeywords,
         missingKeywords: payload.missingKeywords,
         changeSummary: payload.changeSummary,
+        impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : [],
       },
     });
 
@@ -829,6 +830,7 @@ export class TailorService {
       matchedKeywords: Array.isArray(payload.matchedKeywords) ? payload.matchedKeywords : [],
       missingKeywords: Array.isArray(payload.missingKeywords) ? payload.missingKeywords : [],
       changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
+      impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : [],
       usage: agentResult.usage || null,
       activeVersion: snapshot.version,
       revisions: snapshot.revisions,
@@ -1050,6 +1052,7 @@ export class TailorService {
         matchedKeywords: payload.matchedKeywords || existingMeta.matchedKeywords || [],
         missingKeywords: payload.missingKeywords || existingMeta.missingKeywords || [],
         changeSummary: payload.changeSummary || [],
+        impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : existingMeta.impactGaps || [],
       },
     });
 
@@ -1089,6 +1092,9 @@ export class TailorService {
         ? payload.missingKeywords
         : existingMeta.missingKeywords || [],
       changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
+      impactGaps: Array.isArray(payload.impactGaps)
+        ? payload.impactGaps
+        : existingMeta.impactGaps || [],
       usage: agentResult.usage || null,
       activeVersion: snapshot.version,
       revisions: snapshot.revisions,
@@ -1401,6 +1407,9 @@ export class TailorService {
         ? payload.missingKeywords
         : existingMeta.missingKeywords || [],
       changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
+      impactGaps: Array.isArray(payload.impactGaps)
+        ? payload.impactGaps
+        : existingMeta.impactGaps || [],
       usage: agentResult.usage || null,
       activeVersion: snapshot.version,
       revisions: snapshot.revisions,

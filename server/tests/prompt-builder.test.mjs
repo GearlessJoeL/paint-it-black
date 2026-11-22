@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractLatexSlots } from '../latex-slots.mjs';
 import { buildChatPrompt, buildTailorPrompt } from '../prompt-builder.mjs';
+import { extractLatexSlots } from '../latex-slots.mjs';
+
+test('commented-out resume bullets do not create editable B slot IDs', () => {
+  const tex = String.raw`\begin{document}
+\section{Experience}
+\resumeSubheading{Active}{2026}{Engineer}{City}
+\resumeItemListStart
+\resumeItem{Built the visible feature.}
+% \resumeItem{This comment is hidden.}
+\resumeItemListEnd
+\end{document}`;
+  const slots = extractLatexSlots(tex).slots;
+  assert.deepEqual(slots.map((slot) => slot.id), ['B1']);
+});
 
 test('slot generation sees fixed qualifications and project context while only bullets remain editable', () => {
   const masterLatex = String.raw`\begin{document}
@@ -30,6 +43,8 @@ Reference Contact
     assert.match(prompt, /\[B1\][^\n]+Ticket Board[^\n]+Team course project/);
     assert.match(prompt, /\[B2\][^\n]+CI Sandbox[^\n]+Docker/);
     assert.match(prompt, /LOCKED QUALIFICATIONS[^]*B\.S\. in Computer Science[^]*Coursework: Databases and Operating Systems/);
+    assert.match(prompt, /impactGaps[^]*Return \[\] when impact evidence is sufficient/);
     assert.doesNotMatch(prompt, /jane\.doe@example\.com|Reference Contact/);
   }
 });
+
