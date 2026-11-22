@@ -746,6 +746,16 @@
     border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
   }
 
+  .msg-impact {
+    font-size: 11.5px;
+    line-height: 1.42;
+    color: var(--text-secondary);
+    background-color: var(--bg-subtle);
+    border-inline-start: 2px solid var(--brand);
+    padding: 6px 8px;
+    border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  }
+
   /* Chat Composer */
   .chat-composer {
     padding: 9px 12px 10px;

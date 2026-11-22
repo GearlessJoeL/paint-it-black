@@ -59,7 +59,7 @@ const state = {
   activeAbortController: null,
   lastResult: null,
   viewingVersion: null,
-  messages: [], // { role: 'user'|'assistant', text, intent?, result?, missingKeywords? }
+  messages: [], // { role: 'user'|'assistant', text, intent?, result?, missingKeywords?, impactGaps? }
   navDebounceTimer: null,
   navRetryTimer: null,
   navCheckSeq: 0,
@@ -1188,6 +1188,16 @@ function createMessageElement(msg) {
     wrap.append(gaps);
   }
 
+  if (Array.isArray(msg.impactGaps) && msg.impactGaps.length > 0) {
+    const impact = document.createElement('p');
+    impact.className = 'msg-impact';
+    const categories = msg.impactGaps.slice(0, 3).join(', ').replace(/, ([^,]*)$/, ' or $1');
+    impact.textContent =
+      `The top matching experiences are included. If you have evidence of ${categories} in any of them, ` +
+      'let me know and I’ll update the bullets or replace a less-relevant bullet.';
+    wrap.append(impact);
+  }
+
   if (msg.intent === 'error') {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
@@ -1555,6 +1565,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       text: summaryText,
       result: donePayload,
       missingKeywords: donePayload.missingKeywords || [],
+      impactGaps: donePayload.impactGaps || [],
     });
     renderChatThread();
     await persistActiveSession();
@@ -1792,6 +1803,7 @@ async function openHistoryDraft(folderSlug) {
         text: `Loaded \`${details.pdfFilename}\` (v${state.viewingVersion}). Ask any question about it or tell me what to change.`,
         result: details,
         missingKeywords: details.missingKeywords || [],
+        impactGaps: details.impactGaps || [],
       },
     ];
     renderChatThread();

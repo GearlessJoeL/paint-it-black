@@ -11,8 +11,29 @@ import { pathToFileURL } from 'node:url';
 const RELEASE = 'v2026.11';
 const RELEASE_URL = `https://github.com/rstudio/tinytex-releases/releases/download/${RELEASE}`;
 const REPOSITORY = 'https://mirrors.ctan.org/systems/texlive/tlnet';
+const FALLBACK_REPOSITORIES = [
+  'https://muug.ca/mirror/ctan/systems/texlive/tlnet',
+  'https://mirror.las.iastate.edu/tex-archive/systems/texlive/tlnet',
+  'https://ftp.fau.de/ctan/systems/texlive/tlnet',
+];
 const OWNER_MARKER = '.paint-it-black-managed-tex.json';
-const REQUIRED_PACKAGES = ['extsizes', 'preprint', 'titlesec', 'enumitem', 'fancyhdr', 'babel-english', 'setspace'];
+const REQUIRED_PACKAGES = [
+  'extsizes',
+  'preprint',
+  'titlesec',
+  'enumitem',
+  'fancyhdr',
+  'babel-english',
+  'setspace',
+  'charter',
+  'fira',
+  'fontaxes',
+  'roboto',
+  'noto',
+  'sourcesans',
+  'ly1',
+  'cormorantgaramond',
+];
 const ASSETS = {
   darwin: ['TinyTeX-1-darwin-v2026.11.tar.xz', '9416a257c4caea2f82351fa2f89252b8bd75dceeb0ce6e442d25530b1922a02d'],
   'linux-x64': ['TinyTeX-1-linux-x86_64-v2026.11.tar.xz', '5b75befa848deae702ae6fa12ff0eef3f110d7e4e2a979ae99f101eba3c9c70d'],
@@ -126,17 +147,27 @@ async function preflight(texBin, templatePath, env, run) {
 }
 
 async function tlmgrCommand(texBin, args, env, run, manager) {
-  const invoke = () => run(path.join(texBin, 'tlmgr'), ['--repository', manager.repository, ...args], {
+  const invoke = (repository) => run(path.join(texBin, 'tlmgr'), ['--repository', repository, ...args], {
     env: withTexBin(texBin, env), timeoutMs: 180_000,
   });
-  let result = await invoke();
+  let result = await invoke(manager.repository);
   const oldYear = result.output.match(/Local TeX Live\s*\((\d{4})\)\s+is older than remote repository/i)?.[1];
   if (result.code !== 0 && oldYear && manager.repository === REPOSITORY) {
     // TeX Live repositories change annually. Keep a pinned compiler usable
     // through the official frozen repository instead of requiring env edits.
     // https://tug.org/texlive/acquire.html#past
     manager.repository = `https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/${oldYear}/tlnet-final`;
-    result = await invoke();
+    result = await invoke(manager.repository);
+  }
+
+  if (result.code !== 0 && manager.repository === REPOSITORY) {
+    for (const repository of FALLBACK_REPOSITORIES) {
+      result = await invoke(repository);
+      if (result.code === 0) {
+        manager.repository = repository;
+        break;
+      }
+    }
   }
   return result;
 }

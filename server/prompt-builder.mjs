@@ -108,7 +108,13 @@ export const TAILOR_OUTPUT_SCHEMA = {
     changeSummary: {
       type: 'array',
       items: { type: 'string' },
-      description: 'Concise bullets summarizing what changed.',
+      description: 'Concise bullets summarizing what changed. Do not expose internal slot IDs such as B1 or SKILLS; describe changes by role, project, or topic.',
+    },
+    impactGaps: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'At most 3 role-relevant impact categories that are absent or weak in the source evidence, such as render-latency reduction or throughput increase. Return [] when the resume has sufficient impact evidence. Never claim the user lacks an accomplishment; these are areas to ask them to confirm.',
     },
   },
 };
@@ -146,6 +152,7 @@ export const FEEDBACK_OUTPUT_SCHEMA = {
     matchedKeywords: { type: 'array', items: { type: 'string' } },
     missingKeywords: { type: 'array', items: { type: 'string' } },
     changeSummary: { type: 'array', items: { type: 'string' } },
+    impactGaps: { type: 'array', items: { type: 'string' } },
   },
 };
 
@@ -177,6 +184,7 @@ export const CHAT_OUTPUT_SCHEMA = {
     matchedKeywords: { type: 'array', items: { type: 'string' } },
     missingKeywords: { type: 'array', items: { type: 'string' } },
     changeSummary: { type: 'array', items: { type: 'string' } },
+    impactGaps: { type: 'array', items: { type: 'string' } },
   },
 };
 
@@ -264,7 +272,8 @@ const GENERATION_RULES = [
   '- Use the posting’s terminology where it describes the same work. List each supported requirement once in `matchedKeywords`. List unsupported requirements in `missingKeywords`, and keep them out of the resume.',
   '- Keep tools, responsibilities, and results within the role or project that demonstrates them. Preserve whether work was coursework, a personal project, or employment, and distinguish individual contributions from team outcomes.',
   '- Open rewritten bullets with a concrete action. Keep stated numbers and name the result when the source supports it. If the source has no result, describe what was built, tested, or delivered without adding an outcome.',
-  '- Summarize the resume changes. Leave compilation and page count to the companion.',
+  '- Summarize the resume changes. Never expose internal slot IDs such as B1, B12, or SKILLS; describe changes by employer, project, section, or topic. Leave compilation and page count to the companion.',
+  '- After tailoring, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak (for example, "render-latency reduction" or "throughput increase"). Return [] when impact evidence is sufficient. Do not infer that the user lacks an accomplishment; the UI will ask the user to confirm whether they have evidence to add.',
 ];
 
 function lockedQualificationsContext(masterLatex) {
@@ -365,6 +374,7 @@ export function buildTailorPrompt({
     sections.push(`\n=== MASTER RESUME (${masterFilename}) ===\n\`\`\`latex\n${masterLatex.trim()}\n\`\`\``);
   }
 
+
   if (trimmedCustom) {
     sections.push('\n=== USER CUSTOM INSTRUCTIONS (HIGH PRIORITY) ===\n' + trimmedCustom);
   }
@@ -449,6 +459,7 @@ export function buildFeedbackPrompt({
     '- Do NOT call tools; return ONLY raw JSON.',
     '- Include any new experience, role, project, or details explicitly provided by the user.',
     `- Apply ${polishPasses} writing critique pass(es) on changed lines (CAR, <=~35 words, no buzzwords, valid LaTeX single backslashes).`,
+    '- After revising, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak, or [] when sufficient. Do not infer that the user lacks an accomplishment; these are areas to ask them to confirm.',
     ...(useSlots
       ? ['- Return ONLY modified `[id]` slots in `slots` (leave `tailoredLatex: ""`).']
       : ['- FULL LATEX OUTPUT: Return the COMPLETE revised valid 1-page LaTeX document (`\\documentclass` to `\\end{document}`) in `tailoredLatex` and set `slots: []`. Apply all requested structural changes (adding/removing/reordering sections, roles, projects, or bullets) cleanly using the existing template macros.']),
@@ -512,6 +523,9 @@ export function buildChatPrompt({
       ...GENERATION_RULES,
       userMessage ? `\n=== USER MESSAGE ===\n${String(userMessage).trim()}` : '',
     ];
+    deltaSections.push(
+      '- For any generated or edited resume, return `impactGaps` using the same evidence-gap rule. Return [] when no follow-up is needed. Do not mention internal slot IDs in `reply` or `changeSummary`; use employer/project names instead.',
+    );
     if (fullLatexMode && activeLatexSource) {
       deltaSections.push(
         `\n=== FULL ${hasDraft ? 'CURRENT LATEX DRAFT' : `MASTER RESUME (${masterFilename})`} ===\n\`\`\`latex\n${activeLatexSource}\n\`\`\``,
@@ -553,6 +567,7 @@ export function buildChatPrompt({
     }),
     'FOR `"generate"`:',
     ...GENERATION_RULES,
+    '- For any generated or edited resume, return `impactGaps` using the same evidence-gap rule. Return [] when no follow-up is needed. Do not mention internal slot IDs in `reply` or `changeSummary`; use employer/project names instead.',
   ];
 
   if (condensedSkill) sections.push('\n=== RUBRIC ===\n' + condensedSkill);
@@ -586,6 +601,7 @@ export function buildChatPrompt({
     }
     sections.push(`\n=== MASTER RESUME (${masterFilename}) ===\n\`\`\`latex\n${masterLatex.trim()}\n\`\`\``);
   }
+
 
   if (recentHistory.length > 0) {
     sections.push('\n=== RECENT CONVERSATION ===\n' + recentHistory.join('\n'));

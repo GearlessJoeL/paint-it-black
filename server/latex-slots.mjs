@@ -205,6 +205,9 @@ export function extractLatexSlots(tex) {
     let m;
     while ((m = itemRe.exec(body)) !== null) {
       const openAbs = sec.bodyStart + m.index + m[0].length - 1;
+      const lineStart = source.lastIndexOf('\n', openAbs) + 1;
+      const prefix = source.slice(lineStart, openAbs);
+      if (prefix.includes('%') || prefix.trimStart().startsWith('%')) continue;
       const closeAbs = findMatchingBrace(source, openAbs);
       if (closeAbs === -1 || closeAbs > sec.bodyEnd) continue;
 
