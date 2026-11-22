@@ -7,9 +7,11 @@ side panel, refine it in chat, and save a one-page PDF.
 
 > *"I see a red door and I want it painted black / No colors anymore, I want them to turn black."* — The Rolling Stones
 
-I got tired of rewriting the same LaTeX bullets for every job posting. I already
-had AI tools I liked, so I built Paint It Black to use them in Chrome without
-another subscription. The name is a nod to the Rolling Stones' *Paint It, Black*.
+Every job posting felt like another round of rewriting the same LaTeX bullets to
+get past ATS filters and stand out. I already had AI agents and API keys, so I
+dropped Simplify and built Paint It Black to use them right in Chrome.
+
+*No more Simplify subscription. Open a job tab, click Generate, and ship.*
 
 ![Paint It Black workflow: open a job posting, generate, edit, and save a resume](docs/screenshots/sidepanel-workflow.gif)
 
