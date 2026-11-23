@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { extractJsonObject } from './antigravity.mjs';
 import { discoverCodexModels } from './codex-models.mjs';
 
@@ -9,6 +10,7 @@ const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]|\r/g;
 const AUTH_ERROR_RE =
   /not logged in|codex login|authentication required|invalid api key|unauthorized|missing api key|please sign in/i;
 const STATUS_CACHE_TTL_MS = 120_000;
+const execFileAsync = promisify(execFile);
 
 function stripAnsi(text) {
   return String(text || '').replace(ANSI_RE, '');
@@ -197,6 +199,30 @@ export class CodexCliAdapter {
     });
   }
 
+  async #connectionTestArgs(cwd, signal) {
+    const { stdout } = await execFileAsync(this.binaryPath, ['mcp', 'list', '--json'], {
+      cwd,
+      env: this.env,
+      signal,
+      timeout: 5000,
+    });
+    const servers = JSON.parse(stdout);
+    if (!Array.isArray(servers) || servers.some((server) => !/^[\w-]+$/.test(server?.name || ''))) {
+      throw new Error('Could not isolate the Codex test from configured integrations.');
+    }
+    return [
+      '--ephemeral',
+      '-c', 'approval_policy="never"',
+      '-c', 'features.shell_tool=false',
+      '-c', 'features.unified_exec=false',
+      '-c', 'features.hooks=false',
+      '-c', 'features.apps=false',
+      '-c', 'features.plugins=false',
+      '-c', 'web_search="disabled"',
+      ...servers.flatMap(({ name }) => ['-c', `mcp_servers.${name}.enabled=false`]),
+    ];
+  }
+
   async runStructuredPrompt({
     prompt,
     schema,
@@ -204,8 +230,10 @@ export class CodexCliAdapter {
     effort = '',
     cwd = os.tmpdir(),
     signal,
+    connectionTest = false,
     onEvent = () => {},
   }) {
+    const testArgs = connectionTest ? await this.#connectionTestArgs(cwd, signal) : [];
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-tailor-codex-'));
     const schemaPath = path.join(tmpDir, 'schema.json');
     const outPath = path.join(tmpDir, 'last-message.json');
@@ -221,6 +249,7 @@ export class CodexCliAdapter {
       schemaPath,
       '-o',
       outPath,
+      ...testArgs,
     ];
 
     if (model && model !== 'cli-default') {

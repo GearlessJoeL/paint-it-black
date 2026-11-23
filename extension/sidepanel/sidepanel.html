@@ -207,20 +207,21 @@
       </div>
 
       <div id="api-model-field" class="field" hidden>
-        <label for="api-model-input">Model</label>
-        <input
-          type="text"
-          id="api-model-input"
-          name="customModel"
-          list="api-model-suggestions"
-          aria-describedby="api-model-hint"
-          placeholder="Use provider default"
-          autocomplete="off"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-        >
-        <datalist id="api-model-suggestions"></datalist>
+        <label for="api-model-select">Model</label>
+        <select id="api-model-select" aria-describedby="api-model-hint"></select>
+        <div id="api-model-manual" class="model-manual" hidden>
+          <input
+            type="text"
+            id="api-model-input"
+            aria-describedby="api-model-hint"
+            placeholder="Enter a model ID"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          >
+          <button type="button" id="api-model-back" class="btn btn-secondary btn-sm">Choose from list</button>
+        </div>
         <p id="api-model-hint" class="field-hint" aria-live="polite"></p>
         <div id="local-model-actions" hidden>
           <button type="button" id="btn-refresh-local-models" class="btn btn-secondary btn-sm">Refresh models</button>
@@ -236,6 +237,12 @@
           <option value="xhigh">Extra High</option>
           <option value="">Auto (Low latency)</option>
         </select>
+      </div>
+
+      <div class="connection-test">
+        <button type="button" id="btn-test-connection" class="btn btn-secondary btn-sm"
+          title="Send a short test prompt to the selected model">Test connection</button>
+        <p id="connection-test-status" class="field-hint" role="status"></p>
       </div>
 
       <div class="folder-picker-row">

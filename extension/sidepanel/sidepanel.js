@@ -8,6 +8,8 @@ import {
 } from './folder-store.js';
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-options.js';
 import { discoverLocalModels } from '../local-models.js';
+import { createApiModelPicker } from '../model-picker.js';
+import { testAgentConnection } from '../agent-connection.js';
 import {
   API_PROVIDER_LABELS,
   DEFAULT_SETTINGS,
@@ -112,12 +114,14 @@ const els = {
   modelSelect: document.getElementById('model-select'),
   modelDiscoveryHint: document.getElementById('model-discovery-hint'),
   apiModelField: document.getElementById('api-model-field'),
+  apiModelSelect: document.getElementById('api-model-select'),
   apiModelInput: document.getElementById('api-model-input'),
-  apiModelSuggestions: document.getElementById('api-model-suggestions'),
   apiModelHint: document.getElementById('api-model-hint'),
   localModelActions: document.getElementById('local-model-actions'),
   btnRefreshLocalModels: document.getElementById('btn-refresh-local-models'),
   settingEffort: document.getElementById('setting-effort'),
+  btnTestConnection: document.getElementById('btn-test-connection'),
+  connectionTestStatus: document.getElementById('connection-test-status'),
   selectedFolderName: document.getElementById('selected-folder-name'),
   btnPickFolder: document.getElementById('btn-pick-folder'),
   btnClearFolder: document.getElementById('btn-clear-folder'),
@@ -127,6 +131,13 @@ const els = {
   toastDismiss: document.getElementById('toast-dismiss'),
   srAnnouncer: document.getElementById('sr-announcer'),
 };
+
+const apiModelPicker = createApiModelPicker({
+  select: els.apiModelSelect,
+  input: els.apiModelInput,
+  manual: document.getElementById('api-model-manual'),
+  back: document.getElementById('api-model-back'),
+});
 
 const TITLE_NOISE_RE =
   /\s*[\(\[]\s*(?:remote(?:\s+work)?|hybrid|on[-\s]?site|canada|usa?|uk|toronto|vancouver|montreal|ontario|north\s+america|req(?:uisition)?\s*#?\s*\w+|job\s*id\s*[:#]?\s*\w+|\d{4})[^)\]]*[\)\]]/gi;
@@ -663,22 +674,20 @@ function renderApiModelOptions(apiAgent) {
   const providerLabel = API_PROVIDER_LABELS[provider] || provider;
   const local = provider === 'local';
   const models = local ? state.localModelResult?.models || [] : providerMeta?.models || [];
-  els.apiModelSuggestions.replaceChildren(...models.map(
-    (model) => new Option(model.label || model.id, model.id),
-  ));
+  const defaultLabel = local
+    ? (models.length === 1 ? 'Auto (only available model)' : 'Select a model')
+    : 'Provider default';
+  apiModelPicker.setModels(models, defaultLabel);
   els.localModelActions.hidden = !local;
   els.btnRefreshLocalModels.disabled = Boolean(state.localModelRequest);
-  els.apiModelInput.placeholder = local
-    ? (models.length === 1 ? models[0].id : 'Choose or enter a model ID')
-    : 'Use provider default';
   if (!local) {
-    els.apiModelHint.textContent = `Choose or enter a ${providerLabel} model ID. Leave blank for the provider default.`;
+    els.apiModelHint.textContent = `Choose a ${providerLabel} model or enter its ID.`;
   } else if (state.localModelRequest) {
     els.apiModelHint.textContent = 'Loading models from your local server…';
   } else if (state.localModelResult?.error) {
     els.apiModelHint.textContent = `${state.localModelResult.error} You can enter a model ID manually.`;
   } else if (models.length === 1) {
-    els.apiModelHint.textContent = 'One model found. Leave blank to use it, or enter a model ID.';
+    els.apiModelHint.textContent = 'One model found on your local server.';
   } else if (models.length > 0) {
     els.apiModelHint.textContent = `Choose from ${models.length} models on your server, or enter a model ID.`;
   } else {
@@ -2122,14 +2131,25 @@ function wireEvents() {
   const readQuickSettings = () => ({
     agentId: els.agentSelect.value || DEFAULT_SETTINGS.agentId,
     model: els.agentSelect.value === 'api' ? '' : els.modelSelect.value,
-    customModel: els.apiModelInput.value.trim(),
+    customModel: apiModelPicker.value,
     effort: els.settingEffort.value,
   });
   let initialQuickSettings;
   let editingSettings;
+  let connectionRequest;
+  const setConnectionTestStatus = (message = '', error = false) => {
+    els.connectionTestStatus.textContent = message;
+    els.connectionTestStatus.toggleAttribute('data-error', error);
+  };
+  const resetConnectionTest = () => {
+    connectionRequest?.abort();
+    connectionRequest = null;
+    els.btnTestConnection.disabled = false;
+    setConnectionTestStatus();
+  };
   const openSettings = () => {
     editingSettings = state.settings;
-    els.apiModelInput.value = getSavedApiModel(state.settings);
+    apiModelPicker.setValue(getSavedApiModel(state.settings));
     if ([...els.agentSelect.options].some((o) => o.value === state.settings.agentId)) {
       els.agentSelect.value = state.settings.agentId;
     }
@@ -2155,6 +2175,35 @@ function wireEvents() {
 
   els.btnOpenSettings.addEventListener('click', openSettings);
   els.btnModelInline.addEventListener('click', openSettings);
+  els.settingsDialog.addEventListener('input', (event) => {
+    if ([els.agentSelect, els.modelSelect, els.apiModelSelect, els.apiModelInput, els.settingEffort].includes(event.target)) {
+      resetConnectionTest();
+    }
+  });
+  els.btnTestConnection.addEventListener('click', async () => {
+    resetConnectionTest();
+    const request = new AbortController();
+    connectionRequest = request;
+    els.btnTestConnection.disabled = true;
+    setConnectionTestStatus('Testing the selected connection…');
+    const { agentId, model, customModel, effort } = readQuickSettings();
+    const { serverUrl, apiProvider, apiKey, apiBaseUrl } = state.settings;
+    try {
+      await testAgentConnection({
+        serverUrl, agentId, model: agentId === 'api' ? customModel : model, effort,
+        ...(agentId === 'api' ? { apiProvider, apiKey, apiBaseUrl } : {}),
+        signal: request.signal,
+      });
+      if (connectionRequest === request) setConnectionTestStatus('Connection successful.');
+    } catch (error) {
+      if (connectionRequest === request) setConnectionTestStatus(error.message, true);
+    } finally {
+      if (connectionRequest === request) {
+        connectionRequest = null;
+        els.btnTestConnection.disabled = false;
+      }
+    }
+  });
   els.btnAdvancedSettings.addEventListener('click', async () => {
     try {
       await chrome.runtime.openOptionsPage();
@@ -2167,6 +2216,7 @@ function wireEvents() {
     const val = els.settingsDialog.returnValue;
     els.settingsDialog.returnValue = '';
     cancelLocalModelRefresh();
+    resetConnectionTest();
     if (val !== 'save') return;
 
     const draft = readQuickSettings();
@@ -2209,12 +2259,15 @@ function wireEvents() {
         const modelSourceChanged = hasChangedApiModelSource(previous, state.settings);
         if (modelSourceChanged) {
           editingSettings = state.settings;
-          els.apiModelInput.value = getSavedApiModel(state.settings);
-          initialQuickSettings.customModel = els.apiModelInput.value;
+          apiModelPicker.setValue(getSavedApiModel(state.settings));
+          initialQuickSettings.customModel = apiModelPicker.value;
           renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
         }
         if (modelSourceChanged || previous.apiKey !== state.settings.apiKey) {
           void refreshLocalModels();
+        }
+        if (['serverUrl', 'apiProvider', 'apiBaseUrl', 'apiKey'].some((key) => previous[key] !== state.settings[key])) {
+          resetConnectionTest();
         }
       }
       renderComposerPills();

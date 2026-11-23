@@ -28,6 +28,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible { 
 .field .hint { margin:0; }
 .model-field-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:7px; }
 .model-field-heading button { padding:5px 9px; font-size:12px; }
+.manual-model-row, .agent-test-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+.manual-model-row input { flex:1 1 230px; min-width:0; }
+.agent-test-row { margin-top:16px; }
+.agent-test-row p { margin:0; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
+.agent-test-row [data-state="error"] { color:var(--error); }
 #connection-detail { margin:12px 0 0; }
 .effort-field { max-width:calc(50% - 8px); margin-bottom:0; }
 .notice { padding:13px 15px; background:var(--soft); border-radius:8px; font-size:13px; }

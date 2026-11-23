@@ -1187,6 +1187,27 @@
     margin-block-start: 1px;
   }
 
+  .model-manual,
+  .connection-test {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .model-manual input {
+    flex: 1 1 10rem;
+    min-inline-size: 0;
+  }
+
+  #connection-test-status:empty {
+    display: none;
+  }
+
+  #connection-test-status[data-error] {
+    color: var(--danger-fg);
+  }
+
   .dialog-footer {
     display: flex;
     flex-wrap: wrap;

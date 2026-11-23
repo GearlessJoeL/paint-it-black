@@ -241,7 +241,7 @@ export class DirectApiAdapter {
     return entry.messages.length > 0;
   }
 
-  async #callOpenAi({ provider, baseUrl, apiKey, model, effort, messages, signal }) {
+  async #callOpenAi({ provider, baseUrl, apiKey, model, effort, messages, signal, redirect }) {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     if (provider === 'openrouter') {
@@ -264,6 +264,7 @@ export class DirectApiAdapter {
       headers,
       body: JSON.stringify(body),
       signal,
+      redirect,
     });
 
     // Some OpenAI-compatible servers reject response_format; retry once cleanly without it
@@ -276,6 +277,7 @@ export class DirectApiAdapter {
           headers,
           body: JSON.stringify(body),
           signal,
+          redirect,
         });
       } else {
         throw new Error(`OpenAI API error (HTTP 400): ${errText.slice(0, 400)}`);
@@ -301,7 +303,7 @@ export class DirectApiAdapter {
     return { rawText, usage: json.usage || null };
   }
 
-  async #callAnthropic({ baseUrl, apiKey, model, messages, signal }) {
+  async #callAnthropic({ baseUrl, apiKey, model, messages, signal, redirect }) {
     const endpoint = /\/v1\/messages$/i.test(baseUrl) ? baseUrl : `${baseUrl}/v1/messages`;
     const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
     const chatMessages = messages
@@ -322,6 +324,7 @@ export class DirectApiAdapter {
         messages: chatMessages,
       }),
       signal,
+      redirect,
     });
 
     if (res.status === 401 || res.status === 403) {
@@ -343,7 +346,7 @@ export class DirectApiAdapter {
     return { rawText, usage: json.usage || null };
   }
 
-  async #callGemini({ baseUrl, apiKey, model, messages, signal }) {
+  async #callGemini({ baseUrl, apiKey, model, messages, signal, redirect }) {
     const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
     const contents = messages
       .filter((m) => m.role !== 'system')
@@ -366,6 +369,7 @@ export class DirectApiAdapter {
         },
       }),
       signal,
+      redirect,
     });
 
     if (res.status === 401 || res.status === 403) {
@@ -393,8 +397,19 @@ export class DirectApiAdapter {
     apiConfig = {},
     signal,
     onEvent = () => {},
+    connectionTest = false,
   }) {
     const cfg = this.#resolveConfig({ model, apiConfig });
+    if (connectionTest) {
+      const url = new URL(cfg.baseUrl);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        throw new Error('Invalid API endpoint');
+      }
+      if (apiConfig.baseUrl && !apiConfig.apiKey && cfg.apiKey) {
+        const { baseUrl } = this.#resolveConfig({ model, apiConfig: { ...apiConfig, baseUrl: '' } });
+        if (url.origin !== new URL(baseUrl).origin) cfg.apiKey = '';
+      }
+    }
     if (cfg.provider === 'local' && !cfg.model) {
       let models;
       try {
@@ -428,9 +443,9 @@ export class DirectApiAdapter {
       session = null;
     }
 
-    const systemPrompt =
-      'You are a precise LaTeX resume tailoring assistant. Always return ONLY a single valid raw JSON object matching this exact JSON Schema (no markdown fences, no extra prose):\n' +
-      JSON.stringify(schema);
+    const systemPrompt = connectionTest
+      ? 'Return a single JSON object that matches this schema:\n' + JSON.stringify(schema)
+      : 'You are a precise LaTeX resume tailoring assistant. Always return ONLY a single valid raw JSON object matching this exact JSON Schema (no markdown fences, no extra prose):\n' + JSON.stringify(schema);
 
     const turnMessages = session
       ? [...session.messages, { role: 'user', content: String(prompt || '') }]
@@ -441,13 +456,14 @@ export class DirectApiAdapter {
 
     onEvent({ kind: 'status', text: `Calling ${API_PROVIDER_DEFAULTS[cfg.provider].label} (${cfg.model})…` });
 
+    const request = { ...cfg, messages: turnMessages, signal, redirect: connectionTest ? 'error' : undefined };
     let result;
     if (cfg.provider === 'anthropic') {
-      result = await this.#callAnthropic({ ...cfg, messages: turnMessages, signal });
+      result = await this.#callAnthropic(request);
     } else if (cfg.provider === 'gemini') {
-      result = await this.#callGemini({ ...cfg, messages: turnMessages, signal });
+      result = await this.#callGemini(request);
     } else {
-      result = await this.#callOpenAi({ ...cfg, effort, messages: turnMessages, signal });
+      result = await this.#callOpenAi({ ...request, effort });
     }
 
     const data = extractJsonObject(result.rawText);
@@ -479,8 +495,10 @@ export class DirectApiAdapter {
     };
   }
 
-  async runStructuredPrompt({ prompt, schema, model = '', effort = '', apiConfig = {}, signal, onEvent = () => {} }) {
-    return this.runUnifiedTurn({ sessionKey: '', prompt, schema, model, effort, apiConfig, signal, onEvent });
+  async runStructuredPrompt({
+    prompt, schema, model = '', effort = '', apiConfig = {}, signal, onEvent = () => {}, connectionTest = false,
+  }) {
+    return this.runUnifiedTurn({ sessionKey: '', prompt, schema, model, effort, apiConfig, signal, onEvent, connectionTest });
   }
 
   dispose() {

@@ -228,6 +228,7 @@ export class ClaudeCodeCliAdapter {
     cwd = os.tmpdir(),
     conversationId = '',
     signal,
+    connectionTest = false,
     onEvent = () => {},
   }) {
     const args = [
@@ -242,6 +243,15 @@ export class ClaudeCodeCliAdapter {
       JSON.stringify(schema),
     ];
 
+    if (connectionTest) {
+      args.push(
+        '--no-session-persistence',
+        '--disable-slash-commands',
+        '--strict-mcp-config',
+        '--mcp-config', '{"mcpServers":{}}',
+        '--settings', '{"disableAllHooks":true}',
+      );
+    }
     if (model && model !== 'cli-default') args.push('--model', model);
     if (effort) args.push('--effort', effort);
     if (conversationId) args.push('--resume', conversationId);
