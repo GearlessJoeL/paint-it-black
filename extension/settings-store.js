@@ -33,6 +33,40 @@ export function settingsWithDefaults(stored) {
   return settings;
 }
 
+function apiConnection(settings, apiProvider) {
+  return {
+    apiProvider,
+    apiBaseUrl: settings?.apiBaseUrl || '',
+    apiKey: settings?.apiKey || '',
+    customModel: settings?.customModel || (settings?.agentId === 'api' ? settings.model : '') || '',
+  };
+}
+
+export function getLocalApiSettings(settings) {
+  const connection = settings.apiProvider === 'local' ? settings : settings.localApi;
+  return apiConnection(connection, 'local');
+}
+
+export function getHostedApiSettings(settings) {
+  const connection = settings.apiProvider === 'local' ? settings.hostedApi : settings;
+  const provider = connection?.apiProvider || DEFAULT_SETTINGS.apiProvider;
+  if (provider === 'local' || !Object.hasOwn(API_PROVIDER_LABELS, provider)) {
+    return apiConnection(null, DEFAULT_SETTINGS.apiProvider);
+  }
+  return apiConnection(connection, provider);
+}
+
+function switchApiConnection(current, next, patch, toLocal) {
+  const previous = toLocal ? getHostedApiSettings(current) : getLocalApiSettings(current);
+  const target = toLocal ? getLocalApiSettings(current) : getHostedApiSettings(current);
+  const restored = target.apiProvider === next.apiProvider ? target : apiConnection(null, next.apiProvider);
+  next[toLocal ? 'hostedApi' : 'localApi'] = previous;
+  delete next[toLocal ? 'localApi' : 'hostedApi'];
+  for (const key of ['apiKey', 'apiBaseUrl', 'customModel']) {
+    next[key] = Object.hasOwn(patch, key) ? patch[key] : restored[key];
+  }
+}
+
 export async function readSettings() {
   const { settings } = await chrome.storage.local.get('settings');
   return settingsWithDefaults(settings);
@@ -46,7 +80,9 @@ export async function saveSettings(update) {
     if (Object.keys(patch).length === 0) return current;
     const next = settingsWithDefaults({ ...current, ...patch });
     if (next.apiProvider !== current.apiProvider) {
-      if (!Object.hasOwn(patch, 'customModel')) next.customModel = '';
+      const toLocal = next.apiProvider === 'local';
+      if (toLocal !== (current.apiProvider === 'local')) switchApiConnection(current, next, patch, toLocal);
+      else if (!Object.hasOwn(patch, 'customModel')) next.customModel = '';
       if (next.agentId === 'api' && !Object.hasOwn(patch, 'model')) next.model = '';
     }
     await chrome.storage.local.set({ settings: next });

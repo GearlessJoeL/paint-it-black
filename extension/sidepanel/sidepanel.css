@@ -1195,6 +1195,12 @@
     flex-wrap: wrap;
   }
 
+  .local-api-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
   .model-manual input {
     flex: 1 1 10rem;
     min-inline-size: 0;

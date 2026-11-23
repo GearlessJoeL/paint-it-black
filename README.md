@@ -88,6 +88,10 @@ If the setup tab opened before the installer finished, click **Reconnect**.
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
 Review the draft, ask for edits in the sidebar, and click **Save PDF** when it's ready.
 
+To connect a local model server, choose **Local URL** in side panel **Settings**.
+Enter the server URL, click **Load models**, choose a model, and use **Test connection**
+before saving.
+
 Drafts are archived on your computer. AI requests send the relevant resume content
 and job description to the backend you choose.
 

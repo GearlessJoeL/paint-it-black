@@ -13,6 +13,8 @@ import { testAgentConnection } from '../agent-connection.js';
 import {
   API_PROVIDER_LABELS,
   DEFAULT_SETTINGS,
+  getHostedApiSettings,
+  getLocalApiSettings,
   normalizeServerUrl,
   saveSettings,
   settingsWithDefaults,
@@ -117,7 +119,9 @@ const els = {
   apiModelSelect: document.getElementById('api-model-select'),
   apiModelInput: document.getElementById('api-model-input'),
   apiModelHint: document.getElementById('api-model-hint'),
-  localModelActions: document.getElementById('local-model-actions'),
+  localApiFields: document.getElementById('local-api-fields'),
+  localApiBaseUrl: document.getElementById('local-api-base-url'),
+  localApiKey: document.getElementById('local-api-key'),
   btnRefreshLocalModels: document.getElementById('btn-refresh-local-models'),
   settingEffort: document.getElementById('setting-effort'),
   btnTestConnection: document.getElementById('btn-test-connection'),
@@ -668,17 +672,47 @@ function updateEffortOptionsForSelection(preferredEffort = els.settingEffort.val
     : 'low';
 }
 
+function isApiSelection(backend) {
+  return backend === 'api' || backend === 'local';
+}
+
+function selectedBackend(settings) {
+  return settings.agentId === 'api' && settings.apiProvider === 'local' ? 'local' : settings.agentId;
+}
+
+function localConnectionDraft() {
+  return {
+    apiProvider: 'local',
+    apiBaseUrl: els.localApiBaseUrl.value.trim().replace(/\/+$/, ''),
+    apiKey: els.localApiKey.value.trim(),
+  };
+}
+
+function validateLocalApiUrl() {
+  const field = els.localApiBaseUrl;
+  const value = field.value.trim();
+  field.setCustomValidity('');
+  if (value) {
+    let url;
+    try { url = new URL(value); } catch { /* Report the same inline error for invalid URLs. */ }
+    if (!url || !['http:', 'https:'].includes(url.protocol) ||
+        url.username || url.password || url.href.includes('?') || url.href.includes('#')) {
+      field.setCustomValidity('Enter an HTTP or HTTPS URL with the local server port.');
+    }
+  }
+  return field.reportValidity();
+}
+
 function renderApiModelOptions(apiAgent) {
-  const provider = state.settings.apiProvider || DEFAULT_SETTINGS.apiProvider;
+  const local = els.agentSelect.value === 'local';
+  const provider = local ? 'local' : getHostedApiSettings(state.settings).apiProvider;
   const providerMeta = apiAgent?.providers?.[provider];
   const providerLabel = API_PROVIDER_LABELS[provider] || provider;
-  const local = provider === 'local';
   const models = local ? state.localModelResult?.models || [] : providerMeta?.models || [];
   const defaultLabel = local
     ? (models.length === 1 ? 'Auto (only available model)' : 'Select a model')
     : 'Provider default';
   apiModelPicker.setModels(models, defaultLabel);
-  els.localModelActions.hidden = !local;
   els.btnRefreshLocalModels.disabled = Boolean(state.localModelRequest);
   if (!local) {
     els.apiModelHint.textContent = `Choose a ${providerLabel} model or enter its ID.`;
@@ -690,16 +724,15 @@ function renderApiModelOptions(apiAgent) {
     els.apiModelHint.textContent = 'One model found on your local server.';
   } else if (models.length > 0) {
     els.apiModelHint.textContent = `Choose from ${models.length} models on your server, or enter a model ID.`;
+  } else if (state.localModelResult) {
+    els.apiModelHint.textContent = 'No models listed. Load a model on your local server and try again, or enter its ID.';
   } else {
-    els.apiModelHint.textContent = 'No models listed. Load a model on your local server and refresh, or enter its ID.';
+    els.apiModelHint.textContent = 'Load models from the URL above, or enter a model ID.';
   }
 }
 
 function hasChangedApiModelSource(before, after) {
-  return before.apiProvider !== after.apiProvider || (
-    after.apiProvider === 'local' &&
-    (before.serverUrl !== after.serverUrl || before.apiBaseUrl !== after.apiBaseUrl)
-  );
+  return before.apiProvider !== after.apiProvider || before.apiBaseUrl !== after.apiBaseUrl;
 }
 
 function cancelLocalModelRefresh() {
@@ -710,10 +743,11 @@ function cancelLocalModelRefresh() {
 
 async function refreshLocalModels() {
   cancelLocalModelRefresh();
-  if (!els.settingsDialog.open || els.agentSelect.value !== 'api' || state.settings.apiProvider !== 'local') return;
+  if (!els.settingsDialog.open || els.agentSelect.value !== 'local' || !validateLocalApiUrl()) return;
   const request = new AbortController();
   state.localModelRequest = request;
-  const { serverUrl, apiBaseUrl, apiKey } = state.settings;
+  const { apiBaseUrl, apiKey } = localConnectionDraft();
+  const { serverUrl } = state.settings;
   const render = () => renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
   render();
   try {
@@ -731,8 +765,12 @@ async function refreshLocalModels() {
 
 function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffort = state.settings.effort) {
   const agents = state.health?.agents || [];
-  const selectedAgent = agents.find((a) => a.id === agentId);
-  const isApi = agentId === 'api';
+  const isApi = isApiSelection(agentId);
+  const local = agentId === 'local';
+  const selectedAgent = agents.find((a) => a.id === (isApi ? 'api' : agentId));
+  els.localApiFields.hidden = !local;
+  els.localApiBaseUrl.disabled = !local;
+  els.localApiKey.disabled = !local;
   els.cliModelField.hidden = isApi;
   els.apiModelField.hidden = !isApi;
   if (isApi) {
@@ -799,19 +837,23 @@ function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffor
 
 function renderAgentsAndModels(agents = []) {
   const preserveUiSelection = els.settingsDialog.open;
-  const activeAgentVal = preserveUiSelection ? els.agentSelect.value : state.settings.agentId;
+  const activeAgentVal = preserveUiSelection ? els.agentSelect.value : selectedBackend(state.settings);
   const activeModelVal = preserveUiSelection ? els.modelSelect.value : state.settings.model;
   const activeEffortVal = preserveUiSelection ? els.settingEffort.value : state.settings.effort;
 
   els.agentSelect.replaceChildren();
   for (const agent of agents) {
+    if (agent.id === 'api') {
+      els.agentSelect.append(new Option('Direct API', 'api'), new Option('Local URL', 'local'));
+      continue;
+    }
     const opt = document.createElement('option');
     opt.value = agent.id;
     const tag = agent.installed === false ? ' (not installed)' : '';
     opt.textContent = `${agent.label}${tag}`;
     els.agentSelect.append(opt);
   }
-  if (agents.some((a) => a.id === activeAgentVal)) {
+  if ([...els.agentSelect.options].some((option) => option.value === activeAgentVal)) {
     els.agentSelect.value = activeAgentVal;
   }
   renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', activeModelVal, activeEffortVal);
@@ -2128,14 +2170,21 @@ function wireEvents() {
     els.historyDialog.returnValue = '';
   });
 
-  const readQuickSettings = () => ({
-    agentId: els.agentSelect.value || DEFAULT_SETTINGS.agentId,
-    model: els.agentSelect.value === 'api' ? '' : els.modelSelect.value,
-    customModel: apiModelPicker.value,
-    effort: els.settingEffort.value,
-  });
+  const readQuickSettings = () => {
+    const backend = els.agentSelect.value || DEFAULT_SETTINGS.agentId;
+    const isApi = isApiSelection(backend);
+    return {
+      backend,
+      agentId: isApi ? 'api' : backend,
+      model: isApi ? '' : els.modelSelect.value,
+      customModel: isApi ? apiModelPicker.value : '',
+      effort: els.settingEffort.value,
+    };
+  };
   let initialQuickSettings;
-  let editingSettings;
+  let connectionBaselines;
+  let modelDrafts;
+  let editingBackend;
   let connectionRequest;
   const setConnectionTestStatus = (message = '', error = false) => {
     els.connectionTestStatus.textContent = message;
@@ -2148,27 +2197,50 @@ function wireEvents() {
     setConnectionTestStatus();
   };
   const openSettings = () => {
-    editingSettings = state.settings;
-    apiModelPicker.setValue(getSavedApiModel(state.settings));
-    if ([...els.agentSelect.options].some((o) => o.value === state.settings.agentId)) {
-      els.agentSelect.value = state.settings.agentId;
+    connectionBaselines = {
+      api: getHostedApiSettings(state.settings),
+      local: getLocalApiSettings(state.settings),
+    };
+    modelDrafts = {
+      api: connectionBaselines.api.customModel,
+      local: connectionBaselines.local.customModel,
+    };
+    const backend = selectedBackend(state.settings);
+    if ([...els.agentSelect.options].some((o) => o.value === backend)) {
+      els.agentSelect.value = backend;
     }
+    editingBackend = els.agentSelect.value;
+    els.localApiBaseUrl.setCustomValidity('');
+    els.localApiBaseUrl.value = connectionBaselines.local.apiBaseUrl;
+    els.localApiKey.value = connectionBaselines.local.apiKey;
+    apiModelPicker.setValue(modelDrafts[editingBackend]);
     renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', state.settings.model, state.settings.effort);
     initialQuickSettings = readQuickSettings();
     els.settingsDialog.showModal();
     void refreshLocalModels();
 
-    const selectedHealth = state.health?.agents?.find((a) => a.id === els.agentSelect.value);
-    if (!state.health || (selectedHealth?.id !== 'api' && !selectedHealth?.models?.length)) {
+    const selectedHealth = state.health?.agents?.find((a) => a.id === (isApiSelection(editingBackend) ? 'api' : editingBackend));
+    if (!state.health || (!isApiSelection(editingBackend) && !selectedHealth?.models?.length)) {
       checkServerHealth({ forceRefresh: true }).catch(() => {});
     }
   };
 
   els.agentSelect.addEventListener('change', () => {
+    if (isApiSelection(editingBackend)) modelDrafts[editingBackend] = apiModelPicker.value;
+    editingBackend = els.agentSelect.value;
+    if (isApiSelection(editingBackend)) apiModelPicker.setValue(modelDrafts[editingBackend]);
     renderModelOptionsForAgent(els.agentSelect.value, '', els.settingEffort.value || 'low');
     void refreshLocalModels();
   });
   els.btnRefreshLocalModels.addEventListener('click', refreshLocalModels);
+  for (const field of [els.localApiBaseUrl, els.localApiKey]) {
+    field.addEventListener('input', () => {
+      els.localApiBaseUrl.setCustomValidity('');
+      cancelLocalModelRefresh();
+      renderApiModelOptions();
+      resetConnectionTest();
+    });
+  }
   els.modelSelect.addEventListener('change', () => {
     updateEffortOptionsForSelection(els.settingEffort.value || state.settings.effort || 'low');
   });
@@ -2181,16 +2253,18 @@ function wireEvents() {
     }
   });
   els.btnTestConnection.addEventListener('click', async () => {
+    const { backend, agentId, model, customModel, effort } = readQuickSettings();
+    if (backend === 'local' && !validateLocalApiUrl()) return;
+    const { apiProvider, apiKey, apiBaseUrl } = backend === 'local'
+      ? localConnectionDraft() : getHostedApiSettings(state.settings);
     resetConnectionTest();
     const request = new AbortController();
     connectionRequest = request;
     els.btnTestConnection.disabled = true;
     setConnectionTestStatus('Testing the selected connection…');
-    const { agentId, model, customModel, effort } = readQuickSettings();
-    const { serverUrl, apiProvider, apiKey, apiBaseUrl } = state.settings;
     try {
       await testAgentConnection({
-        serverUrl, agentId, model: agentId === 'api' ? customModel : model, effort,
+        serverUrl: state.settings.serverUrl, agentId, model: agentId === 'api' ? customModel : model, effort,
         ...(agentId === 'api' ? { apiProvider, apiKey, apiBaseUrl } : {}),
         signal: request.signal,
       });
@@ -2212,6 +2286,11 @@ function wireEvents() {
     }
   });
 
+  els.settingsDialog.addEventListener('submit', (event) => {
+    if (event.submitter?.value === 'save' && els.agentSelect.value === 'local' && !validateLocalApiUrl()) {
+      event.preventDefault();
+    }
+  });
   els.settingsDialog.addEventListener('close', async () => {
     const val = els.settingsDialog.returnValue;
     els.settingsDialog.returnValue = '';
@@ -2220,27 +2299,41 @@ function wireEvents() {
     if (val !== 'save') return;
 
     const draft = readQuickSettings();
-    const patch = Object.fromEntries(
-      Object.entries(draft).filter(([key, value]) => value !== initialQuickSettings[key]),
-    );
-    if (patch.agentId) patch.model = draft.model;
-    const source = editingSettings;
-    let backendChanged = false;
+    const selectionChanged = draft.backend !== initialQuickSettings.backend;
+    const patch = {};
+    if (selectionChanged) patch.agentId = draft.agentId;
+    if (selectionChanged || draft.model !== initialQuickSettings.model) patch.model = draft.model;
+    if (draft.effort !== initialQuickSettings.effort) patch.effort = draft.effort;
+    const baseline = connectionBaselines[draft.backend];
+    const connectionEdits = {};
+    if (baseline && draft.customModel !== baseline.customModel) connectionEdits.customModel = draft.customModel;
+    if (draft.backend === 'local') {
+      const local = localConnectionDraft();
+      for (const key of ['apiBaseUrl', 'apiKey']) {
+        if (local[key] !== baseline[key]) connectionEdits[key] = local[key];
+      }
+    }
+    let settingsConflict = false;
     try {
       await saveSettings((current) => {
-        // A model or effort draft belongs to the backend shown when it was edited.
-        if (!patch.agentId && Object.keys(patch).length > 0 && current.agentId !== draft.agentId) {
-          backendChanged = true;
+        const hasConnectionEdits = Object.keys(connectionEdits).length > 0;
+        if (!selectionChanged && selectedBackend(current) !== draft.backend &&
+            (Object.keys(patch).length > 0 || hasConnectionEdits)) {
+          settingsConflict = true;
           return {};
         }
-        if (hasChangedApiModelSource(source, current) && Object.hasOwn(patch, 'customModel')) {
-          backendChanged = true;
-          delete patch.customModel;
+        if (!baseline) return patch;
+        const connection = draft.backend === 'local' ? getLocalApiSettings(current) : getHostedApiSettings(current);
+        if (hasConnectionEdits && (hasChangedApiModelSource(baseline, connection) ||
+            (draft.backend === 'local' && baseline.apiKey !== connection.apiKey))) {
+          settingsConflict = true;
+          return {};
         }
-        return patch;
+        if (selectionChanged) patch.apiProvider = connection.apiProvider;
+        return { ...patch, ...connectionEdits };
       });
-      if (backendChanged) {
-        showToast('The AI backend changed. Reopen settings to review your model.', 'info');
+      if (settingsConflict) {
+        showToast('Connection settings changed in another tab. Reopen Settings to review them.', 'info');
       } else {
         showToast('Settings saved.', 'success');
       }
@@ -2256,18 +2349,21 @@ function wireEvents() {
       const previous = state.settings;
       state.settings = settingsWithDefaults(changes.settings.newValue);
       if (els.settingsDialog.open) {
-        const modelSourceChanged = hasChangedApiModelSource(previous, state.settings);
-        if (modelSourceChanged) {
-          editingSettings = state.settings;
-          apiModelPicker.setValue(getSavedApiModel(state.settings));
-          initialQuickSettings.customModel = apiModelPicker.value;
-          renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+        const previousHosted = getHostedApiSettings(previous);
+        const hosted = getHostedApiSettings(state.settings);
+        const hostedSourceChanged = hasChangedApiModelSource(previousHosted, hosted);
+        if (hostedSourceChanged) {
+          connectionBaselines.api = hosted;
+          modelDrafts.api = hosted.customModel;
+          if (editingBackend === 'api') {
+            apiModelPicker.setValue(hosted.customModel);
+            renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+          }
         }
-        if (modelSourceChanged || previous.apiKey !== state.settings.apiKey) {
-          void refreshLocalModels();
-        }
-        if (['serverUrl', 'apiProvider', 'apiBaseUrl', 'apiKey'].some((key) => previous[key] !== state.settings[key])) {
+        if (previous.serverUrl !== state.settings.serverUrl ||
+            (editingBackend === 'api' && (hostedSourceChanged || previousHosted.apiKey !== hosted.apiKey))) {
           resetConnectionTest();
+          if (editingBackend === 'local') void refreshLocalModels();
         }
       }
       renderComposerPills();

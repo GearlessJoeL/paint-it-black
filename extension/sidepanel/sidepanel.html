@@ -195,8 +195,25 @@
           <option value="antigravity">Antigravity CLI (agy)</option>
           <option value="claude">Claude Code CLI (claude)</option>
           <option value="codex">Codex CLI (codex)</option>
-          <option value="api">Direct API / Local URL</option>
+          <option value="api">Direct API</option>
+          <option value="local">Local URL</option>
         </select>
+      </div>
+      <div id="local-api-fields" class="local-api-fields" hidden>
+        <div class="field">
+          <label for="local-api-base-url">Local model server URL</label>
+          <input type="url" id="local-api-base-url" placeholder="http://127.0.0.1:11434/v1"
+            autocomplete="off" autocapitalize="none" spellcheck="false"
+            aria-describedby="local-api-url-hint" disabled>
+          <p id="local-api-url-hint" class="field-hint">Include the server port. Leave blank for Ollama on its default port.</p>
+        </div>
+        <div class="field">
+          <label for="local-api-key">Local API key (optional)</label>
+          <input type="password" id="local-api-key" autocomplete="off" spellcheck="false" disabled>
+        </div>
+        <div>
+          <button type="button" id="btn-refresh-local-models" class="btn btn-secondary btn-sm">Load models</button>
+        </div>
       </div>
       <div id="cli-model-field" class="field">
         <label for="model-select">Model</label>
@@ -223,9 +240,6 @@
           <button type="button" id="api-model-back" class="btn btn-secondary btn-sm">Choose from list</button>
         </div>
         <p id="api-model-hint" class="field-hint" aria-live="polite"></p>
-        <div id="local-model-actions" hidden>
-          <button type="button" id="btn-refresh-local-models" class="btn btn-secondary btn-sm">Refresh models</button>
-        </div>
       </div>
 
       <div class="field">

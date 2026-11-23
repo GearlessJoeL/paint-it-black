@@ -17,14 +17,13 @@
     <form id="settings-form" autocomplete="off">
       <fieldset id="settings-fields" disabled>
         <section aria-labelledby="api-title">
-          <h2 id="api-title">API connection</h2>
-          <p class="hint">Used when Direct API / Local URL is selected in the side panel.</p>
+          <h2 id="api-title">Hosted API connection</h2>
+          <p class="hint">Choose Local URL in the side panel to configure a local model server.</p>
           <div class="field">
             <label for="api-provider-select">API provider</label>
             <select id="api-provider-select" name="apiProvider">
               <option value="openai">OpenAI</option>
               <option value="openrouter">OpenRouter</option>
-              <option value="local">Local URL (Ollama / LM Studio / vLLM)</option>
               <option value="anthropic">Anthropic (Claude)</option>
               <option value="gemini">Google Gemini API</option>
             </select>
@@ -35,9 +34,8 @@
             <p class="hint" id="api-key-hint">Stored in this Chrome profile and sent to the companion and selected provider.</p>
           </div>
           <div class="field">
-            <label for="api-base-url-input"><span id="api-base-url-label">API base URL</span> <span class="optional">(optional)</span></label>
-            <input type="url" id="api-base-url-input" name="apiBaseUrl" placeholder="Provider default" autocapitalize="none" spellcheck="false" aria-describedby="api-base-url-hint">
-            <p class="hint" id="api-base-url-hint" hidden>Leave blank for the default Ollama endpoint. For another server, enter its base URL with the port, such as <code>http://127.0.0.1:1234/v1</code>. Save your changes, then choose a model in the side panel.</p>
+            <label for="api-base-url-input">API base URL <span class="optional">(optional)</span></label>
+            <input type="url" id="api-base-url-input" name="apiBaseUrl" placeholder="Provider default" autocapitalize="none" spellcheck="false">
           </div>
           <p class="hint" id="provider-change-note" hidden>Changing providers resets the API model. You can choose another model from the side panel.</p>
         </section>

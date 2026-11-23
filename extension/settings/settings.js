@@ -1,11 +1,10 @@
-import { DEFAULT_SETTINGS, normalizeServerUrl, readSettings, saveSettings } from '../settings-store.js';
+import { getHostedApiSettings, normalizeServerUrl, readSettings, saveSettings, settingsWithDefaults } from '../settings-store.js';
 
 const byId = (id) => document.getElementById(id);
 const els = {
   form: byId('settings-form'), fields: byId('settings-fields'),
   provider: byId('api-provider-select'), key: byId('api-key-input'),
   keyHint: byId('api-key-hint'), apiUrl: byId('api-base-url-input'),
-  apiUrlLabel: byId('api-base-url-label'), apiUrlHint: byId('api-base-url-hint'),
   providerNote: byId('provider-change-note'), serverUrl: byId('setting-server-url'),
   check: byId('check-connection'), connection: byId('connection-status'),
   archive: byId('setting-repo-path'), autoSaveAs: byId('auto-save-as'),
@@ -52,13 +51,8 @@ function setStatus(element, text, error = false) {
 function refreshApiHints() {
   const provider = els.provider.value;
   const providerMeta = (liveApiAgent || cachedApiAgent)?.providers?.[provider];
-  const local = provider === 'local';
-  els.apiUrlLabel.textContent = local ? 'Local endpoint base URL' : 'API base URL';
-  els.apiUrl.placeholder = providerMeta?.baseUrl || (local ? 'http://127.0.0.1:11434/v1' : 'Provider default');
-  els.apiUrlHint.hidden = !local;
-  if (local) {
-    els.keyHint.textContent = 'Enter a key only if your local endpoint requires one. It is stored in this Chrome profile.';
-  } else if (liveApiAgent?.envKeys?.[provider] && providerMeta?.envVar) {
+  els.apiUrl.placeholder = providerMeta?.baseUrl || 'Provider default';
+  if (liveApiAgent?.envKeys?.[provider] && providerMeta?.envVar) {
     els.keyHint.textContent = `Leave blank to use ${providerMeta.envVar} from the companion. Keys entered here are sent to the companion and selected provider.`;
   } else {
     els.keyHint.textContent = 'Stored in this Chrome profile and sent to the companion and selected provider.';
@@ -74,9 +68,9 @@ function renderSettings(settings, keepDraft) {
   const edits = keepDraft ? changedSettings() : {};
   const draft = readForm();
   const apiEdited = ['apiProvider', 'apiKey', 'apiBaseUrl'].some((key) => key in edits);
-  const provider = [...els.provider.options].some((option) => option.value === settings.apiProvider)
-    ? settings.apiProvider : DEFAULT_SETTINGS.apiProvider;
-  saved = { ...settings, apiProvider: provider, serverUrl: normalizeServerUrl(settings.serverUrl) };
+  const hosted = getHostedApiSettings(settings);
+  const provider = hosted.apiProvider;
+  saved = { ...settings, ...hosted, serverUrl: normalizeServerUrl(settings.serverUrl) };
 
   if (!apiEdited) {
     els.provider.value = provider;
@@ -184,6 +178,7 @@ els.form.addEventListener('submit', async (event) => {
   }
   const patch = changedSettings();
   if (!Object.keys(patch).length) return;
+  const { apiProvider, apiKey, apiBaseUrl, ...preferences } = patch;
   saving = true;
   els.fields.disabled = true;
   setStatus(els.saveStatus, 'Saving…');
@@ -192,14 +187,23 @@ els.form.addEventListener('submit', async (event) => {
     const previousAddress = saved.serverUrl;
     const previousProvider = saved.apiProvider;
     const settings = await saveSettings((current) => {
+      if (apiProvider === undefined && apiKey === undefined && apiBaseUrl === undefined) return preferences;
+      const hosted = getHostedApiSettings(current);
       // A provider can change in another tab before its storage event arrives.
       // Keep a credential-only update from being applied to the new provider.
-      if (!('apiProvider' in patch) && ('apiKey' in patch || 'apiBaseUrl' in patch) &&
-        current.apiProvider !== previousProvider) {
+      if (apiProvider === undefined && hosted.apiProvider !== previousProvider) {
         conflictingSettings = current;
         throw new Error('Provider changed');
       }
-      return patch;
+      const connection = {
+        apiProvider: apiProvider ?? hosted.apiProvider,
+        apiKey: apiKey ?? hosted.apiKey,
+        apiBaseUrl: apiBaseUrl ?? hosted.apiBaseUrl,
+        customModel: apiProvider && apiProvider !== hosted.apiProvider ? '' : hosted.customModel,
+      };
+      return current.apiProvider === 'local'
+        ? { ...preferences, hostedApi: connection }
+        : { ...preferences, ...connection };
     });
     apiDrafts.clear();
     renderSettings(settings, false);
@@ -227,7 +231,7 @@ try {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings || saving) return;
     const previousAddress = readForm().serverUrl;
-    renderSettings({ ...DEFAULT_SETTINGS, ...changes.settings.newValue }, true);
+    renderSettings(settingsWithDefaults(changes.settings.newValue), true);
     if (readForm().serverUrl !== previousAddress) void checkCompanion();
   });
   void checkCompanion();
