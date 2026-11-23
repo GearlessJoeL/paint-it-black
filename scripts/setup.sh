@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# Node resolves the entry file's symlinks before setting import.meta.url.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 prepare_only=0
 for option in "$@"; do
   case "${option}" in
@@ -61,6 +62,10 @@ fi
 
 "${NODE_BIN}" "${SCRIPT_DIR}/setup-companion.mjs"
 companion_dir="$("${NODE_BIN}" "${SCRIPT_DIR}/install-companion.mjs")"
+if [ -z "${companion_dir}" ] || [ ! -f "${companion_dir}/extension/manifest.json" ]; then
+  echo '[paint-it-black] The companion installation did not produce a Chrome extension. Rerun setup from the complete application source.' >&2
+  exit 1
+fi
 echo "[paint-it-black] Load the unpacked Chrome extension from: ${companion_dir}/extension" >&2
 if [ "${prepare_only}" -eq 1 ]; then
   echo '[paint-it-black] Prerequisites verified. Login services were not installed (--prepare-only).' >&2

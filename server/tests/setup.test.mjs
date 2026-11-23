@@ -77,14 +77,23 @@ test('failed preflight and malformed saved config never replace existing setting
 });
 
 test('setup orchestrator installs dependencies once and prepare-only skips services', async (t) => {
-  const dir = await temporary(t);
+  const scratch = await temporary(t);
+  const dir = path.join(scratch, 'checkout');
+  const alias = path.join(scratch, 'checkout alias');
   const scripts = path.join(dir, 'scripts');
   const bin = path.join(dir, 'node', 'bin');
-  await fs.mkdir(scripts);
+  await fs.mkdir(scripts, { recursive: true });
+  await fs.symlink(dir, alias, 'dir');
   await fs.mkdir(bin, { recursive: true });
   const nodeBin = path.join(bin, 'node');
   await fs.copyFile(process.execPath, nodeBin, constants.COPYFILE_FICLONE);
   await fs.copyFile(path.join(projectDir, 'scripts', 'setup.sh'), path.join(scripts, 'setup.sh'));
+  await fs.copyFile(path.join(projectDir, 'scripts', 'install-companion.mjs'), path.join(scripts, 'install-companion.mjs'));
+  for (const filename of ['server/index.mjs', 'scripts/start-server.sh', 'scripts/runtime.sh', 'resume-sample/resume.tex', 'extension/manifest.json']) {
+    const file = path.join(dir, filename);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '');
+  }
   await fs.writeFile(path.join(dir, 'package.json'), '{"name":"setup-fixture","private":true,"type":"module"}\n');
   await fs.writeFile(path.join(dir, 'package-lock.json'), '{"name":"setup-fixture","lockfileVersion":3}\n');
   await fs.writeFile(path.join(scripts, 'bootstrap-node.sh'), `resume_tailor_bootstrap_node() { NODE_BIN="$FAKE_NODE_BIN"; PATH="$(dirname "$NODE_BIN"):$PATH"; export NODE_BIN PATH; }\n`);
@@ -96,17 +105,18 @@ printf '%s' '{"name":"pdf-parse","version":"2.4.5","type":"module","exports":"./
 printf '%s' 'export const fixture = true;' > node_modules/pdf-parse/index.js
 `, { mode: 0o755 });
   await fs.writeFile(path.join(scripts, 'setup-companion.mjs'), `import fs from 'node:fs'; fs.appendFileSync(process.env.SETUP_LOG, 'prepare\\n');\n`);
-  await fs.writeFile(path.join(scripts, 'install-companion.mjs'), `import fs from 'node:fs/promises'; import path from 'node:path'; const app=path.join(process.env.PAINT_IT_BLACK_DATA_DIR,'companion'); await fs.mkdir(path.join(app,'scripts'),{recursive:true}); await fs.copyFile('scripts/install-autostart.sh',path.join(app,'scripts/install-autostart.sh')); console.log(app);\n`);
   await fs.writeFile(path.join(scripts, 'install-autostart.sh'), `#!/bin/bash\nprintf 'service:%s\\n' "$PAINT_IT_BLACK_BOOTSTRAPPED" >> "$SETUP_LOG"\n`, { mode: 0o755 });
   const logPath = path.join(dir, 'setup.log');
   const dataDir = path.join(dir, 'data');
-  const run = (args) => spawnSync('/bin/bash', [path.join(scripts, 'setup.sh'), ...args], {
+  const run = (args, sourceDir = dir) => spawnSync('/bin/bash', [path.join(sourceDir, 'scripts', 'setup.sh'), ...args], {
     env: { HOME: dir, PATH: '/usr/bin:/bin', FAKE_NODE_BIN: nodeBin, PAINT_IT_BLACK_DATA_DIR: dataDir, SETUP_LOG: logPath },
     encoding: 'utf8', timeout: 10_000,
   });
-  for (let index = 0; index < 2; index++) {
-    const result = run(['--prepare-only']);
+  for (const sourceDir of [alias, dir]) {
+    const result = run(['--prepare-only'], sourceDir);
     assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stderr.includes(`Load the unpacked Chrome extension from: ${dataDir}/companion/extension`), result.stderr);
+    assert.ok((await fs.stat(path.join(dataDir, 'companion', 'extension', 'manifest.json'))).isFile());
   }
   let lines = (await fs.readFile(logPath, 'utf8')).trim().split('\n');
   assert.equal(lines.filter((line) => line.startsWith('npm:')).length, 1);
