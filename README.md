@@ -67,7 +67,7 @@ In the extension's setup tab, choose how to run the AI:
 
 - **Local agent:** Install and sign in to Codex, Claude Code, or Antigravity on the system running the companion. Then select it in Chrome.
 - **API key:** Choose **API key / local endpoint**, select OpenAI, OpenRouter, Anthropic, or Gemini, and paste your key. The **Model** field can use the provider default or a model ID you enter.
-- **Local endpoint:** Select **Local endpoint** and enter the server URL and model ID for a running service such as Ollama, LM Studio, or vLLM.
+- **Local endpoint:** Select **Local endpoint** and enter the URL and port of your running model server. Ollama on its default port works with the URL left blank. Choose a model discovered from the server or enter its ID manually.
 
 Choose a text-based PDF or self-contained `.tex` file and click **Import my resume**.
 A PDF sends its extracted text to the selected backend for conversion to editable

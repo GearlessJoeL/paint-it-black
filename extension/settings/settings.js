@@ -5,6 +5,7 @@ const els = {
   form: byId('settings-form'), fields: byId('settings-fields'),
   provider: byId('api-provider-select'), key: byId('api-key-input'),
   keyHint: byId('api-key-hint'), apiUrl: byId('api-base-url-input'),
+  apiUrlLabel: byId('api-base-url-label'), apiUrlHint: byId('api-base-url-hint'),
   providerNote: byId('provider-change-note'), serverUrl: byId('setting-server-url'),
   check: byId('check-connection'), connection: byId('connection-status'),
   archive: byId('setting-repo-path'), autoSaveAs: byId('auto-save-as'),
@@ -51,8 +52,11 @@ function setStatus(element, text, error = false) {
 function refreshApiHints() {
   const provider = els.provider.value;
   const providerMeta = (liveApiAgent || cachedApiAgent)?.providers?.[provider];
-  els.apiUrl.placeholder = providerMeta?.baseUrl || 'Provider default';
-  if (provider === 'local') {
+  const local = provider === 'local';
+  els.apiUrlLabel.textContent = local ? 'Local endpoint base URL' : 'API base URL';
+  els.apiUrl.placeholder = providerMeta?.baseUrl || (local ? 'http://127.0.0.1:11434/v1' : 'Provider default');
+  els.apiUrlHint.hidden = !local;
+  if (local) {
     els.keyHint.textContent = 'Enter a key only if your local endpoint requires one. It is stored in this Chrome profile.';
   } else if (liveApiAgent?.envKeys?.[provider] && providerMeta?.envVar) {
     els.keyHint.textContent = `Leave blank to use ${providerMeta.envVar} from the companion. Keys entered here are sent to the companion and selected provider.`;

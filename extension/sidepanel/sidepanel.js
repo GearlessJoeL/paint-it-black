@@ -7,6 +7,7 @@ import {
   writePdfToFolder,
 } from './folder-store.js';
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-options.js';
+import { discoverLocalModels } from '../local-models.js';
 import {
   API_PROVIDER_LABELS,
   DEFAULT_SETTINGS,
@@ -50,6 +51,8 @@ const state = {
   companyManual: false,
   jobTitleManual: false,
   folder: null,
+  localModelRequest: null,
+  localModelResult: null,
   activeAbortController: null,
   lastResult: null,
   viewingVersion: null,
@@ -112,6 +115,8 @@ const els = {
   apiModelInput: document.getElementById('api-model-input'),
   apiModelSuggestions: document.getElementById('api-model-suggestions'),
   apiModelHint: document.getElementById('api-model-hint'),
+  localModelActions: document.getElementById('local-model-actions'),
+  btnRefreshLocalModels: document.getElementById('btn-refresh-local-models'),
   settingEffort: document.getElementById('setting-effort'),
   selectedFolderName: document.getElementById('selected-folder-name'),
   btnPickFolder: document.getElementById('btn-pick-folder'),
@@ -656,10 +661,63 @@ function renderApiModelOptions(apiAgent) {
   const provider = state.settings.apiProvider || DEFAULT_SETTINGS.apiProvider;
   const providerMeta = apiAgent?.providers?.[provider];
   const providerLabel = API_PROVIDER_LABELS[provider] || provider;
-  els.apiModelSuggestions.replaceChildren(...(providerMeta?.models || []).map(
+  const local = provider === 'local';
+  const models = local ? state.localModelResult?.models || [] : providerMeta?.models || [];
+  els.apiModelSuggestions.replaceChildren(...models.map(
     (model) => new Option(model.label || model.id, model.id),
   ));
-  els.apiModelHint.textContent = `Choose or enter a ${providerLabel} model ID. Leave blank for the provider default.`;
+  els.localModelActions.hidden = !local;
+  els.btnRefreshLocalModels.disabled = Boolean(state.localModelRequest);
+  els.apiModelInput.placeholder = local
+    ? (models.length === 1 ? models[0].id : 'Choose or enter a model ID')
+    : 'Use provider default';
+  if (!local) {
+    els.apiModelHint.textContent = `Choose or enter a ${providerLabel} model ID. Leave blank for the provider default.`;
+  } else if (state.localModelRequest) {
+    els.apiModelHint.textContent = 'Loading models from your local server…';
+  } else if (state.localModelResult?.error) {
+    els.apiModelHint.textContent = `${state.localModelResult.error} You can enter a model ID manually.`;
+  } else if (models.length === 1) {
+    els.apiModelHint.textContent = 'One model found. Leave blank to use it, or enter a model ID.';
+  } else if (models.length > 0) {
+    els.apiModelHint.textContent = `Choose from ${models.length} models on your server, or enter a model ID.`;
+  } else {
+    els.apiModelHint.textContent = 'No models listed. Load a model on your local server and refresh, or enter its ID.';
+  }
+}
+
+function hasChangedApiModelSource(before, after) {
+  return before.apiProvider !== after.apiProvider || (
+    after.apiProvider === 'local' &&
+    (before.serverUrl !== after.serverUrl || before.apiBaseUrl !== after.apiBaseUrl)
+  );
+}
+
+function cancelLocalModelRefresh() {
+  state.localModelRequest?.abort();
+  state.localModelRequest = null;
+  state.localModelResult = null;
+}
+
+async function refreshLocalModels() {
+  cancelLocalModelRefresh();
+  if (!els.settingsDialog.open || els.agentSelect.value !== 'api' || state.settings.apiProvider !== 'local') return;
+  const request = new AbortController();
+  state.localModelRequest = request;
+  const { serverUrl, apiBaseUrl, apiKey } = state.settings;
+  const render = () => renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+  render();
+  try {
+    const models = await discoverLocalModels({ serverUrl, baseUrl: apiBaseUrl, apiKey, signal: request.signal });
+    if (state.localModelRequest === request) state.localModelResult = { models };
+  } catch (error) {
+    if (state.localModelRequest === request) state.localModelResult = { error: error.message };
+  } finally {
+    if (state.localModelRequest === request) {
+      state.localModelRequest = null;
+      render();
+    }
+  }
 }
 
 function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffort = state.settings.effort) {
@@ -2068,9 +2126,9 @@ function wireEvents() {
     effort: els.settingEffort.value,
   });
   let initialQuickSettings;
-  let editingProvider;
+  let editingSettings;
   const openSettings = () => {
-    editingProvider = state.settings.apiProvider;
+    editingSettings = state.settings;
     els.apiModelInput.value = getSavedApiModel(state.settings);
     if ([...els.agentSelect.options].some((o) => o.value === state.settings.agentId)) {
       els.agentSelect.value = state.settings.agentId;
@@ -2078,6 +2136,7 @@ function wireEvents() {
     renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', state.settings.model, state.settings.effort);
     initialQuickSettings = readQuickSettings();
     els.settingsDialog.showModal();
+    void refreshLocalModels();
 
     const selectedHealth = state.health?.agents?.find((a) => a.id === els.agentSelect.value);
     if (!state.health || (selectedHealth?.id !== 'api' && !selectedHealth?.models?.length)) {
@@ -2087,7 +2146,9 @@ function wireEvents() {
 
   els.agentSelect.addEventListener('change', () => {
     renderModelOptionsForAgent(els.agentSelect.value, '', els.settingEffort.value || 'low');
+    void refreshLocalModels();
   });
+  els.btnRefreshLocalModels.addEventListener('click', refreshLocalModels);
   els.modelSelect.addEventListener('change', () => {
     updateEffortOptionsForSelection(els.settingEffort.value || state.settings.effort || 'low');
   });
@@ -2105,6 +2166,7 @@ function wireEvents() {
   els.settingsDialog.addEventListener('close', async () => {
     const val = els.settingsDialog.returnValue;
     els.settingsDialog.returnValue = '';
+    cancelLocalModelRefresh();
     if (val !== 'save') return;
 
     const draft = readQuickSettings();
@@ -2112,7 +2174,7 @@ function wireEvents() {
       Object.entries(draft).filter(([key, value]) => value !== initialQuickSettings[key]),
     );
     if (patch.agentId) patch.model = draft.model;
-    const provider = editingProvider;
+    const source = editingSettings;
     let backendChanged = false;
     try {
       await saveSettings((current) => {
@@ -2121,7 +2183,7 @@ function wireEvents() {
           backendChanged = true;
           return {};
         }
-        if (current.apiProvider !== provider && Object.hasOwn(patch, 'customModel')) {
+        if (hasChangedApiModelSource(source, current) && Object.hasOwn(patch, 'customModel')) {
           backendChanged = true;
           delete patch.customModel;
         }
@@ -2143,11 +2205,17 @@ function wireEvents() {
     if (areaName === 'local' && changes.settings) {
       const previous = state.settings;
       state.settings = settingsWithDefaults(changes.settings.newValue);
-      if (els.settingsDialog.open && editingProvider !== state.settings.apiProvider) {
-        editingProvider = state.settings.apiProvider;
-        els.apiModelInput.value = getSavedApiModel(state.settings);
-        initialQuickSettings.customModel = els.apiModelInput.value;
-        renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+      if (els.settingsDialog.open) {
+        const modelSourceChanged = hasChangedApiModelSource(previous, state.settings);
+        if (modelSourceChanged) {
+          editingSettings = state.settings;
+          els.apiModelInput.value = getSavedApiModel(state.settings);
+          initialQuickSettings.customModel = els.apiModelInput.value;
+          renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+        }
+        if (modelSourceChanged || previous.apiKey !== state.settings.apiKey) {
+          void refreshLocalModels();
+        }
       }
       renderComposerPills();
       if (['serverUrl', 'agentId', 'apiProvider', 'apiKey', 'apiBaseUrl', 'setupComplete']

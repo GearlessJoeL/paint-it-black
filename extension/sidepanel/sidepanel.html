@@ -221,7 +221,10 @@
           spellcheck="false"
         >
         <datalist id="api-model-suggestions"></datalist>
-        <p id="api-model-hint" class="field-hint"></p>
+        <p id="api-model-hint" class="field-hint" aria-live="polite"></p>
+        <div id="local-model-actions" hidden>
+          <button type="button" id="btn-refresh-local-models" class="btn btn-secondary btn-sm">Refresh models</button>
+        </div>
       </div>
 
       <div class="field">

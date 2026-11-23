@@ -134,6 +134,29 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/models/local') {
+        const body = await readJsonBody(req, 16 * 1024);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            ['baseUrl', 'apiKey'].some((key) => body[key] !== undefined && typeof body[key] !== 'string')) {
+          throw new Error('Provide a model server URL and optional API key.');
+        }
+        const api = registry.get('api');
+        if (!api?.discoverLocalModels) {
+          sendJson(res, 503, { error: 'Local model discovery is unavailable. Enter a model ID manually.' });
+          return;
+        }
+        const controller = new AbortController();
+        res.once('close', () => controller.abort());
+        const models = await api.discoverLocalModels({
+          baseUrl: body.baseUrl, apiKey: body.apiKey, signal: controller.signal,
+        }).catch((error) => {
+          if (!controller.signal.aborted) throw error;
+          return [];
+        });
+        if (!controller.signal.aborted) sendJson(res, 200, { models });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/warmup') {
         const body = await readJsonBody(req);
         const warm = await service.warmup(body);

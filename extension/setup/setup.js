@@ -1,12 +1,15 @@
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from '../sidepanel/model-options.js';
 import { saveSettings } from '../settings-store.js';
+import { discoverLocalModels } from '../local-models.js';
 
 const $ = (id) => document.getElementById(id);
-const ids = ['server-url', 'retry', 'connection-status', 'connection-detail', 'install-help', 'agent', 'model', 'cli-model-field', 'backend-detail', 'api-options', 'api-provider', 'api-model', 'api-model-suggestions', 'api-model-hint', 'api-key', 'api-base-url', 'effort', 'resume-file', 'sharing-notice', 'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder', 'done', 'setup-form'];
+const ids = ['server-url', 'retry', 'connection-status', 'connection-detail', 'install-help', 'agent', 'model', 'cli-model-field', 'backend-detail', 'api-options', 'api-provider', 'api-model', 'api-model-suggestions', 'api-model-hint', 'api-key', 'api-key-hint', 'api-base-url', 'api-base-url-label', 'api-base-url-hint', 'refresh-local-models', 'effort', 'resume-file', 'sharing-notice', 'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder', 'done', 'setup-form'];
 const els = Object.fromEntries(ids.map((id) => [id, $(id)]));
 const state = { settings: {}, health: null, ready: false, importing: false, generation: 0 };
 const apiDrafts = new Map();
 let apiDraftProvider = '';
+let localModelsRequest;
+let backendChosen = false;
 
 function serverUrl() {
   const url = new URL(els['server-url'].value.trim());
@@ -33,6 +36,86 @@ async function request(endpoint, options = {}) {
 
 function agentStatus() {
   return state.health?.agents?.find((entry) => entry.id === els.agent.value);
+}
+
+function isLocalEndpoint() {
+  return els.agent.value === 'api' && els['api-provider'].value === 'local';
+}
+
+function cancelLocalModelRequest() {
+  localModelsRequest?.abort();
+  localModelsRequest = null;
+}
+
+function setApiModelSuggestions(models) {
+  els['api-model-suggestions'].replaceChildren(...models.filter((entry) => entry?.id)
+    .map((entry) => new Option(entry.label || '', entry.id)));
+}
+
+function localModelHint(count) {
+  if (count === 1) return 'Leave blank to use the installed model, or enter a model ID.';
+  if (count > 1) return 'Choose an installed model or enter its model ID.';
+  return 'The endpoint reported no models. Load one on your local server and refresh, or enter a model ID manually.';
+}
+
+async function refreshLocalModelList() {
+  cancelLocalModelRequest();
+  if (!isLocalEndpoint()) return;
+  const refresh = els['refresh-local-models'];
+  const hint = els['api-model-hint'];
+  refresh.disabled = !state.health || state.importing;
+  setApiModelSuggestions([]);
+  if (!state.health) {
+    hint.textContent = 'Connect the companion to load local models, or enter a model ID manually.';
+    return;
+  }
+  if (state.importing) return;
+
+  const request = new AbortController();
+  localModelsRequest = request;
+  refresh.disabled = true;
+  hint.textContent = 'Loading models from your local endpoint…';
+  try {
+    const models = await discoverLocalModels({
+      serverUrl: serverUrl(), baseUrl: els['api-base-url'].value.trim(),
+      apiKey: els['api-key'].value.trim(), signal: request.signal,
+    });
+    if (localModelsRequest !== request) return;
+    setApiModelSuggestions(models);
+    hint.textContent = localModelHint(models.length);
+  } catch (error) {
+    if (localModelsRequest !== request) return;
+    hint.textContent = `${error.message} You can still enter a model ID manually.`;
+  } finally {
+    if (localModelsRequest === request) {
+      localModelsRequest = null;
+      refresh.disabled = state.importing;
+    }
+  }
+}
+
+function renderApiModels(isApi, provider) {
+  const local = isLocalEndpoint();
+  els['refresh-local-models'].hidden = !local;
+  els['api-base-url-label'].textContent = local ? 'Local endpoint base URL (optional)' : 'API base URL (optional)';
+  els['api-base-url'].placeholder = provider?.baseUrl || (local ? 'http://127.0.0.1:11434/v1' : 'Default provider endpoint');
+  els['api-base-url-hint'].hidden = !local;
+  els['api-model'].placeholder = local ? 'Model ID' : 'Use provider default';
+  els['api-key'].placeholder = local ? 'Optional local API key' : 'Your provider API key';
+  els['api-key-hint'].textContent = local
+    ? 'Enter a key only if your local endpoint requires one.'
+    : "Saved only in this Chrome profile. Never saved with your resume. Leave blank to use the companion's existing provider credentials.";
+
+  if (local) {
+    void refreshLocalModelList();
+    return;
+  }
+  cancelLocalModelRequest();
+  const models = isApi ? provider?.models || [] : [];
+  setApiModelSuggestions(models);
+  els['api-model-hint'].textContent = models.length
+    ? 'Choose a suggestion or enter a model ID. Leave blank for the default.'
+    : 'Enter a model ID or leave blank to use the provider default.';
 }
 
 function renderEfforts() {
@@ -63,11 +146,7 @@ function renderBackend({ preferredModel = els.model.value || (els.agent.value ==
   els['api-base-url'].disabled = !isApi || state.importing;
   els['backend-detail'].hidden = isApi && Boolean(state.health);
   const provider = agent?.providers?.[els['api-provider'].value];
-  const apiModels = isApi ? provider?.models || [] : [];
-  els['api-model-suggestions'].replaceChildren(...apiModels.filter((entry) => entry.id).map((entry) => new Option('', entry.id)));
-  els['api-model-hint'].textContent = apiModels.length
-    ? 'Choose a suggestion or enter a model ID. Leave blank for the default.'
-    : 'Enter a model ID or leave blank to use the provider default.';
+  renderApiModels(isApi, provider);
   const models = isApi ? [] : agent?.models || [];
   els.model.replaceChildren(new Option('Backend default', ''), ...models.filter((entry) => entry.id && entry.id !== 'default' && entry.id !== 'cli-default').map((entry) => new Option(entry.label || entry.id, entry.id)));
   if ([...els.model.options].some((option) => option.value === preferredModel)) els.model.value = preferredModel;
@@ -111,7 +190,7 @@ async function connect() {
       ? status.resumeConfigured ? 'Your resume is configured. You can import a replacement below; existing files stay unchanged.' : 'The companion and LaTeX are ready. Choose your own resume below to finish setup.'
       : 'Run the companion setup to automatically prepare LaTeX, then reconnect.';
     const chosen = health.agents?.find((entry) => entry.id === els.agent.value);
-    if (!chosen?.installed || !chosen?.authenticated) {
+    if (!backendChosen && !isLocalEndpoint() && (!chosen?.installed || !chosen?.authenticated)) {
       const ready = health.agents?.find((entry) => entry.id !== 'api' && entry.installed && entry.authenticated);
       if (ready && !state.settings.setupComplete && !state.settings.apiKey) els.agent.value = ready.id;
       else if (!ready && !state.settings.setupComplete) els.agent.value = 'api';
@@ -150,6 +229,10 @@ async function importResume(event) {
     return;
   }
   state.importing = true;
+  if (localModelsRequest) {
+    cancelLocalModelRequest();
+    els['api-model-hint'].textContent = 'Refresh models to check this endpoint, or enter a model ID manually.';
+  }
   for (const control of els['setup-form'].elements) control.disabled = true;
   els['server-url'].disabled = true;
   els.retry.disabled = true;
@@ -182,6 +265,7 @@ async function importResume(event) {
     state.importing = false;
     for (const control of els['setup-form'].elements) control.disabled = false;
     els['api-base-url'].disabled = els.agent.value !== 'api';
+    els['refresh-local-models'].disabled = !state.health;
     els['server-url'].disabled = false;
     els.retry.disabled = false;
     renderEfforts();
@@ -199,7 +283,10 @@ els['server-url'].addEventListener('input', () => {
   els['connection-detail'].textContent = 'Reconnect to check this companion address.';
   renderBackend();
 });
-els.agent.addEventListener('change', () => renderBackend({ preferredModel: '' }));
+els.agent.addEventListener('change', () => {
+  backendChosen = true;
+  renderBackend({ preferredModel: '' });
+});
 els['api-provider'].addEventListener('change', () => {
   apiDrafts.set(apiDraftProvider, {
     model: els['api-model'].value,
@@ -214,7 +301,20 @@ els['api-provider'].addEventListener('change', () => {
   renderBackend();
 });
 els.model.addEventListener('change', renderEfforts);
-els['api-base-url'].addEventListener('input', updateNotice);
+for (const id of ['api-base-url', 'api-key']) {
+  els[id].addEventListener('input', () => {
+    if (id === 'api-base-url') updateNotice();
+    if (!isLocalEndpoint()) return;
+    cancelLocalModelRequest();
+    setApiModelSuggestions([]);
+    els['refresh-local-models'].disabled = !state.health;
+    els['api-model-hint'].textContent = 'Refresh models to check this endpoint, or enter a model ID manually.';
+  });
+  els[id].addEventListener('change', () => {
+    if (isLocalEndpoint()) void refreshLocalModelList();
+  });
+}
+els['refresh-local-models'].addEventListener('click', refreshLocalModelList);
 els['resume-file'].addEventListener('change', updateNotice);
 els['setup-form'].addEventListener('submit', importResume);
 els.done.addEventListener('click', () => window.close());
