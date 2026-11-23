@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PRIVATE_ANTIGRAVITY_ARGS } from './private-resume.mjs';
 
 const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]|\r/g;
 const AUTH_ERROR_RE =
@@ -996,6 +997,7 @@ export class AntigravityCliAdapter {
     cwd = os.tmpdir(),
     conversationId = '',
     signal,
+    privateResume = false,
     onEvent = () => {},
   }) {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-tailor-agy-'));
@@ -1014,6 +1016,7 @@ export class AntigravityCliAdapter {
       schemaPath,
     ];
 
+    if (privateResume) args.push(...PRIVATE_ANTIGRAVITY_ARGS);
     if (modelArg) args.push('--model', modelArg);
     if (effortArg) args.push('--effort', effortArg);
     if (conversationId) args.push('--conversation', conversationId);

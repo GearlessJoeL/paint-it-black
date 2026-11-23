@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { stripLatexComments } from '../latex-comments.mjs';
+import { extractLatexSlots } from '../latex-slots.mjs';
+import { buildChatPrompt, buildFeedbackPrompt, buildRepairPrompt, buildTailorPrompt } from '../prompt-builder.mjs';
+import { createResumePrivacy } from '../resume-privacy.mjs';
+
+const MASTER = String.raw`\documentclass{article}`;
+const MASTER_BODY = [
+  String.raw`\author{Mira Example}`,
+  String.raw`\hypersetup{pdfauthor={Mira Example}}`,
+  String.raw`\begin{document}`,
+  String.raw`\begin{center}`,
+  String.raw`\textbf{\Huge Mira Example} \\`,
+  String.raw`\href{mailto:mira\_example@example.test}{mira\_example@example.test} \\`,
+  String.raw`+1 (202) 555-0142 \\`,
+  String.raw`42 Apricot Way \\`,
+  String.raw`www.example.test/mira-portfolio`,
+  String.raw`\end{center}`,
+  String.raw`\section{Education}`,
+  String.raw`Example State University, Diploma in Supply Chain Operations % HIDDEN_EDUCATION`,
+  String.raw`\section{Employment}`,
+  String.raw`\resumeSubheading{Example Warehouse}{2020--2024}{Inventory Coordinator}{Maple Bay}`,
+  String.raw`% \resumeItem{HIDDEN_BULLET}`,
+  String.raw`\resumeItem{Improved stock count accuracy by 12\% % HIDDEN_INLINE`,
+  'with published shift notes.}',
+  String.raw`\section{References}`,
+  'REFERENCE_PERSON with personal details.',
+  String.raw`\end{document}`,
+].join('\n');
+const TEMPLATE = MASTER + '\n' + MASTER_BODY;
+
+test('TeX comment masking preserves offsets, escaped percentages, and literal code', () => {
+  const source = [
+    String.raw`\resumeItem{Accuracy increased 12\% % HIDDEN_INLINE`,
+    String.raw`Visible continued line.}`,
+    String.raw`\verb|20% literal|`,
+    String.raw`\begin{verbatim}`,
+    '100% literal',
+    String.raw`\end{verbatim}`,
+    String.raw`\begin{comment}HIDDEN_ENVIRONMENT\end{comment}`,
+    String.raw`\iffalse HIDDEN_CONDITIONAL \iftrue HIDDEN_NESTED \fi \fi`,
+    String.raw`\section{Education}`,
+  ].join('\r\n');
+  const sanitized = stripLatexComments(source);
+  assert.equal(sanitized.length, source.length);
+  assert.equal(sanitized.indexOf('\\section'), source.indexOf('\\section'));
+  assert.match(sanitized, /12\\%/);
+  assert.match(sanitized, /20% literal/);
+  assert.match(sanitized, /100% literal/);
+  assert.doesNotMatch(sanitized, /HIDDEN_/);
+  assert.doesNotMatch(stripLatexComments(source, { maskLiterals: true }), /20% literal|100% literal/);
+});
+
+test('private TeX projection hides headers, comments, and reference contacts while retaining resume facts', () => {
+  const privacy = createResumePrivacy(TEMPLATE);
+  const projection = privacy.projectLatex(TEMPLATE);
+  assert.doesNotMatch(projection, /Mira Example|mira-portfolio|mira\\_example|example\.test|555-0142|Apricot Way|HIDDEN_|REFERENCE_PERSON/);
+  assert.match(projection, /Example State University/);
+  assert.match(projection, /Example Warehouse.*2020--2024.*Inventory Coordinator/);
+  assert.match(projection, /12\\%/);
+  assert.equal(privacy.projectLatex(TEMPLATE), projection);
+  const masked = privacy.sanitizeText('Mira Example improved stock counts. 42 Apricot Way');
+  assert.doesNotMatch(masked, /Mira Example|Apricot Way/);
+  assert.equal(privacy.sanitizeText('Mira Example improved stock counts. 42 Apricot Way'), masked);
+  assert.doesNotMatch(privacy.sanitizeText('Mira_Example.tex and Mira%20Example'), /Mira/);
+});
+
+test('all prompt builders project documents and redact other inputs, including seeded chat and repair', () => {
+  const currentLatex = TEMPLATE.replaceAll('Mira Example', 'Mira Current');
+  const privacy = createResumePrivacy(TEMPLATE, currentLatex);
+  const inputs = {
+    privacy,
+    masterFilename: 'mira_example@example.test.tex',
+    masterLatex: TEMPLATE,
+    currentLatex,
+    previousLatex: currentLatex,
+    slots: extractLatexSlots(currentLatex).slots,
+    hasDraft: true,
+    skillDoc: 'Keep wording concise for Mira Example.',
+    jobDescription: 'Warehouse operations coordinator. Applicant is Mira Example.',
+    history: [{ role: 'user', text: 'Mira Current wants to preserve the original numbers.' }],
+    userMessage: 'Check my draft, Mira Example, and mira_example@example.test.',
+    feedback: 'Keep the 12% accuracy result and remove 42 Apricot Way.',
+    compileResult: {
+      ok: false,
+      exitCode: 1,
+      logSummary: {
+        errors: [String.raw`l.45 \textbf{Mira Current} % HIDDEN_DIAGNOSTIC`],
+        pageCount: 2,
+        overfullHbox: [],
+      },
+    },
+  };
+  const prompts = [
+    buildTailorPrompt(inputs),
+    buildTailorPrompt({ ...inputs, userPrompt: 'Add a new bullet about warehouse operations.' }),
+    buildFeedbackPrompt(inputs),
+    buildFeedbackPrompt({ ...inputs, feedback: 'Rename the Employment section.' }),
+    buildChatPrompt(inputs),
+    buildChatPrompt({ ...inputs, userMessage: 'Edit the Employment section.' }),
+    buildChatPrompt({ ...inputs, userMessage: 'Edit the Employment section.', sessionSeeded: true }),
+    buildRepairPrompt(inputs),
+    buildRepairPrompt({ ...inputs, preserveSlots: true }),
+  ];
+
+  for (const prompt of prompts) {
+    assert.doesNotMatch(prompt, /Mira (?:Example|Current)|mira[\\_]|example\.test|555-0142|Apricot Way|HIDDEN_|REFERENCE_PERSON/);
+    assert.match(prompt, /Inventory Coordinator/);
+  }
+  assert.match(prompts[0], /Example State University/);
+  assert.match(prompts[0], /Warehouse operations coordinator/);
+  assert.match(prompts[2], /12% accuracy result/);
+  assert.match(prompts[7], /Page count is 2/);
+});

@@ -8,6 +8,7 @@ import { createCompanionServer } from '../index.mjs';
 
 const FIRST_BULLET = 'Built a Python pipeline for test data.';
 const SECOND_BULLET = 'Documented how to reproduce seven checks.';
+const LONG_BULLET = `${FIRST_BULLET} ${'Prepared the inputs and documented the verification procedure. '.repeat(140).trim()}`;
 const MASTER = String.raw`\documentclass[11pt,letterpaper]{article}
 \newcommand{\resumeSubheading}[4]{\textbf{#1}\quad #2\par #3\quad #4\par}
 \newcommand{\resumeItem}[1]{\noindent #1\par}
@@ -102,13 +103,13 @@ test('an ordinary generation recovers safe edits from a redacted full-document r
 test('overflow repair uses safe model edits and preserves identity, qualifications, and work history', async (t) => {
   const cleanedBullet = 'Built a Python pipeline to automate test data preparation.';
   const { service, prompts } = await createFixture(t, [
-    { slots: [{ id: 'B1', latex: String.raw`${FIRST_BULLET}\newpage Explained the test procedure.` }] },
+    { slots: [{ id: 'B1', latex: LONG_BULLET }] },
     { tailoredLatex: redactLockedFields(MASTER).replace(FIRST_BULLET, cleanedBullet) },
   ]);
 
   const result = await service.runTailorJob(POSTING);
   assert.equal(prompts.length, 2);
-  assert.match(prompts[1], /Page count is 2/);
+  assert.match(prompts[1], /Page count is [2-9]/);
   assert.equal(result.repairAttempts, 1);
   assert.equal(result.pageCount, 1);
   assert.equal((await fs.readFile(result.texPath, 'utf8')).trim(), MASTER.replace(FIRST_BULLET, cleanedBullet).trim());
@@ -117,7 +118,7 @@ test('overflow repair uses safe model edits and preserves identity, qualificatio
 test('failed repair does not replace the previous active TeX, PDFs, or revision', async (t) => {
   const { service, prompts } = await createFixture(t, [
     { slots: [{ id: 'B1', latex: 'Built a Python pipeline to prepare repeatable test data.' }] },
-    { slots: [{ id: 'B1', latex: String.raw`${FIRST_BULLET}\newpage Explained the test procedure.` }] },
+    { slots: [{ id: 'B1', latex: LONG_BULLET }] },
     { tailoredLatex: 'Incomplete model response' },
   ]);
   const previous = await service.runTailorJob(POSTING);
@@ -128,36 +129,33 @@ test('failed repair does not replace the previous active TeX, PDFs, or revision'
     ...POSTING, folderSlug: previous.folderSlug, feedback: 'Emphasize the Python pipeline',
   }));
   assert.equal(prompts.length, 3);
-  assert.match(prompts[2], /Page count is 2/);
+  assert.match(prompts[2], /Page count is [2-9]/);
   const after = await Promise.all(savedPaths.map((file) => fs.readFile(file)));
   assert.deepEqual(after, before);
   assert.equal((await service.listRevisions(previous.folderSlug)).length, 1);
 });
 
-test('a structural request permits clean full-document edits and rejects newly redacted output', async (t) => {
+test('an explicit section rename is applied locally without sharing resume details', async (t) => {
   const updated = MASTER.replace('\\section{Experience}', '\\section{Professional Experience}');
   const input = { ...POSTING, userPrompt: 'Rename the Experience section to Professional Experience' };
-  const { service } = await createFixture(t, [
-    { tailoredLatex: redactLockedFields(updated) },
-    { tailoredLatex: updated },
-  ]);
+  const { service, prompts } = await createFixture(t, []);
 
-  await assert.rejects(service.runTailorJob(input), /placeholder|redact/i);
   const result = await service.runTailorJob(input);
+  assert.equal(prompts.length, 0);
   assert.equal(result.pageCount, 1);
   assert.equal((await fs.readFile(result.texPath, 'utf8')).trim(), updated.trim());
 });
 
 test('chat regeneration does not apply shifted draft bullet IDs to the master', async (t) => {
-  const draft = MASTER.replace(`\\resumeItem{${FIRST_BULLET}}\n`, '');
   const { service } = await createFixture(t, [
-    { tailoredLatex: draft },
     { slots: [{ id: 'B1', latex: 'Documented how to repeat seven checks.' }] },
   ]);
   const result = await service.runTailorJob({ ...POSTING, userPrompt: 'Remove the first bullet' });
   await assert.rejects(service.runChatTurn({
     ...POSTING, folderSlug: result.folderSlug, message: 'Start over from my master',
   }), /Regenerate Fresh/);
-  assert.equal((await fs.readFile(result.texPath, 'utf8')).trim(), draft.trim());
+  const draft = (await fs.readFile(result.texPath, 'utf8')).trim();
+  assert.ok(!draft.includes(FIRST_BULLET));
+  assert.ok(draft.includes(SECOND_BULLET));
   assert.equal((await service.listRevisions(result.folderSlug)).length, 1);
 });

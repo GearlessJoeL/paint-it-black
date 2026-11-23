@@ -1,4 +1,5 @@
-import { extractLockedQualifications } from './latex-slots.mjs';
+import { extractLatexSlots, extractLockedQualifications } from './latex-slots.mjs';
+import { createResumePrivacy } from './resume-privacy.mjs';
 
 const PARTTIME_KEYWORDS = [
   'barista',
@@ -263,8 +264,11 @@ function buildCompanyTitleRequirements({ masterFilename, companyHint, jobTitleHi
   ];
 }
 
-export function formatSlotsForPrompt(slots = []) {
-  return slots.map((s) => `[${s.id}] (${s.label})\n${s.content}`).join('\n\n');
+export function formatSlotsForPrompt(slots = [], privacy = createResumePrivacy()) {
+  return slots
+    .filter(({ label }) => !/^(?:(?:professional\s+)?references?|referees)(?:$|\s+·)/i.test(label))
+    .map(({ id, label, content }) => `[${id}] (${privacy.sanitizeLatexFragment(label)})\n${privacy.sanitizeLatexFragment(content)}`)
+    .join('\n\n');
 }
 
 const GENERATION_RULES = [
@@ -276,10 +280,13 @@ const GENERATION_RULES = [
   '- After tailoring, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak (for example, "render-latency reduction" or "throughput increase"). Return [] when impact evidence is sufficient. Do not infer that the user lacks an accomplishment; the UI will ask the user to confirm whether they have evidence to add.',
 ];
 
-function lockedQualificationsContext(masterLatex) {
-  const qualifications = extractLockedQualifications(masterLatex);
+function lockedQualificationsContext(masterLatex, privacy) {
+  const qualifications = extractLockedQualifications(privacy.projectLatex(masterLatex));
   return qualifications ? '\n=== LOCKED QUALIFICATIONS (evidence only; do not rewrite) ===\n' + qualifications : '';
 }
+
+const PRIVATE_MARKER_RULE = '- Private markers represent details kept locally. Preserve markers in the supplied structure and do not add them to new content or summaries.';
+const FULL_EDIT_RULE = '- If using tailoredLatex, return the supplied document structure with only wording changes inside existing editable fields. Leave section headings, entries, protected values, and template commands as supplied.';
 
 const STRUCTURAL_ACTION_RE =
   /\b(remove|delete|drop|hide|omit|cut|strip|eliminate|add|insert|include|create|append|prepend|put|move|reorder|swap|rename|replace|change|edit|update|modify|adjust|tighten|reduce|increase|expand|shrink)\b/i;
@@ -321,6 +328,7 @@ export function buildTailorPrompt({
   userPrompt = '',
   polishPasses = 1,
   unified = false,
+  privacy = createResumePrivacy(masterLatex),
 }) {
   const trimmedJd = String(jobDescription || '').trim().slice(0, 14_000);
   const trimmedCustom = String(userPrompt || '').trim();
@@ -332,6 +340,7 @@ export function buildTailorPrompt({
     'EXECUTION & STRICT GROUNDING RULES:',
     '- Do NOT call any file, shell, or web tools. Everything needed is inline below.',
     '- Return ONLY raw JSON conforming strictly to the JSON Schema (NO markdown fences).',
+    PRIVATE_MARKER_RULE,
     ...(unified ? ['- Set `intent: "generate"` and write a brief tailored summary in `reply`.'] : []),
     '- NEVER invent skills, tools, metrics, employers, titles, or dates absent from the master resume UNLESS explicitly provided/confirmed by the user below. Put missing JD requirements ONLY in `missingKeywords`.',
     ...GENERATION_RULES,
@@ -342,7 +351,7 @@ export function buildTailorPrompt({
           '- OPTIMIZED SLOT OUTPUT: Return ONLY changed `[id]` items in `slots: [{id, latex}]` and leave `tailoredLatex: ""`. Preamble, contact info, Education, Publications, dates, and employers stay locked automatically.',
         ]
       : [
-          '- FULL LATEX OUTPUT: Output the COMPLETE valid LaTeX document in `tailoredLatex` (`\\documentclass` to `\\end{document}`, and set `slots: []`), preserving the preamble, macros, `\\input{glyphtounicode}`, `\\pdfgentounicode=1`, and applying any structural changes (sections/roles/entries/bullets) requested by the user while fitting strictly on 1 page.',
+          FULL_EDIT_RULE,
         ]),
     ...buildCompanyTitleRequirements({ masterFilename, companyHint, jobTitleHint, companyManual, jobTitleManual }),
   ];
@@ -367,11 +376,11 @@ export function buildTailorPrompt({
   );
 
   if (useSlots) {
-    sections.push(`\n=== MASTER EDITABLE SLOTS (${masterFilename}) ===\n` + formatSlotsForPrompt(slots));
-    const lockedContext = lockedQualificationsContext(masterLatex);
+    sections.push(`\n=== MASTER EDITABLE SLOTS (${masterFilename}) ===\n` + formatSlotsForPrompt(slots, privacy));
+    const lockedContext = lockedQualificationsContext(masterLatex, privacy);
     if (lockedContext) sections.push(lockedContext);
   } else {
-    sections.push(`\n=== MASTER RESUME (${masterFilename}) ===\n\`\`\`latex\n${masterLatex.trim()}\n\`\`\``);
+    sections.push(`\n=== MASTER RESUME (${masterFilename}) ===\n\`\`\`latex\n${privacy.projectLatex(masterLatex).trim()}\n\`\`\``);
   }
 
 
@@ -379,7 +388,7 @@ export function buildTailorPrompt({
     sections.push('\n=== USER CUSTOM INSTRUCTIONS (HIGH PRIORITY) ===\n' + trimmedCustom);
   }
 
-  return sections.join('\n');
+  return privacy.sanitizeText(sections.join('\n'));
 }
 
 export function buildRepairPrompt({
@@ -390,12 +399,13 @@ export function buildRepairPrompt({
   preserveSlots = false,
   sessionSeeded = false,
   unified = false,
+  privacy = createResumePrivacy(masterLatex, previousLatex),
 }) {
   const issues = [];
   if (!compileResult.ok) {
     issues.push(
       `LaTeX compilation failed (exit ${compileResult.exitCode}):\n` +
-        (compileResult.logSummary.errors.length
+        privacy.sanitizeLatexFragment(compileResult.logSummary.errors.length
           ? compileResult.logSummary.errors.join('\n')
           : compileResult.stdoutTail.slice(-1000)),
     );
@@ -409,7 +419,7 @@ export function buildRepairPrompt({
     issues.push(
       `Severe Overfull warnings:\n${compileResult.logSummary.overfullHbox
         .slice(0, 5)
-        .map((w) => `- ${w.raw}`)
+        .map((w) => `- ${privacy.sanitizeLatexFragment(w.raw)}`)
         .join('\n')}`,
     );
   }
@@ -418,6 +428,7 @@ export function buildRepairPrompt({
   const sections = [
     'Fix the LaTeX/layout issues below so the resume compiles cleanly to strictly **1 page** with minimal overfull warnings.',
     '- Do NOT call tools; return ONLY raw JSON.',
+    PRIVATE_MARKER_RULE,
     ...(unified ? ['- Set `intent: "edit"` and briefly note fixes in `reply`.'] : []),
     '- Keep all facts, numbers, dates, and escapes valid (`\\%`, `\\&`, `\\$`, `\\_`).',
     ...(useSlots
@@ -427,15 +438,15 @@ export function buildRepairPrompt({
   ];
 
   if (useSlots) {
-    sections.push('\n=== CURRENT SLOTS ===\n' + formatSlotsForPrompt(slots));
+    sections.push('\n=== CURRENT SLOTS ===\n' + formatSlotsForPrompt(slots, privacy));
   } else {
-    sections.push(`\n=== PREVIOUS LATEX ===\n\`\`\`latex\n${previousLatex.trim()}\n\`\`\``);
+    sections.push(`\n=== PREVIOUS LATEX ===\n\`\`\`latex\n${privacy.projectLatex(previousLatex).trim()}\n\`\`\``);
     if (!sessionSeeded) {
-      sections.push(`\n=== MASTER RESUME (REFERENCE) ===\n\`\`\`latex\n${masterLatex.trim()}\n\`\`\``);
+      sections.push(`\n=== MASTER RESUME (REFERENCE) ===\n\`\`\`latex\n${privacy.projectLatex(masterLatex).trim()}\n\`\`\``);
     }
   }
 
-  return sections.join('\n');
+  return privacy.sanitizeText(sections.join('\n'));
 }
 
 export function buildFeedbackPrompt({
@@ -449,6 +460,7 @@ export function buildFeedbackPrompt({
   jobTitle = '',
   feedback = '',
   polishPasses = 1,
+  privacy = createResumePrivacy(masterLatex, currentLatex),
 }) {
   const trimmedJd = String(jobDescription || '').trim().slice(0, 12_000);
   const useSlots = shouldUseLatexSlots(slots, feedback);
@@ -457,27 +469,34 @@ export function buildFeedbackPrompt({
   const sections = [
     'Revise the tailored resume from user feedback while keeping strictly 1 page and zero unrequested fabrication.',
     '- Do NOT call tools; return ONLY raw JSON.',
+    PRIVATE_MARKER_RULE,
     '- Include any new experience, role, project, or details explicitly provided by the user.',
     `- Apply ${polishPasses} writing critique pass(es) on changed lines (CAR, <=~35 words, no buzzwords, valid LaTeX single backslashes).`,
     '- After revising, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak, or [] when sufficient. Do not infer that the user lacks an accomplishment; these are areas to ask them to confirm.',
     ...(useSlots
       ? ['- Return ONLY modified `[id]` slots in `slots` (leave `tailoredLatex: ""`).']
-      : ['- FULL LATEX OUTPUT: Return the COMPLETE revised valid 1-page LaTeX document (`\\documentclass` to `\\end{document}`) in `tailoredLatex` and set `slots: []`. Apply all requested structural changes (adding/removing/reordering sections, roles, projects, or bullets) cleanly using the existing template macros.']),
+      : [FULL_EDIT_RULE]),
     `\n=== TARGET ROLE ===\nCompany: ${companyName || 'Target Company'} | Job Title: ${jobTitle || 'Target Role'} | Master: ${masterFilename}`,
     '\n=== USER FEEDBACK ===\n' + String(feedback || '').trim(),
   ];
 
   if (useSlots) {
-    sections.push('\n=== CURRENT DRAFT SLOTS ===\n' + formatSlotsForPrompt(slots));
+    sections.push('\n=== CURRENT DRAFT SLOTS ===\n' + formatSlotsForPrompt(slots, privacy));
+    const facts = extractLatexSlots(masterLatex).slots
+      .map(({ label, content }) => `- (${privacy.sanitizeLatexFragment(label)}) ${privacy.sanitizeLatexFragment(content)}`)
+      .join('\n');
+    if (facts) sections.push('\n=== MASTER FACTS (REFERENCE ONLY) ===\n' + facts);
+    const qualifications = lockedQualificationsContext(masterLatex, privacy);
+    if (qualifications) sections.push(qualifications);
   } else {
-    sections.push(`\n=== CURRENT LATEX DRAFT ===\n\`\`\`latex\n${currentLatex.trim()}\n\`\`\``);
+    sections.push(`\n=== CURRENT LATEX DRAFT ===\n\`\`\`latex\n${privacy.projectLatex(currentLatex).trim()}\n\`\`\``);
+    sections.push(`\n=== MASTER RESUME (${masterFilename}, FACT REFERENCE) ===\n\`\`\`latex\n${privacy.projectLatex(masterLatex).trim()}\n\`\`\``);
   }
 
-  sections.push(`\n=== MASTER RESUME (${masterFilename}, FACT REFERENCE) ===\n\`\`\`latex\n${masterLatex.trim()}\n\`\`\``);
   if (condensedSkill) sections.push('\n=== RUBRIC ===\n' + condensedSkill);
   if (trimmedJd) sections.push('\n=== JOB DESCRIPTION ===\n' + trimmedJd);
 
-  return sections.join('\n');
+  return privacy.sanitizeText(sections.join('\n'));
 }
 
 export function buildChatPrompt({
@@ -498,10 +517,11 @@ export function buildChatPrompt({
   userMessage = '',
   polishPasses = 1,
   sessionSeeded = false,
+  privacy = createResumePrivacy(masterLatex, currentLatex),
 }) {
   const fullLatexMode = needsFullLatexEdit(userMessage);
   const useSlots = shouldUseLatexSlots(slots, userMessage);
-  const activeLatexSource = (hasDraft && currentLatex ? currentLatex : masterLatex).trim();
+  const activeLatexSource = privacy.projectLatex(hasDraft && currentLatex ? currentLatex : masterLatex).trim();
   const recentHistory = (Array.isArray(history) ? history : [])
     .slice(fullLatexMode ? -10 : -6)
     .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.text || '').trim().slice(0, fullLatexMode ? 1500 : 800)}`)
@@ -511,12 +531,13 @@ export function buildChatPrompt({
   if (sessionSeeded) {
     const deltaSections = [
       'Continue this resume session:',
+      PRIVATE_MARKER_RULE,
       '- Choose `intent`: `"qa"` (questions/advice/cover letter/outreach — no PDF edit, set `slots: []`, `tailoredLatex: ""`), `"edit"` (modify current draft), or `"generate"` (rebuild from scratch or when no draft exists yet).',
       '- NEVER invent facts/skills absent from master UNLESS explicitly provided or confirmed by the user in this conversation (e.g. a new role, project, or details the user asked you to add).',
       ...(useSlots
         ? ['- For edits, return ONLY changed `[id]` slots in `slots` (leave `tailoredLatex: ""`). Keep strictly 1 page and single LaTeX backslashes.']
         : [
-            '- FULL LATEX EDIT MODE: The complete current LaTeX document is provided below so you can directly perform structural edits (removing/adding/reordering sections like Publications, adding/removing Work Experience or Project entries, adding/deleting bullets, or editing titles/dates/layout).',
+            FULL_EDIT_RULE,
             '- When the user is asking to apply changes, set `intent: "' + (hasDraft ? 'edit' : 'generate') + '"` (do NOT refuse or tell them to edit manually!), return the COMPLETE valid 1-page LaTeX document (`\\documentclass` to `\\end{document}`) in `tailoredLatex`, and set `slots: []`. Preserve all untouched preamble, macros, and contact header.',
           ]),
       'FOR `"generate"`:',
@@ -531,9 +552,9 @@ export function buildChatPrompt({
         `\n=== FULL ${hasDraft ? 'CURRENT LATEX DRAFT' : `MASTER RESUME (${masterFilename})`} ===\n\`\`\`latex\n${activeLatexSource}\n\`\`\``,
       );
     } else if (useSlots && hasDraft) {
-      deltaSections.push('\n=== CURRENT DRAFT SLOTS (for ID reference) ===\n' + formatSlotsForPrompt(slots));
+      deltaSections.push('\n=== CURRENT DRAFT SLOTS (for ID reference) ===\n' + formatSlotsForPrompt(slots, privacy));
     }
-    return deltaSections.filter(Boolean).join('\n');
+    return privacy.sanitizeText(deltaSections.filter(Boolean).join('\n'));
   }
 
   const trimmedJd = String(jobDescription || '').trim().slice(0, 12_000);
@@ -550,11 +571,12 @@ export function buildChatPrompt({
     '',
     'RULES:',
     '- No external tool calls; return ONLY raw JSON matching schema.',
+    PRIVATE_MARKER_RULE,
     '- Never fabricate facts/metrics/skills missing from master UNLESS explicitly provided or confirmed by the user in this conversation.',
     ...(useSlots
       ? ['- For `"edit"`/`"generate"`, prefer compact `slots: [{id, latex}]` (leave `tailoredLatex: ""`) with single LaTeX backslashes.']
       : [
-          '- FULL LATEX EDIT MODE: The complete LaTeX source is provided below so you can directly perform structural edits (removing/adding/reordering sections like Publications, adding/removing Work Experience or Project entries, adding/deleting bullets, or editing titles/dates/layout).',
+          FULL_EDIT_RULE,
           '- For `"edit"`/`"generate"`, output the COMPLETE valid 1-page LaTeX document (`\\documentclass` to `\\end{document}`) in `tailoredLatex` and set `slots: []`. Preserve all untouched preamble, macros, and contact header.',
         ]),
     `- ${polishPasses} writing critique pass(es) (CAR, <=~35 words/bullet, no buzzwords, valid escapes).`,
@@ -591,15 +613,15 @@ export function buildChatPrompt({
   if (useSlots) {
     sections.push(
       `\n=== ${hasDraft ? 'CURRENT DRAFT SLOTS' : 'MASTER EDITABLE SLOTS'} (${masterFilename}) ===\n` +
-        formatSlotsForPrompt(slots),
+        formatSlotsForPrompt(slots, privacy),
     );
-    const lockedContext = lockedQualificationsContext(masterLatex);
+    const lockedContext = lockedQualificationsContext(masterLatex, privacy);
     if (lockedContext) sections.push(lockedContext);
   } else {
     if (hasDraft && currentLatex) {
-      sections.push(`\n=== CURRENT LATEX DRAFT ===\n\`\`\`latex\n${currentLatex.trim()}\n\`\`\``);
+      sections.push(`\n=== CURRENT LATEX DRAFT ===\n\`\`\`latex\n${privacy.projectLatex(currentLatex).trim()}\n\`\`\``);
     }
-    sections.push(`\n=== MASTER RESUME (${masterFilename}) ===\n\`\`\`latex\n${masterLatex.trim()}\n\`\`\``);
+    sections.push(`\n=== MASTER RESUME (${masterFilename}) ===\n\`\`\`latex\n${privacy.projectLatex(masterLatex).trim()}\n\`\`\``);
   }
 
 
@@ -609,7 +631,7 @@ export function buildChatPrompt({
 
   sections.push('\n=== USER MESSAGE ===\n' + String(userMessage || '').trim());
 
-  return sections.join('\n');
+  return privacy.sanitizeText(sections.join('\n'));
 }
 
 export function buildJobMarkdown({

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { extractJsonObject } from './antigravity.mjs';
 import { discoverCodexModels } from './codex-models.mjs';
+import { privateCodexArgs } from './private-resume.mjs';
 
 const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]|\r/g;
 const AUTH_ERROR_RE =
@@ -204,8 +205,12 @@ export class CodexCliAdapter {
     effort = '',
     cwd = os.tmpdir(),
     signal,
+    privateResume = false,
     onEvent = () => {},
   }) {
+    const privateArgs = privateResume
+      ? await privateCodexArgs({ binaryPath: this.binaryPath, env: this.env, cwd, signal })
+      : [];
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-tailor-codex-'));
     const schemaPath = path.join(tmpDir, 'schema.json');
     const outPath = path.join(tmpDir, 'last-message.json');
@@ -221,6 +226,7 @@ export class CodexCliAdapter {
       schemaPath,
       '-o',
       outPath,
+      ...privateArgs,
     ];
 
     if (model && model !== 'cli-default') {

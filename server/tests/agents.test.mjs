@@ -10,7 +10,7 @@ import { ClaudeCodeCliAdapter } from '../agents/claude-code.mjs';
 import { CodexCliAdapter, toStrictOpenAiSchema } from '../agents/codex.mjs';
 import { buildChatPrompt, needsFullLatexEdit } from '../prompt-builder.mjs';
 
-test('needsFullLatexEdit switches chat prompt to full LaTeX for structural section/role edits while keeping fast slot mode for bullet tweaks', () => {
+test('chat prompts preserve structure in the projected document and use slots for ordinary bullet edits', () => {
   assert.equal(needsFullLatexEdit('you have to remove publication section, add a new item in work experience'), true);
   assert.equal(needsFullLatexEdit('delete the Projects section and add a bullet under my first role'), true);
   assert.equal(needsFullLatexEdit('change my graduation date to 2026'), true);
@@ -29,7 +29,8 @@ test('needsFullLatexEdit switches chat prompt to full LaTeX for structural secti
     sessionSeeded: true,
     userMessage: 'remove publication section, add a new item in work experience',
   });
-  assert.match(structuralPrompt, /FULL LATEX EDIT MODE/);
+  assert.match(structuralPrompt, /FULL CURRENT LATEX DRAFT/);
+  assert.match(structuralPrompt, /Leave section headings, entries, protected values, and template commands as supplied/);
   assert.match(structuralPrompt, /\\section\{Publications\}/);
 
   const bulletPrompt = buildChatPrompt({
@@ -41,7 +42,7 @@ test('needsFullLatexEdit switches chat prompt to full LaTeX for structural secti
     sessionSeeded: true,
     userMessage: 'make bullet 1 shorter',
   });
-  assert.doesNotMatch(bulletPrompt, /FULL LATEX EDIT MODE/);
+  assert.doesNotMatch(bulletPrompt, /FULL CURRENT LATEX DRAFT/);
   assert.match(bulletPrompt, /\[B1\]/);
 });
 
