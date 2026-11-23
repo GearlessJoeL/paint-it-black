@@ -200,7 +200,8 @@ export class CodexCliAdapter {
   }
 
   async #connectionTestArgs(cwd, signal) {
-    const { stdout } = await execFileAsync(this.binaryPath, ['mcp', 'list', '--json'], {
+    const pluginsDisabled = ['-c', 'features.plugins=false'];
+    const { stdout } = await execFileAsync(this.binaryPath, ['mcp', 'list', '--json', ...pluginsDisabled], {
       cwd,
       env: this.env,
       signal,
@@ -217,7 +218,7 @@ export class CodexCliAdapter {
       '-c', 'features.unified_exec=false',
       '-c', 'features.hooks=false',
       '-c', 'features.apps=false',
-      '-c', 'features.plugins=false',
+      ...pluginsDisabled,
       '-c', 'web_search="disabled"',
       ...servers.flatMap(({ name }) => ['-c', `mcp_servers.${name}.enabled=false`]),
     ];

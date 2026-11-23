@@ -128,7 +128,7 @@ test('Codex connection test keeps its selected model while disabling configured 
   await fs.writeFile(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-if (args.join(' ') === 'mcp list --json') {
+if (args.join(' ') === 'mcp list --json -c features.plugins=false') {
   console.log(JSON.stringify([{ name: 'mock-server' }]));
 } else {
   fs.readFileSync(0);
