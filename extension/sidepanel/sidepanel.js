@@ -7,20 +7,13 @@ import {
   writePdfToFolder,
 } from './folder-store.js';
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-options.js';
-
-const DEFAULT_SETTINGS = {
-  serverUrl: 'http://127.0.0.1:8787',
-  agentId: 'antigravity',
-  model: '',
-  customModel: '',
-  effort: 'low',
-  apiProvider: 'openai',
-  apiKey: '',
-  apiBaseUrl: '',
-  masterResume: 'auto',
-  autoSaveAs: true,
-  fastMode: true,
-};
+import {
+  API_PROVIDER_LABELS,
+  DEFAULT_SETTINGS,
+  normalizeServerUrl,
+  saveSettings,
+  settingsWithDefaults,
+} from '../settings-store.js';
 
 const TRACKING_QUERY_PARAMS = new Set([
   'utm_source',
@@ -47,6 +40,7 @@ const TRACKING_QUERY_PARAMS = new Set([
 const state = {
   settings: { ...DEFAULT_SETTINGS },
   health: null,
+  healthCheckId: 0,
   hostWindowId: null,
   sessionKey: crypto.randomUUID(),
   sessionUrl: '',
@@ -109,27 +103,19 @@ const els = {
   historyList: document.getElementById('history-list'),
 
   settingsDialog: document.getElementById('settings-dialog'),
-  settingsForm: document.getElementById('settings-form'),
+  btnAdvancedSettings: document.getElementById('btn-advanced-settings'),
   agentSelect: document.getElementById('agent-select'),
   cliModelField: document.getElementById('cli-model-field'),
   modelSelect: document.getElementById('model-select'),
   modelDiscoveryHint: document.getElementById('model-discovery-hint'),
-  apiSettingsGroup: document.getElementById('api-settings-group'),
-  apiProviderSelect: document.getElementById('api-provider-select'),
-  apiKeyInput: document.getElementById('api-key-input'),
-  apiKeyHint: document.getElementById('api-key-hint'),
-  apiBaseUrlLabel: document.getElementById('api-base-url-label'),
-  apiBaseUrlInput: document.getElementById('api-base-url-input'),
+  apiModelField: document.getElementById('api-model-field'),
   apiModelInput: document.getElementById('api-model-input'),
   apiModelSuggestions: document.getElementById('api-model-suggestions'),
+  apiModelHint: document.getElementById('api-model-hint'),
   settingEffort: document.getElementById('setting-effort'),
   selectedFolderName: document.getElementById('selected-folder-name'),
   btnPickFolder: document.getElementById('btn-pick-folder'),
   btnClearFolder: document.getElementById('btn-clear-folder'),
-  autoSaveAs: document.getElementById('auto-save-as'),
-  settingFastMode: document.getElementById('setting-fast-mode'),
-  settingServerUrl: document.getElementById('setting-server-url'),
-  settingRepoPath: document.getElementById('setting-repo-path'),
 
   toast: document.getElementById('app-toast'),
   toastMessage: document.getElementById('toast-message'),
@@ -174,10 +160,6 @@ function slugifyClient(raw, fallback, maxLen, { stripCorp = false, stripTitleNoi
     slug = slug.replace(/-+$/g, '');
   }
   return slug || fallback;
-}
-
-function normalizeServerUrl(url) {
-  return String(url || DEFAULT_SETTINGS.serverUrl).trim().replace(/\/+$/, '');
 }
 
 function isMacClient() {
@@ -576,26 +558,11 @@ function renderFolderState() {
 
 async function loadSettings() {
   const stored = await chrome.storage.local.get(['settings', 'cachedHealthAgents']);
-  state.settings = { ...DEFAULT_SETTINGS, ...(stored.settings || {}), masterResume: 'auto' };
+  state.settings = settingsWithDefaults(stored.settings);
   if (!state.health && Array.isArray(stored.cachedHealthAgents) && stored.cachedHealthAgents.length > 0) {
     state.health = { agents: stored.cachedHealthAgents };
     renderAgentsAndModels(stored.cachedHealthAgents);
   }
-  els.autoSaveAs.checked = Boolean(state.settings.autoSaveAs);
-  els.settingServerUrl.value = state.settings.serverUrl;
-  els.settingEffort.value = state.settings.effort || '';
-  els.settingFastMode.checked = Boolean(state.settings.fastMode);
-  els.apiProviderSelect.value = state.settings.apiProvider || 'openai';
-  els.apiKeyInput.value = state.settings.apiKey || '';
-  els.apiBaseUrlInput.value = state.settings.apiBaseUrl || '';
-  els.apiModelInput.value = getSavedApiModel(state.settings);
-
-  renderComposerPills();
-}
-
-async function saveSettings(partial) {
-  state.settings = { ...state.settings, ...partial };
-  await chrome.storage.local.set({ settings: state.settings });
   renderComposerPills();
 }
 
@@ -686,28 +653,13 @@ function updateEffortOptionsForSelection(preferredEffort = els.settingEffort.val
 }
 
 function renderApiModelOptions(apiAgent) {
-  const provider = els.apiProviderSelect.value || 'openai';
+  const provider = state.settings.apiProvider || DEFAULT_SETTINGS.apiProvider;
   const providerMeta = apiAgent?.providers?.[provider];
-  const envHasKey = Boolean(apiAgent?.envKeys?.[provider]);
-  const envVarName = providerMeta?.envVar || `${provider.toUpperCase()}_API_KEY`;
-
+  const providerLabel = API_PROVIDER_LABELS[provider] || provider;
   els.apiModelSuggestions.replaceChildren(...(providerMeta?.models || []).map(
     (model) => new Option(model.label || model.id, model.id),
   ));
-
-  if (provider === 'local') {
-    els.apiKeyInput.placeholder = 'Optional for local endpoints';
-    els.apiKeyHint.textContent = 'Enter a key only if your local server requires one.';
-    els.apiBaseUrlLabel.textContent = 'Local server Base URL';
-    els.apiBaseUrlInput.placeholder = providerMeta?.baseUrl || 'http://127.0.0.1:11434/v1';
-  } else {
-    els.apiKeyInput.placeholder = envHasKey ? `Using server ${envVarName}` : 'Enter API key';
-    els.apiKeyHint.textContent = envHasKey
-      ? `Leave blank to use ${envVarName} from the companion.`
-      : 'Stored locally in Chrome and sent to the companion and selected provider.';
-    els.apiBaseUrlLabel.textContent = 'Base URL (optional)';
-    els.apiBaseUrlInput.placeholder = providerMeta?.baseUrl || 'Use provider default';
-  }
+  els.apiModelHint.textContent = `Choose or enter a ${providerLabel} model ID. Leave blank for the provider default.`;
 }
 
 function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffort = state.settings.effort) {
@@ -715,8 +667,7 @@ function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffor
   const selectedAgent = agents.find((a) => a.id === agentId);
   const isApi = agentId === 'api';
   els.cliModelField.hidden = isApi;
-  els.apiSettingsGroup.hidden = !isApi;
-  els.apiBaseUrlInput.disabled = !isApi;
+  els.apiModelField.hidden = !isApi;
   if (isApi) {
     renderApiModelOptions(selectedAgent);
     updateEffortOptionsForSelection(preferredEffort);
@@ -813,7 +764,7 @@ function triggerServerWarmup() {
   }).catch(() => {});
 }
 
-async function applyHealthResponse(health) {
+function applyHealthResponse(health) {
   if (!health) {
     state.health = null;
     const envName = isMacClient() ? 'macOS Terminal' : 'WSL';
@@ -826,14 +777,14 @@ async function applyHealthResponse(health) {
   }
 
   state.health = health;
-  els.settingRepoPath.textContent = health.resumeRepoDir || '~/code/resume';
   if (Array.isArray(health.agents) && health.agents.length > 0) {
     renderAgentsAndModels(health.agents);
     const agyAgent = health.agents.find((a) => a.id === 'antigravity');
     if (agyAgent?.models?.length > 0) {
-      await chrome.storage.local.set({ cachedHealthAgents: health.agents }).catch(() => {});
+      chrome.storage.local.set({ cachedHealthAgents: health.agents }).catch(() => {});
     }
   }
+  renderComposerPills();
 
   const activeAgent = health.agents?.find((a) => a.id === state.settings.agentId) || health.agents?.[0];
   if (health.resumeConfigured === false || health.masters?.length === 0) {
@@ -872,7 +823,7 @@ async function applyHealthResponse(health) {
     setConnectionStatus(
       'auth-needed',
       'API key',
-      `Open Settings to paste an API key for ${providerName} (or set ${envVar} on the server).`,
+      `Open Advanced settings to add a ${providerName} API key, or set ${envVar} on the companion.`,
     );
     return false;
   }
@@ -900,6 +851,7 @@ async function applyHealthResponse(health) {
 
 async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } = {}) {
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+  const checkId = ++state.healthCheckId;
   setConnectionStatus('checking', 'Checking…');
 
   const fetchHealth = async () => {
@@ -913,7 +865,7 @@ async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } 
   try {
     health = await fetchHealth();
   } catch {
-    if (allowAutoWake && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
+    if (checkId === state.healthCheckId && allowAutoWake && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
       setConnectionStatus('checking', 'Waking…');
       try {
         const wakeRes = await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' });
@@ -926,11 +878,12 @@ async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } 
     }
   }
 
-  return applyHealthResponse(health);
+  return checkId === state.healthCheckId && applyHealthResponse(health);
 }
 
 async function reconnectLocalClients({ silent = false } = {}) {
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+  const checkId = ++state.healthCheckId;
   els.btnReconnect.disabled = true;
   els.btnReconnect.classList.add('is-spinning');
   setConnectionStatus('checking', 'Reconnecting…');
@@ -960,7 +913,7 @@ async function reconnectLocalClients({ silent = false } = {}) {
     try {
       health = await callReconnect();
     } catch {
-      if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
+      if (checkId === state.healthCheckId && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
         setConnectionStatus('checking', 'Waking…');
         try {
           const wakeRes = await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' });
@@ -973,7 +926,8 @@ async function reconnectLocalClients({ silent = false } = {}) {
       }
     }
 
-    const isReady = await applyHealthResponse(health);
+    if (checkId !== state.healthCheckId) return false;
+    const isReady = applyHealthResponse(health);
     if (!silent) {
       if (isReady) {
         showToast(`Reconnected (${getActiveAgentDisplayName()} ready).`, 'success');
@@ -1582,7 +1536,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       focusWindow: intent === 'generate',
     });
 
-    if (els.autoSaveAs.checked && intent === 'generate') {
+    if (state.settings.autoSaveAs && intent === 'generate') {
       await triggerSaveAsDialog(fullDownloadUrl, donePayload.pdfFilename);
     }
   } catch (err) {
@@ -2107,24 +2061,22 @@ function wireEvents() {
     els.historyDialog.returnValue = '';
   });
 
-  const apiDraftFields = [els.apiModelInput, els.apiKeyInput, els.apiBaseUrlInput];
-  const apiDrafts = new Map();
-  let editingProvider = '';
+  const readQuickSettings = () => ({
+    agentId: els.agentSelect.value || DEFAULT_SETTINGS.agentId,
+    model: els.agentSelect.value === 'api' ? '' : els.modelSelect.value,
+    customModel: els.apiModelInput.value.trim(),
+    effort: els.settingEffort.value,
+  });
+  let initialQuickSettings;
+  let editingProvider;
   const openSettings = () => {
-    els.settingServerUrl.value = state.settings.serverUrl;
-    els.settingEffort.value = state.settings.effort || '';
-    els.settingFastMode.checked = Boolean(state.settings.fastMode);
-    els.autoSaveAs.checked = Boolean(state.settings.autoSaveAs);
-    els.apiProviderSelect.value = state.settings.apiProvider || 'openai';
-    editingProvider = els.apiProviderSelect.value;
-    apiDrafts.clear();
-    els.apiKeyInput.value = state.settings.apiKey || '';
-    els.apiBaseUrlInput.value = state.settings.apiBaseUrl || '';
+    editingProvider = state.settings.apiProvider;
     els.apiModelInput.value = getSavedApiModel(state.settings);
     if ([...els.agentSelect.options].some((o) => o.value === state.settings.agentId)) {
       els.agentSelect.value = state.settings.agentId;
     }
     renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', state.settings.model, state.settings.effort);
+    initialQuickSettings = readQuickSettings();
     els.settingsDialog.showModal();
 
     const selectedHealth = state.health?.agents?.find((a) => a.id === els.agentSelect.value);
@@ -2139,45 +2091,77 @@ function wireEvents() {
   els.modelSelect.addEventListener('change', () => {
     updateEffortOptionsForSelection(els.settingEffort.value || state.settings.effort || 'low');
   });
-  els.apiProviderSelect.addEventListener('change', () => {
-    apiDrafts.set(editingProvider, apiDraftFields.map((field) => field.value));
-    editingProvider = els.apiProviderSelect.value;
-    const draft = apiDrafts.get(editingProvider);
-    apiDraftFields.forEach((field, index) => { field.value = draft?.[index] || ''; });
-    renderModelOptionsForAgent('api', '', els.settingEffort.value || 'low');
-  });
 
   els.btnOpenSettings.addEventListener('click', openSettings);
   els.btnModelInline.addEventListener('click', openSettings);
+  els.btnAdvancedSettings.addEventListener('click', async () => {
+    try {
+      await chrome.runtime.openOptionsPage();
+    } catch {
+      showToast('Could not open Advanced settings.', 'error');
+    }
+  });
 
   els.settingsDialog.addEventListener('close', async () => {
     const val = els.settingsDialog.returnValue;
     els.settingsDialog.returnValue = '';
-    apiDrafts.clear();
     if (val !== 'save') return;
 
-    const agentId = els.agentSelect.value || 'antigravity';
-    await saveSettings({
-      serverUrl: normalizeServerUrl(els.settingServerUrl.value) || DEFAULT_SETTINGS.serverUrl,
-      agentId,
-      model: agentId === 'api' ? '' : els.modelSelect.value || '',
-      customModel: els.apiModelInput.value.trim(),
-      effort: els.settingEffort.value || '',
-      apiProvider: els.apiProviderSelect.value || 'openai',
-      apiKey: els.apiKeyInput.value.trim(),
-      apiBaseUrl: els.apiBaseUrlInput.value.trim().replace(/\/+$/, ''),
-      autoSaveAs: els.autoSaveAs.checked,
-      fastMode: els.settingFastMode.checked,
-    });
-    showToast('Settings saved.', 'success');
-    await checkServerHealth();
-    triggerServerWarmup();
+    const draft = readQuickSettings();
+    const patch = Object.fromEntries(
+      Object.entries(draft).filter(([key, value]) => value !== initialQuickSettings[key]),
+    );
+    if (patch.agentId) patch.model = draft.model;
+    const provider = editingProvider;
+    let backendChanged = false;
+    try {
+      await saveSettings((current) => {
+        // A model or effort draft belongs to the backend shown when it was edited.
+        if (!patch.agentId && Object.keys(patch).length > 0 && current.agentId !== draft.agentId) {
+          backendChanged = true;
+          return {};
+        }
+        if (current.apiProvider !== provider && Object.hasOwn(patch, 'customModel')) {
+          backendChanged = true;
+          delete patch.customModel;
+        }
+        return patch;
+      });
+      if (backendChanged) {
+        showToast('The AI backend changed. Reopen settings to review your model.', 'info');
+      } else {
+        showToast('Settings saved.', 'success');
+      }
+    } catch {
+      showToast('Could not save settings.', 'error');
+    }
   });
 
   els.toastDismiss.addEventListener('click', () => hideToast(true));
 
-  // Sync revision selection / restore from floating Preview Popup Window
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes.settings) {
+      const previous = state.settings;
+      state.settings = settingsWithDefaults(changes.settings.newValue);
+      if (els.settingsDialog.open && editingProvider !== state.settings.apiProvider) {
+        editingProvider = state.settings.apiProvider;
+        els.apiModelInput.value = getSavedApiModel(state.settings);
+        initialQuickSettings.customModel = els.apiModelInput.value;
+        renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+      }
+      renderComposerPills();
+      if (['serverUrl', 'agentId', 'apiProvider', 'apiKey', 'apiBaseUrl', 'setupComplete']
+        .some((key) => previous[key] !== state.settings[key])) {
+        checkServerHealth().then((ready) => {
+          if (ready) triggerServerWarmup();
+        }).catch(() => {});
+      } else if (['model', 'effort'].some((key) => previous[key] !== state.settings[key])) {
+        triggerServerWarmup();
+      }
+      return;
+    }
+
+    // Sync revision selection and restoration from the floating preview.
     if (areaName !== 'session' || !changes.previewSession?.newValue) return;
     const next = changes.previewSession.newValue;
     if (!next.result) return;

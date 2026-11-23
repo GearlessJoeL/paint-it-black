@@ -1070,8 +1070,7 @@
     gap: 2px;
   }
 
-  .radio-row,
-  .checkbox-row {
+  .radio-row {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1085,8 +1084,7 @@
     }
   }
 
-  .radio-row input,
-  .checkbox-row input {
+  .radio-row input {
     inline-size: 14px;
     block-size: 14px;
     margin: 0;
@@ -1094,8 +1092,7 @@
     cursor: pointer;
   }
 
-  .radio-row label,
-  .checkbox-row label {
+  .radio-row label {
     font-size: 12.5px;
     color: var(--text-primary);
     cursor: pointer;
@@ -1183,21 +1180,6 @@
     letter-spacing: -0.015em;
   }
 
-  .dialog-repo-note {
-    font-size: 11.5px;
-    color: var(--text-secondary);
-  }
-
-  .api-settings-group {
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-    padding: 10px;
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-canvas);
-    border: 1px solid var(--border-color);
-  }
-
   .field-hint {
     font-size: 11px;
     line-height: 1.4;
@@ -1207,11 +1189,16 @@
 
   .dialog-footer {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 6px;
     padding-block-start: 10px;
     margin-block-start: 2px;
     border-block-start: 1px solid var(--border-color);
+  }
+
+  #btn-advanced-settings {
+    margin-inline-end: auto;
   }
 
   /* History List inside Dialog */

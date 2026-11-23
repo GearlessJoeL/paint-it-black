@@ -1,4 +1,5 @@
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from '../sidepanel/model-options.js';
+import { saveSettings } from '../settings-store.js';
 
 const $ = (id) => document.getElementById(id);
 const ids = ['server-url', 'retry', 'connection-status', 'connection-detail', 'install-help', 'agent', 'model', 'cli-model-field', 'backend-detail', 'api-options', 'api-provider', 'api-model', 'api-model-suggestions', 'api-model-hint', 'api-key', 'api-base-url', 'effort', 'resume-file', 'sharing-notice', 'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder', 'done', 'setup-form'];
@@ -167,9 +168,7 @@ async function importResume(event) {
       body: JSON.stringify({ filename: file.name, format, contentBase64: encodeFile(new Uint8Array(await file.arrayBuffer())), ...choices, model: isApi ? choices.customModel : choices.model }),
       signal: AbortSignal.timeout(12 * 60_000),
     });
-    const current = await chrome.storage.local.get('settings');
-    state.settings = { ...current.settings, ...choices, masterResume: 'auto', setupComplete: true };
-    await chrome.storage.local.set({ settings: state.settings });
+    state.settings = await saveSettings({ ...choices, setupComplete: true });
     els.progress.textContent = '';
     els['success-detail'].textContent = `${result.filename || file.name} is now your editable one-page resume. Its original and compiled PDF are saved locally.`;
     els['review-pdf'].href = choices.serverUrl + '/api/setup/resume/pdf';
