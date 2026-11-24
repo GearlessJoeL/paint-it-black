@@ -17,7 +17,7 @@ const EDITABLE_BULLET_SECTIONS = [
 ];
 const REDACTION_PLACEHOLDER_RE = /\[(?:PERSON_NAME|EMAIL(?:_ADDRESS)?|ADDRESS|PHONE(?:_NUMBER)?|SSN|CREDIT_CARD|IP_ADDRESS|REDACTED)\]|PBPRIVATE(?:\d+|HEADER|REFERENCES)END/gi;
 const INLINE_LATEX_COMMAND_RE =
-  /^(?:text(?:bf|md|it|sl|up|sc|normal|tt|sf|rm|superscript|subscript|endash|emdash|bullet|backslash|bar|asciitilde|asciicircum)|emph|underline|textrightarrow|LaTeX|TeX|ldots|dots|times|sim|approx|pm|geq?|leq?|newline)$/;
+  /^(?:text(?:bf|md|it|sl|up|sc|normal|tt|sf|rm|superscript|subscript|endash|emdash|bullet|backslash|bar|asciitilde|asciicircum)|emph|underline|textrightarrow|LaTeX|TeX|ldots|dots|times|sim|approx|pm|geq?|leq?|newline|nobreakspace)$/;
 
 export function hasNewRedactionPlaceholders(original, proposed) {
   const counts = new Map();

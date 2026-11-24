@@ -2,20 +2,29 @@ const SOURCE_KINDS = new Set(['user', 'resume', 'experience']);
 const CLAUSE_BREAK = /[.!?]\s+|[。！？；]\s*|[\r\n;]+|(?:,\s*|\s+)(?:but|however)\s+|(?:,\s*(?:and\s+)?|\s+(?:and|then)\s+)(?=(?:please\s+)?(?:add|include|mention|highlight|put|claim|say|rewrite|change|fix|insert|append)\b)|[，,]\s*(?=(?:请|請)?(?:帮我|幫我|把|加到|添加|放到|写进|寫進|写入))/giu;
 const UNSUPPORTED_CONTEXT = /\b(?:no|not|never|without|cannot|can['’]t|didn['’]t|don['’]t|hadn['’]t|haven['’]t|isn['’]t|weren['’]t|wouldn['’]t|might|maybe|possibly|could|may have|if|pretend|invent|fabricat\w*|make up|as if|example|hypothetical|(?:claim|say|imply|assert) (?:that|i|we)|plan to|want to|hope to|intend to|going to|future|aspirational|job (?:posting|description)|(?:this|the) posting)\b|没有|沒有|没用|沒用|没做|沒做|未曾|从未|從未|不曾|可能|假设|假設|计划|計劃|打算|预计|預計|将会|將會|未来|未來|捏造/iu;
 const REQUEST = /^(?:please\s+)?(?:(?:i|we)\s+(?:wanna|want to|would like to|need to)\s+|(?:i|we)['’]d like to\s+|(?:can|could|would|will) you\s+)?(?:please\s+)?(?:add|include|mention|incorporate|highlight|emphasize|put|work)\s+/i;
-const OWNED_FACT = /^(?:my|our)\s+(?:(?:[\p{L}\p{N}.+\-]+\s+){0,8}(?:experience|role|work|research|projects?|publications?|papers?|skills?|certifications?|training|credentials?)\b|(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:years?|months?|weeks?)\s+as\b)/iu;
+const OWNED_FACT = /^(?:my|our)\s+(?:(?:[\p{L}\p{N}.+\-]+\s+){0,8}(?:experience|role|work|research|projects?|publications?|papers?|skills?|certifications?|training|credentials?|assistantship|internship|fellowship)\b|(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:years?|months?|weeks?)\s+as\b)/iu;
+const EDIT_DESTINATION = /\s+(?:to|in|into|under)\s+(?:the\s+|my\s+|our\s+)?(?:professional\s+|technical\s+)?(?:highlights|summary|skills)\b/i;
+const OVERVIEW_DESTINATION = /\s+(?:to|in|into|under)\s+(?:the\s+|my\s+|our\s+)?(?:professional\s+)?(?:highlights|summary)\b/i;
+const ENGLISH_ROLE_SCOPE = /^(?:at|in|for|on)\s+[^,]+,\s*/i;
+const IMPLICIT_TENURE = /^(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:years?|months?|weeks?)\s+of\s+(?:[\p{L}][\p{L}-]*\s+){1,6}experience\b/iu;
+const REQUIRED_QUALIFICATION = /\b(?:required|preferred|expected)\b|\b(?:the|this) (?:job|role|posting|description)\b/i;
+const CONDITIONAL_SKILLS = /\b(?:unfamiliar with|new to|not sure|(?:when|after) (?:i|we) (?:learn|try|get|start|finish))\b/i;
 const WORD_EDGE = /[\p{L}\p{M}\p{N}+#]/u;
 const HAN = /\p{Script=Han}/u;
 const CONNECTORS_ONLY = /^(?:[\s,.;:!?，、。！？；()&—–]|\band\b|和|及)*$/iu;
 const SENTENCE_BREAK = /[.!?;。！？；]/u;
-const CLAIM_ACTION = /^(?:applied|coordinated|completed|contributed|created|delivered|designed|developed|deployed|documented|earned|evaluated|helped|implemented|improved|increased|led|maintained|managed|optimized|presented|processed|published|received|reduced|researched|served|supported|tested|trained|used|verified|worked|wrote)\b/;
+const CLAIM_ACTION = /^(?:appl(?:ied|ies)|builds|coordinat(?:ed|es)|complet(?:ed|es)|contribut(?:ed|es)|creat(?:ed|es)|deliver(?:ed|s)|design(?:ed|s)|develop(?:ed|s)|deploy(?:ed|s)|document(?:ed|s)|earn(?:ed|s)|evaluat(?:ed|es)|help(?:ed|s)|implement(?:ed|s)|improv(?:ed|es)|increas(?:ed|es)|led|leads|maintain(?:ed|s)|manag(?:ed|es)|optimiz(?:ed|es)|present(?:ed|s)|process(?:ed|es)|publish(?:ed|es)|receiv(?:ed|es)|reduc(?:ed|es)|research(?:ed|es)|serv(?:ed|es)|support(?:ed|s)|test(?:ed|s)|train(?:ed|s)|us(?:ed|es)|verif(?:ied|ies)|work(?:ed|s)|wrote|writes)\b/;
 const CLAIM_FRAGMENT = /^(?:[<>+=-]?\d|(?:about|approximately|as|at least|by|for|from|in|of|over|roughly|since|to|using|with|duration|years?|months?|weeks?|days?|hours?|minutes?|seconds?)\b|为期|為期|超过|超過|至少|约|約)/iu;
 const SKILL_LABEL = /^[\p{L}\p{M}\p{N}./+#() -]{1,80}$/u;
+const SKILL_QUALIFIER = /\b(?:all|required|desired|preferred|skills?|tools?|qualifications?|required by|from|advanced|basic|beginner|expert|senior|junior|proficiency|level|years?|months?|weeks?)\b/i;
+const PERSONAL_SKILL_DESTINATION = /^(.+?)\s+(?:to|in|into|under)\s+(?:my|our)\s+(?:technical\s+)?skills(?:\s+section)?[.!]?$/i;
+const PERSONAL_SKILLS = /^(?:my|our)\s+(?:technical\s+)?skills\s*(?::|\b(?:are|include)\b)\s*/i;
 const SKILL_USAGE = /^(?:used|using|applied|practiced|tested|implemented|developed|deployed|maintained|researched|taught|worked (?:as|with|on|in)|experience (?:with|in|using)|proficiency in|proficient in|trained in|learned)\b/;
 const SKILL_LIST = /^\s*(?:technical skills|skills|languages|programming languages|tools|frameworks|libraries|databases|platforms)\s*:/i;
 const CHINESE_SUBJECT = /^(?:在[^，,]+[，,]\s*)?我(?:们|們)?(?:曾经|曾經|曾|已经|已經|已)?\s*/u;
 const CHINESE_ACTION = /^(?:使用|用过|用過|用|开发|開發|设计|設計|负责|負責|担任|擔任|从事|從事|参与|參與|研究|构建|構建|建立|完成|领导|領導|维护|維護|实现|實現|发表|發表|获得|獲得|改善|提高|降低|缩短|縮短|工作|学习|學習)/u;
 const CHINESE_DIGITS = '零一二三四五六七八九';
-const OMIT_WORDS = new Set(['a', 'an', 'the', 'i', 'we', 'my', 'our', 'and', 'primarily', 'mainly']);
+const OMIT_WORDS = new Set(['a', 'an', 'the', 'i', 'we', 'my', 'our', 'and', 'primarily', 'mainly', 'also', 'additionally']);
 const WORD_ALIASES = new Map([
   ['authored', 'wrote'], ['built', 'developed'], ['created', 'developed'],
   ['decreased', 'reduced'], ['cut', 'reduced'], ['assisted', 'helped'],
@@ -36,6 +45,12 @@ const UNITS = new Map([
   ['yr', 'year'], ['yrs', 'year'], ['years', 'year'],
 ]);
 const QUANTITY = /\b(?<lead>from)\s+(?<from>\d+(?:\.\d+)?)(?:\s+(?<firstUnit>[\p{L}]+))?\s+(?:(?:down|up)\s+)?to\s+(?<to>\d+(?:\.\d+)?)\s+(?<unit>[\p{L}]+)\b/giu;
+const TENURE = /^(?<role>[\p{L}][\p{L}\p{M}\p{N} /&-]{0,74}?)\s*\((?<duration>(?:(?:more than|over|at least|under|less than|up to|approximately|about)\s+)?\d+(?:\.\d+)?\+?\s+(?:years?|months?|weeks?))\)\s*:\s*(?<action>worked|served)\b(?<detail>.*)$/iu;
+const TENURE_EXPERIENCE = /^(?:(?:my|our)\s+)?(?<duration>\d+(?:\.\d+)?[ -](?:years?|months?|weeks?))\s+(?:of\s+)?(?<role>[\p{L}][\p{L}\p{M} -]{0,75}?)\s+(?<type>experience|assistantship|internship|fellowship)\b(?<detail>.*)$/iu;
+const SEPARATE_TENURE = /\b(?:from|until|since)\s+\d|\bfor\s+(?:(?:more than|over|at least)\s+)?\d|\band\s+(?:worked|served|managed|built|developed|taught|led|used|tested)\b/i;
+const CHECK_DETAIL = /\s+with\s+([\p{L}][\p{L}\p{M}\s/&-]{0,56}?\s+(?:checks?|validation|verification|telemetry|logging))\b(?=\s*,|\s+(?:for|to|on|across|through|using)\b)/giu;
+const EVIDENCE_SCOPE = /\b(?:proof.of.concept|prototype|coursework|tutorial|simulation|test(?:ing)? environment|demo(?:nstration)?|internship|fellowship|volunteer|only|solely|jointly|co.authored|co.built|co.developed)\b/giu;
+const DETAIL_SCOPE = /\b(?:for|to|on|in|from|by|across|during|until|through|with|under|throughout|after|against|before|using|as|while|because|executed|built|implemented|led|mentor|colleague|team|coworker)\b/iu;
 
 function exactSpan(text, snippet) {
   if (typeof snippet !== 'string' || !snippet.trim() || snippet !== snippet.trim()) return null;
@@ -63,19 +78,56 @@ function userEvidenceText(source, span) {
     .replace(/^(?:(?:yes|sure|actually|also)[,:]?\s+)+/i, '');
   const afterRequest = clause.replace(REQUEST, '');
   const owned = OWNED_FACT.test(afterRequest);
+  const statedTenure = afterRequest !== clause && IMPLICIT_TENURE.test(afterRequest) && OVERVIEW_DESTINATION.test(afterRequest);
   // The request can supply a fact as its object. Its rationale is not evidence.
-  if (owned) {
-    const clauseBody = afterRequest.split(/\s+(?:to|in|into|under)\s+(?:the\s+|my\s+|our\s+)?(?:professional\s+|technical\s+)?(?:highlights|summary|skills)\b/i, 1)[0];
+  if (owned || statedTenure) {
+    const clauseBody = afterRequest.split(EDIT_DESTINATION, 1)[0];
     const quote = source.slice(span.start, span.end);
-    return !UNSUPPORTED_CONTEXT.test(clauseBody) && clauseBody.includes(quote) ? clauseBody : '';
+    return !UNSUPPORTED_CONTEXT.test(clauseBody) &&
+      (!statedTenure || (!UNSUPPORTED_CONTEXT.test(source.replace(REQUEST, '')) && !REQUIRED_QUALIFICATION.test(clauseBody))) &&
+      clauseBody.includes(quote) ? clauseBody : '';
   }
   if (afterRequest !== clause || /[?？]$/.test(clause) || UNSUPPORTED_CONTEXT.test(clause)) return '';
   const chinese = clause.match(CHINESE_SUBJECT);
   if (chinese && CHINESE_ACTION.test(clause.slice(chinese[0].length)) &&
       clause.includes(source.slice(span.start, span.end))) return clause;
-  const unscoped = clause.replace(/^(?:at|in|for|on)\s+[^,]+,\s*/i, '');
+  const unscoped = clause.replace(ENGLISH_ROLE_SCOPE, '');
   return /^(?:(?:i|we)\s+(?!(?:wanna|will|would|should|must|please|need|wish)\b)|(?:i|we)['’]ve\s+)\p{L}/iu.test(unscoped) &&
-    unscoped.includes(source.slice(span.start, span.end)) ? unscoped : '';
+    unscoped.includes(source.slice(span.start, span.end).replace(ENGLISH_ROLE_SCOPE, '')) ? unscoped : '';
+}
+
+function listedSkillClaims(source, span) {
+  const clause = sourceClause(source, span);
+  const request = clause.match(REQUEST);
+  const destination = request && PERSONAL_SKILL_DESTINATION.exec(clause.slice(request[0].length));
+  const reported = clause.match(PERSONAL_SKILLS);
+  if (destination && OWNED_FACT.test(destination[1])) return null;
+  const text = destination?.[1] || (reported && clause.slice(reported[0].length).replace(/[.!]$/, ''));
+  if (!text) return null;
+  // These words authorize literal skill labels only. Deny contradictory or
+  // hypothetical context elsewhere in the same turn for these short forms.
+  const sourceContext = source.replace(REQUEST, '');
+  if (UNSUPPORTED_CONTEXT.test(sourceContext) || REQUIRED_QUALIFICATION.test(sourceContext) ||
+      CONDITIONAL_SKILLS.test(sourceContext)) return [];
+  const labels = text.split(/\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+/i).map((label) => label.trim());
+  if (labels.some((label) => !SKILL_LABEL.test(label) || !/\p{L}/u.test(label) ||
+      /\b(?:19|20)\d{2}\b/.test(label) || SKILL_QUALIFIER.test(label))) return [];
+  return labels;
+}
+
+function normalizeTenure(value) {
+  const labeled = value.match(TENURE);
+  if (labeled) {
+    const { role, duration, action, detail } = labeled.groups;
+    return SEPARATE_TENURE.test(detail) ? value : `${action} as ${role}${detail} for ${duration}`;
+  }
+  const nominal = value.match(TENURE_EXPERIENCE);
+  if (!nominal) return value;
+  const { role, duration, type, detail } = nominal.groups;
+  if (SEPARATE_TENURE.test(detail)) return value;
+  const title = type === 'assistantship' ? role + ' assistant' : type === 'internship' ? role + ' intern' :
+    type === 'fellowship' ? role + ' fellow' : role;
+  return `worked as ${title}${detail.replace(/^\s+working(?=\s+(?:(?:primarily|mainly|also)\s+)?(?:on|with|in)\b)/, '')} for ${duration}`;
 }
 
 function chineseQuantity(raw) {
@@ -93,9 +145,12 @@ function chineseQuantity(raw) {
 }
 
 function words(value) {
-  const cleaned = value.normalize('NFKC').toLowerCase()
+  const basic = value.normalize('NFKC').toLowerCase()
     .replace(/\\(?:textbf|textit|textnormal|texttt|emph|underline)(?=\s*\{)/g, '')
     .replace(/[{}]/g, '').replace(/\\([%&#_$])/g, '$1')
+    .replace(/\b[a-z]+\b/g, (word) => NUMBER_WORDS.get(word) || word)
+    .replace(/[.!?]+$/, '').trim();
+  const cleaned = normalizeTenure(basic)
     .replace(/\b(?:my|our) experience as (.+?) working\s+(?=(?:primarily\s+|mainly\s+)?(?:on|with|in)\b)/g, 'worked as $1 ')
     .replace(/\b(?:my|our) experience as\b/g, 'worked as')
     .replace(/\b(?:i|we)['’]ve\s+/g, '')
@@ -110,7 +165,6 @@ function words(value) {
     .replace(/(?:超过|超過|多于|多於)\s*(?=\d)/gu, '>')
     .replace(/(?:少于|少於|不到)\s*(?=\d)/gu, '<')
     .replace(/\p{Script=Han}/gu, ' $& ')
-    .replace(/\b[a-z]+\b/g, (word) => NUMBER_WORDS.get(word) || word)
     .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (number) => number.replaceAll(',', ''))
     .replace(/\b(?:my|our) (\d+(?:\.\d+)? (?:years?|months?|weeks?) as)\b/g, 'worked for $1')
     .replace(/\bmore than\s+|\bover\s+(?=\d)/g, ' >')
@@ -128,18 +182,33 @@ function words(value) {
 
 function supportsClaim(context, quote, claim) {
   const claimWords = words(claim);
-  const quoted = words(quote);
-  const factWords = words(context);
   if (!claimWords.some((word) => /\p{L}/u.test(word)) ||
       CLAIM_FRAGMENT.test(claim) || CLAIM_FRAGMENT.test(claimWords.join(' '))) return false;
-  // Reword or shorten from the beginning of the fact. Matching arbitrary
-  // words inside it would lose qualifiers or turn another person's work into
-  // the candidate's own.
-  return claimWords.every((word, index) => quoted[index] === word && factWords[index] === word);
+  const claimedScope = new Set([...claim.matchAll(EVIDENCE_SCOPE)].map(([label]) => words(label).join(' ')));
+  if ([...context.matchAll(EVIDENCE_SCOPE)].some(([label]) => !claimedScope.has(words(label).join(' ')))) return false;
+  const fits = (source) => {
+    const concise = source.replace(CHECK_DETAIL, (match, detail, offset) => {
+      const continuation = source.slice(offset + match.length).trimStart();
+      const quantity = (part) => /^(?:[<>]=?)?\d/.test(part);
+      const firstClause = continuation.split(/[,.;!?]|\band\s+(?=[a-z]+ed\b)/i, 1)[0];
+      if (DETAIL_SCOPE.test(detail) || [...detail.matchAll(EVIDENCE_SCOPE)].length ||
+          words(detail).some(quantity) || words(firstClause).some(quantity)) return match;
+      return '';
+    });
+    return [source, concise].some((version) => {
+      const tokens = words(version);
+      // Keep the full statement's subject and relationships. Only the
+      // explicitly recognized check/detail adjunct can be pruned from the middle.
+      return claimWords.every((word, index) => tokens[index] === word);
+    });
+  };
+  return fits(quote) && fits(context);
 }
 
 function completeClaim(claim) {
-  return CLAIM_ACTION.test(words(claim).join(' ')) || CHINESE_ACTION.test(claim.replace(CHINESE_SUBJECT, ''));
+  const action = claim.replace(/\\(?:textbf|textit|emph)\s*\{([^{}]+)\}/g, '$1')
+    .replace(/^[\p{L}][\p{L}\p{M}\p{N} /&()+-]{0,60}:\s*/u, '');
+  return CLAIM_ACTION.test(words(action).join(' ')) || CHINESE_ACTION.test(action.replace(CHINESE_SUBJECT, ''));
 }
 
 function supportsSkill(context, quote, claim) {
@@ -205,16 +274,28 @@ export function validateEditEvidence({ facts, sources, targetRoleId, operation, 
     if (!quote || !claim || fact.quote.length > 4096 || fact.claim.length > 4096) {
       return 'A proposed claim could not be matched to its source or to the requested wording.';
     }
-    const context = source.kind === 'user' ? userEvidenceText(source.text, quote) : sourceClause(source.text, quote);
-    if (!context || UNSUPPORTED_CONTEXT.test(context)) return 'The cited wording does not establish an affirmative candidate fact.';
-    if (operation === 'add_skills') {
-      if (!supportsSkill(context, fact.quote, fact.claim)) return 'A proposed skill is not supported by the cited candidate fact.';
-    } else if (!supportsClaim(context, fact.quote, fact.claim)) {
-      const verified = metricRewrite(derivedMetric, fact);
-      if (!verified || !supportsClaim(context.replace(fact.quote, verified), verified, fact.claim)) {
-        return 'A proposed claim changes the cited fact, its scope, or its quantities.';
+    const user = source.kind === 'user';
+    const listed = operation === 'add_skills' && user ? listedSkillClaims(source.text, quote) : null;
+    if (listed) {
+      const name = words(fact.claim).join(' ');
+      if (!SKILL_LABEL.test(fact.claim) || !name ||
+          !listed.some((label) => words(label).join(' ') === name && exactSpan(fact.quote, label))) {
+        return 'A proposed skill does not match an explicitly stated skill name.';
       }
-      usedDerivation = true;
+    } else {
+      const context = user ? userEvidenceText(source.text, quote) : sourceClause(source.text, quote);
+      if (!context || UNSUPPORTED_CONTEXT.test(context)) return 'The cited wording does not establish an affirmative candidate fact.';
+      const proof = user ? fact.quote.replace(ENGLISH_ROLE_SCOPE, '') : fact.quote;
+      if (operation === 'add_skills') {
+        if (!supportsSkill(context, proof, fact.claim)) return 'A proposed skill is not supported by the cited candidate fact.';
+      } else if (!supportsClaim(context, proof, fact.claim)) {
+        const verified = metricRewrite(derivedMetric, fact);
+        const rewrite = user ? verified?.replace(ENGLISH_ROLE_SCOPE, '') : verified;
+        if (!rewrite || !supportsClaim(context.replace(proof, rewrite), rewrite, fact.claim)) {
+          return 'A proposed claim changes the cited fact, its scope, or its quantities.';
+        }
+        usedDerivation = true;
+      }
     }
     ranges.push({ ...claim, sourceId: source.id, claim: fact.claim });
   }

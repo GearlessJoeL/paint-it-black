@@ -93,6 +93,19 @@ test('offers an append inside a recognized localized role and preserves CRLF', (
   assert.doesNotMatch(latex, /(?<!\r)\n/);
 });
 
+test('renders grouped punctuation, TeX spacing, and literal tildes as distinct text', () => {
+  const original = '\\textbf{Inventory tooling}, used Example~Toolkit and Model\\nobreakspace{}A with \\textasciitilde{}20 samples.';
+  const source = RESUME.replace('Coordinated community programs.', original);
+  const target = describeStructuredEditDocument(source).targets.find(({ operation, section }) =>
+    operation === 'rewrite_bullet' && section.startsWith('Highlights'));
+  assert.equal(target.text, 'Inventory tooling, used Example Toolkit and Model A with ~20 samples.');
+  const edited = applyStructuredEdits(source, {
+    operations: [{ operation: target.operation, targetId: target.id,
+      text: 'Used Example Toolkit and Model A with ~20 samples.' }],
+  });
+  assert.equal(edited.latex, source.replace(original, 'Used Example Toolkit and Model A with \\textasciitilde{}20 samples.'));
+});
+
 test('withholds ambiguous appends and keeps linked, commented and protected slots unchanged', () => {
   const source = String.raw`\begin{document}
 \section{Professional Highlights}

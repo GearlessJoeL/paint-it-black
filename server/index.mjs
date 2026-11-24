@@ -168,7 +168,11 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       }
 
       if (req.method === 'GET' && pathname === '/api/experiences') {
-        const { masterPath, masterTex } = await readExperienceMaster(config, url.searchParams.get('master'));
+        const resumeId = url.searchParams.get('resumeId');
+        const master = url.searchParams.get('master');
+        const { masterPath, masterTex } = resumeId === null
+          ? await readExperienceMaster(config, master)
+          : await libraryRoutes.readExperienceMaster(resumeId, master);
         sendJson(res, 200, await experienceLibrary.review(masterPath, masterTex));
         return;
       }
@@ -177,11 +181,17 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         requireExperienceJson(req);
         const body = await readJsonBody(req, 16 * 1024);
         if (!body || typeof body !== 'object' || Array.isArray(body) ||
-            typeof body.master !== 'string' || typeof body.revision !== 'string') {
+            typeof body.master !== 'string' || typeof body.revision !== 'string' ||
+            (body.resumeId !== undefined && typeof body.resumeId !== 'string')) {
           throw new ExperienceLibraryError('Select a master and load its current experience library before editing.');
         }
-        const { masterPath, masterTex } = await readExperienceMaster(config, body.master, { editing: true });
-        sendJson(res, 200, await experienceLibrary.mutate(masterPath, masterTex, body));
+        const result = await libraryRoutes.withLibraryMutation(async () => {
+          const { masterPath, masterTex } = body.resumeId === undefined
+            ? await readExperienceMaster(config, body.master, { editing: true })
+            : await libraryRoutes.readExperienceMaster(body.resumeId, body.master);
+          return experienceLibrary.mutate(masterPath, masterTex, body);
+        });
+        sendJson(res, 200, result);
         return;
       }
 

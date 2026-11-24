@@ -44,6 +44,54 @@ test('allows bounded ordinary rewrites and requires coverage for every added cla
   assert.ok(check(first, [tests, tests], [fact(tests, first)]));
 });
 
+test('prunes a bounded check-detail adjunct and filler without moving qualifiers or quantities', () => {
+  const original = source('checks', 'Built an OCR pipeline with version/permission checks for municipal forms.');
+  const shortened = 'Built an OCR pipeline for municipal forms.';
+  assert.equal(check(shortened, [original], [fact(original, shortened)]), null);
+  const qualified = source('scope', 'Built an OCR pipeline with validation checks for a prototype.');
+  assert.ok(check('Built an OCR pipeline.', [qualified], [fact(qualified, 'Built an OCR pipeline.')]));
+  const timed = source('duration', 'Built an OCR pipeline with validation checks for 2 years.');
+  const displaced = 'Built an OCR pipeline for 2 years.';
+  assert.ok(check(displaced, [timed], [fact(timed, displaced)]));
+  const user = source('filler', 'At the lab, I also built OCR pipelines using CNNs for 2 years.', 'user', 'lab');
+  const concise = 'Built OCR pipelines using CNNs for 2 years.';
+  assert.equal(check(concise, [user], [fact(user, concise)], { targetRoleId: 'lab' }), null);
+  assert.ok(check(concise, [user], [fact(user, concise)], { targetRoleId: 'another' }));
+});
+
+test('supports reordered role and duration headings, hyphenated tenure, and precise tenure requests', () => {
+  const samples = [
+    ['I want to add ', 'my experience as research assistant working primarily on computer vision/CNN/OCR for 2 years', ' into Highlights.'],
+    ['Add ', 'my 2-year research assistantship working on computer vision, CNN, and OCR', ' to Highlights.'],
+    ['Include ', '2 years of research assistant experience working on computer vision, CNN, and OCR', ' in Highlights.'],
+  ];
+  const claim = 'Research Assistant (2 years): worked on computer vision, CNN, and OCR.';
+  for (const [opening, quote, closing] of samples) {
+    const user = source('tenure', opening + quote + closing, 'user');
+    assert.equal(check(claim, [user], [fact(user, claim, quote)]), null, user.text);
+    const longer = claim.replace('2 years', '2+ years');
+    assert.ok(check(longer, [user], [fact(user, longer, quote)]), user.text);
+    const otherRole = claim.replace('Research Assistant', 'Research Director');
+    assert.ok(check(otherRole, [user], [fact(user, otherRole, quote)]), user.text);
+  }
+  const borrowed = source('posting', 'Include 2 years of research assistant experience required by the job in Highlights.', 'user');
+  assert.ok(check(claim, [borrowed], [fact(borrowed, claim, '2 years of research assistant experience')]));
+  const vague = source('vague', 'Include 2 years in Highlights.', 'user');
+  assert.ok(check(claim, [vague], [fact(vague, claim, '2 years')]));
+});
+
+test('recognizes a present-tense labeled statement without accepting dependent cross-source wording', () => {
+  const tooling = source('tooling', String.raw`\textbf{Agentic AI Tooling}: Builds tools for data teams.`);
+  const research = source('research', 'I tested OCR for 2 years.', 'user');
+  const first = 'Agentic AI Tooling: Builds tools for data teams';
+  const second = 'Tested OCR for two years.';
+  const facts = [fact(tooling, first), fact(research, second)];
+  assert.equal(check(`${first}; ${second}`, [tooling, research], facts), null);
+  assert.match(check(`${first}, ${second}`, [tooling, research], facts), /separate, complete/);
+  const fragments = source('fragments', 'For two years.', 'experience');
+  assert.ok(check(`${first}; For two years.`, [tooling, fragments], [fact(tooling, first), fact(fragments, 'For two years.')]));
+});
+
 test('prevents recombining distinct evidence or borrowing somebody else’s skills', () => {
   const vision = source('research', 'Tested CNN models.', 'resume', 'research');
   const workflows = source('ops', 'Maintained import workflows for 2 years.', 'resume', 'ops');
@@ -105,6 +153,37 @@ test('allows distinct skill labels from one affirmed fact and rejects unsupporte
   assert.ok(check('CNN, SQL', [statement], [fact(statement, 'CNN', 'CNN'), fact(statement, 'SQL', 'OCR')], opts));
   const team = source('team', 'My mentor used Docker.');
   assert.ok(check('Docker', [team], [fact(team, 'Docker', 'Docker')], opts));
+});
+
+test('explicit positive skill lists authorize only the exact named skills', () => {
+  const opts = { operation: 'add_skills' };
+  for (const text of [
+    'Add CNN and OCR to my Technical Skills.',
+    'My technical skills include CNN and OCR.',
+    'Add my experience with CNN and OCR into my Technical Skills.',
+  ]) {
+    const statement = source('test', text, 'user');
+    const facts = [fact(statement, 'CNN', 'CNN'), fact(statement, 'OCR', 'OCR')];
+    assert.equal(check('CNN, OCR', [statement], facts, opts), null, text);
+    assert.ok(check('CNN, OCR', [statement], facts), text);
+    assert.ok(check('CNN, Expert OCR', [statement], [facts[0], fact(statement, 'Expert OCR', 'OCR')], opts));
+    assert.ok(check('Used CNN', [statement], [fact(statement, 'Used CNN', 'CNN')], opts));
+  }
+  for (const text of [
+    'Add OCR to Technical Skills.',
+    "I don't know OCR. Add OCR to my Technical Skills.",
+    'Add required skills from the job description to my Technical Skills.',
+    'After I learn OCR, add OCR to my Technical Skills.',
+    'Add 2 years of OCR to my Technical Skills.',
+    'Add OCR 2026 to my Technical Skills.',
+    'Add OCR to my Technical Skills if the job wants it.',
+  ]) {
+    const statement = source('test', text, 'user');
+    const label = text.includes('OCR') ? 'OCR' : 'required skills';
+    assert.ok(check(label, [statement], [fact(statement, label, label)], opts), text);
+  }
+  const wrongSource = source('posting', 'Add OCR to my Technical Skills.', 'posting');
+  assert.ok(check('OCR', [wrongSource], [fact(wrongSource, 'OCR', 'OCR')], opts));
 });
 
 test('accepts affirmative Chinese facts and preserves literal quantities and bound', () => {

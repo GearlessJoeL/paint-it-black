@@ -114,6 +114,24 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
       resumeLibraryRoots: [...new Set([config.resumeRepoDir, ...(config.resumeLibraryRoots || [])])] }, registry });
   }
 
+  async function readExperienceMaster(resumeId, expectedMaster) {
+    const item = await library.lookup(resumeId);
+    if (!item) fail(404, 'This resume is no longer in the library. Retrieve it again from Resumes.');
+    if (!item.canLoad || !item.masterFilename || !['master', 'draft'].includes(item.kind)) {
+      fail(409, 'The editable master for this resume is unavailable.');
+    }
+    if (expectedMaster != null && expectedMaster !== item.masterFilename) {
+      fail(409, 'The selected master changed. Reload the experience library and try again.');
+    }
+    const masterPath = path.join(item.workspace, item.masterFilename);
+    const { file } = await openAsset({ path: masterPath });
+    try {
+      return { masterPath, masterTex: await file.readFile('utf8') };
+    } finally {
+      await file.close();
+    }
+  }
+
   async function loadArchive(item, requestedVersion) {
     const version = archivedVersion(requestedVersion);
     const versions = new Map(item.versions.map((revision) => [revision.version, revision]));
@@ -264,6 +282,7 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
     }
   }
 
-  return { handle, runJob, importResume: (body) => exclusive(() => importResume(body)),
+  return { handle, runJob, readExperienceMaster, withLibraryMutation: exclusive,
+    importResume: (body) => exclusive(() => importResume(body)),
     restoreRevision: (slug, version) => exclusive(() => service.restoreRevision(slug, version)) };
 }

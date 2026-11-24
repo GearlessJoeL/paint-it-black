@@ -118,6 +118,23 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   assert.equal(loaded.draft.jobDescription, input.jobDescription);
   assert.equal(loaded.draft.resumeId, second.resumeId);
 
+  const experiences = '/api/experiences';
+  const scopedExperiences = (resumeId) => experiences + '?resumeId=' + resumeId;
+  const historicalFacts = await json(scopedExperiences(second.resumeId));
+  const activeFacts = await json(scopedExperiences(first.resumeId));
+  assert.equal(historicalFacts.master, activeFacts.master);
+  assert.notEqual(historicalFacts.revision, activeFacts.revision);
+  assert.match(historicalFacts.targets[0].label, /front desk/);
+  assert.match(activeFacts.targets[0].label, /pantry/);
+  const saveFact = { action: 'save', resumeId: second.resumeId, master: historicalFacts.master,
+    revision: historicalFacts.revision, text: 'Prepared evening handoff notes.', targetKey: historicalFacts.targets[0].key };
+  assert.equal((await request(experiences, { ...saveFact, master: 'another.tex' })).status, 409);
+  assert.equal((await request(experiences, { ...saveFact, resumeId: first.resumeId })).status, 409);
+  const historyWithFact = await json(experiences, saveFact);
+  assert.equal(historyWithFact.entries[0].text, saveFact.text);
+  assert.deepEqual((await json(scopedExperiences(historical.id))).entries, historyWithFact.entries);
+  assert.deepEqual((await json(experiences)).entries, []);
+
   const entered = Promise.withResolvers();
   const continueJob = Promise.withResolvers();
   ongoing = { entered: entered.resolve, wait: continueJob.promise };
@@ -166,6 +183,9 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   const deleted = await json(route(second.resumeId, 'delete'), {});
   assert.deepEqual(Object.keys(deleted), ['items']);
   assert.ok(!deleted.items.some(({ id }) => id === second.resumeId));
+  assert.equal((await request(scopedExperiences(second.resumeId))).status, 404);
+  assert.equal((await request(experiences, saveFact)).status, 404);
+  assert.deepEqual((await json(scopedExperiences(historical.id))).entries, historyWithFact.entries);
   assert.equal((await request(edited.revisions[0].pdfUrl)).status, 404);
   assert.equal((await request(edited.revisions[1].pdfUrl)).status, 404);
   assert.deepEqual(await pdf(first.revisions[0].pdfUrl), firstBytes);

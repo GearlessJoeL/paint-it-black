@@ -6,6 +6,7 @@ import {
   requestFolderPermission,
   writePdfToFolder,
 } from './folder-store.js';
+import { wireExperienceLibrary } from './experience-library.js';
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-options.js';
 import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
@@ -86,6 +87,7 @@ const els = {
   btnReconnect: document.getElementById('btn-reconnect'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
   btnOpenSetup: document.getElementById('btn-open-setup'),
+  experiencesDialog: document.getElementById('experiences-dialog'),
   alertStrip: document.getElementById('alert-strip'),
   alertStripText: document.getElementById('alert-strip-text'),
   btnRetryHealth: document.getElementById('btn-retry-health'),
@@ -1342,6 +1344,11 @@ function appendSaveExperience(container, outcome) {
     return;
   }
 
+  const preview = document.createElement('p');
+  if (typeof outcome.saveExperienceText === 'string' && outcome.saveExperienceText) {
+    preview.textContent = 'Experience to save · ' + outcome.saveExperienceText;
+    container.append(preview);
+  }
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'btn btn-secondary btn-xs msg-save-experience';
@@ -1368,6 +1375,7 @@ function appendSaveExperience(container, outcome) {
       }
       if (!response.ok || (await response.json()).ok !== true) throw new Error('Save failed');
       outcome.experienceSaved = true;
+      preview.remove();
       button.remove();
       feedback.textContent = 'Experience saved.';
       if (sessionKey === state.sessionKey) await persistActiveSession();
@@ -2150,6 +2158,7 @@ async function handleDeletedResume(item) {
 }
 
 async function consumePendingSelection() {
+  if (els.experiencesDialog.open) return false;
   try {
     const ownKey = pendingSelectionKey(state.hostWindowId);
     const stored = await chrome.storage.session.get([ownKey, 'pendingSelection']);
@@ -2161,7 +2170,8 @@ async function consumePendingSelection() {
       const nextUrl = pendingSelection.url || '';
       const nextNorm = normalizeJobUrl(nextUrl);
       const token = state.sessionToken;
-      const isCurrent = () => state.sessionToken === token && state.navCheckSeq === seq && !state.activeAbortController;
+      const isCurrent = () => state.sessionToken === token && state.navCheckSeq === seq &&
+        !state.activeAbortController && !els.experiencesDialog.open;
       const capture = {
         sessionUrl: nextNorm,
         jobSessionUrl: nextNorm,
@@ -2270,7 +2280,7 @@ async function extractFromActiveTab() {
 }
 
 async function checkTabForNewJobPage(tabId, seq, { allowRetry = false } = {}) {
-  const isCurrent = () => seq === state.navCheckSeq && !state.browsingResumes &&
+  const isCurrent = () => seq === state.navCheckSeq && !state.browsingResumes && !els.experiencesDialog.open &&
     !state.initializing && !state.activeAbortController;
   if (!isCurrent()) return;
   try {
@@ -2353,6 +2363,17 @@ async function handlePickFolder() {
 
 function wireEvents() {
   installClosedByFallback();
+  wireExperienceLibrary({
+    getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
+    getResumeScope: () => ({
+      resumeId: state.resumeId,
+      master: state.lastResult?.masterUsed,
+      draftLabel: [state.lastResult?.companyName, state.lastResult?.jobTitle].filter(Boolean).join(' · '),
+    }),
+    onClose: async () => {
+      if (!state.browsingResumes && !await consumePendingSelection()) void checkActiveJobTab();
+    },
+  });
   wireResumeLibrary({
     getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
     activate: activateResume,
@@ -2726,7 +2747,7 @@ function wireEvents() {
   });
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === 'CONTEXT_MENU_CAPTURED' && !state.browsingResumes &&
+    if (message?.type === 'CONTEXT_MENU_CAPTURED' && !state.browsingResumes && !els.experiencesDialog.open &&
         (message.windowId == null || message.windowId === state.hostWindowId)) {
       (async () => {
         const loaded = await consumePendingSelection();

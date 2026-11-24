@@ -80,7 +80,7 @@ export async function prepareStructuredEdit({ config, masterPath, tex, masterTex
       sources.push({
         id: `resume:${index}:${target.id}`, kind: 'resume', roleId: target.roleId || null,
         target: privacy.sanitizeText([target.section, roleLabel(target.role)].filter(Boolean).join(' · ')),
-        text: privacy.sanitizeLatexFragment(target.text),
+        text: privacy.sanitizeText(target.text),
       });
     }
   }
@@ -93,7 +93,7 @@ export async function prepareStructuredEdit({ config, masterPath, tex, masterTex
     operation: target.operation,
     textKind: target.textKind,
     label: privacy.sanitizeText([target.section, roleLabel(target.role)].filter(Boolean).join(' · ')),
-    text: privacy.sanitizeLatexFragment(target.text || ''),
+    text: privacy.sanitizeText(target.text),
   }));
   return { document, sources, savedTargets: saved.targets, context: { revision: document.revision, targets, sources } };
 }
@@ -167,15 +167,36 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
 
 export function offerSavedExperiences({ registry, prepared, plan, sessionKey, config, masterPath, masterTex, revision }) {
   const outcomes = plan.outcomes.slice();
-  const userIds = new Set(prepared.sources.filter(({ kind }) => kind === 'user').map(({ id }) => id));
+  const userSources = new Map(prepared.sources.filter(({ kind }) => kind === 'user').map((source) => [source.id, source]));
   for (const { step, target, appliedText, outcomeIndex } of plan.approved) {
-    if (step.derivedMetric || !step.facts.every(({ sourceId }) => userIds.has(sourceId))) continue;
     const targetKey = prepared.savedTargets.find(({ targetId }) => targetId === target.id)?.targetKey;
-    if (!targetKey || /PBPRIVATE/i.test(appliedText)) continue;
+    if (!targetKey) continue;
+    const evidence = { operation: step.operation, targetRoleId: target.roleId || null };
+    const userClaims = step.facts.flatMap((fact) => {
+      const source = userSources.get(fact.sourceId);
+      const position = appliedText.indexOf(fact.claim);
+      if (!source || position < 0 || /PBPRIVATE/i.test(fact.claim) ||
+          validateEditEvidence({ ...evidence, facts: [fact], sources: [source], text: fact.claim })) return [];
+      return [{ fact, position }];
+    }).sort((a, b) => a.position - b.position);
+    if (!userClaims.length) continue;
+    const facts = userClaims.map(({ fact }) => fact);
+    let text = appliedText;
+    if (facts.length !== step.facts.length) {
+      text = '';
+      for (const { claim } of facts) text += (text ? (/[.!?;。！？；]$/u.test(text) ? ' ' : '; ') : '') + claim;
+    }
+    if (/PBPRIVATE/i.test(text) ||
+        validateEditEvidence({ ...evidence, facts, sources: [...userSources.values()], text })) continue;
     const token = issueExperienceToken(registry, {
-      sessionKey, config, masterPath, masterTex, targetKey, text: appliedText, revision,
+      sessionKey, config, masterPath, masterTex, targetKey, text, revision,
     });
-    if (token) outcomes[outcomeIndex] = { ...outcomes[outcomeIndex], saveExperience: token };
+    if (token) {
+      outcomes[outcomeIndex] = {
+        ...outcomes[outcomeIndex], saveExperience: token,
+        ...(text !== appliedText && { saveExperienceText: text }),
+      };
+    }
   }
   return outcomes;
 }

@@ -7,7 +7,9 @@ import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
 import { createCompanionServer } from '../index.mjs';
 import { ExperienceLibrary } from '../experience-library.mjs';
+import { createResumePrivacy } from '../resume-privacy.mjs';
 import { saveChatExperience } from '../structured-edit-experiences.mjs';
+import { prepareStructuredEdit } from '../structured-edit-plan.mjs';
 
 const MASTER = String.raw`\documentclass{article}
 \begin{document}
@@ -76,6 +78,22 @@ function operation(context, operationName, text, source, claim = text) {
     facts: [{ sourceId: source.id, quote: source.text, claim }],
   };
 }
+
+test('structured targets and evidence retain text after a percentage after removing TeX markup', async () => {
+  const latex = `\\textbf{Inventory tooling}, reduced review time by 20\\% with Example~Toolkit.`;
+  const masterTex = MASTER.replace('Prepared documentation for a volunteer program.', latex);
+  const { context } = await prepareStructuredEdit({
+    config: {}, tex: masterTex, masterTex, revisionId: 1, userTurns: [],
+    privacy: createResumePrivacy(masterTex), query: '',
+  });
+  const text = 'Inventory tooling, reduced review time by 20% with Example Toolkit.';
+  const rewrite = context.targets.find(({ operation, label }) => operation === 'rewrite_bullet' && label.includes('Highlights'));
+  const append = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Highlights'));
+  assert.equal(rewrite.text, text);
+  assert.equal(append.text, text);
+  assert.equal(context.sources.find(({ id }) => id === 'resume:0:' + rewrite.id).text, text);
+  assert.doesNotMatch(JSON.stringify(context), /rowan@example\.test/);
+});
 
 test('structured chat uses a prior user fact once, appends a bullet and skills, and reports an independent rejection', async (t) => {
   const { service, initial, state, config, registry } = await fixture(t);

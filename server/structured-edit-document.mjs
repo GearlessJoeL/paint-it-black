@@ -16,6 +16,8 @@ const ESCAPED_TEXT = {
 };
 const LITERAL_COMMANDS = {
   textbackslash: '\\', textasciicircum: '^', textasciitilde: '~', textbar: '|', textgreater: '>', textless: '<',
+  textemdash: '—', textendash: '–', textrightarrow: '→', ldots: '…', dots: '…', times: '×',
+  TeX: 'TeX', LaTeX: 'LaTeX',
 };
 
 function digest(parts) {
@@ -26,8 +28,12 @@ function plainLatexText(value) {
   return String(value ?? '')
     .replace(/\\href\s*\{(?:\\.|[^}\\])*\}\s*\{/g, '{')
     .replace(/\\url\s*\{(?:\\.|[^}\\])*\}/g, '')
-    .replace(/\\([A-Za-z@]+)(\{\})?|\\([&%_#$~^{}])|\\\\|[{}]/g, (_, command, emptyGroup, literal) =>
-      literal || (emptyGroup && Object.hasOwn(LITERAL_COMMANDS, command) ? LITERAL_COMMANDS[command] : ' '))
+    .replace(/\\([A-Za-z@]+)(?:\{\})?|\\([&%_#$~^{}])|\\\\|[{}~]/g, (token, command, literal) => {
+      if (literal) return literal;
+      if (Object.hasOwn(LITERAL_COMMANDS, command)) return LITERAL_COMMANDS[command];
+      if (token === '~' || token === '\\\\' || command === 'nobreakspace' || command === 'newline') return ' ';
+      return '';
+    })
     .replace(/\s+/g, ' ').trim();
 }
 

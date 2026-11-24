@@ -1344,6 +1344,60 @@
     margin-inline-end: auto;
   }
 
+  .experiences-view {
+    display: grid;
+    gap: 10px;
+    margin-block-start: 10px;
+  }
+
+  .experience-section-heading,
+  .experience-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .experience-section-heading {
+    justify-content: space-between;
+  }
+
+  .experiences-view h3 {
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+
+  .experience-items {
+    display: grid;
+    list-style: none;
+    padding: 0;
+  }
+
+  .experience-item {
+    display: grid;
+    gap: 4px;
+    padding-block: 8px;
+    border-block-end: 1px solid var(--border-color);
+  }
+
+  .experience-item-text {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  #experiences-scope,
+  #experiences-status {
+    overflow-wrap: anywhere;
+  }
+
+  #experiences-status:not(:empty) {
+    margin-block-start: 8px;
+  }
+
+  #experiences-status[data-error] {
+    color: var(--danger-fg);
+  }
+
   .resumes-view {
     flex: 1;
     min-block-size: 0;

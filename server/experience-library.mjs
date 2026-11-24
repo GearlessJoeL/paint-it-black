@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { stripLatexComments } from './latex-comments.mjs';
-import { extractLatexSlots, findMatchingBrace, isInlineResumeLatex, resumeSections } from './latex-slots.mjs';
+import { extractLatexSlots, findMatchingBrace, isInlineResumeLatex, isResumeOverviewSection, resumeSections } from './latex-slots.mjs';
 
 const MAX_TEXT = 1200;
 const MAX_ENTRIES = 300;
@@ -87,7 +87,8 @@ function layout(masterTex) {
   for (const { headings } of sections) {
     for (const { key } of headings) roleCounts.set(key, (roleCounts.get(key) || 0) + 1);
   }
-  const bullets = extractLatexSlots(masterTex).slots.flatMap((slot) => {
+  const slots = extractLatexSlots(masterTex).slots;
+  const bullets = slots.flatMap((slot) => {
     if (slot.kind !== 'bullet') return [];
     const section = locate(slot.itemStart);
     if (!section) return [];
@@ -101,13 +102,30 @@ function layout(masterTex) {
     if (!heading) plainCounts.set(key, (plainCounts.get(key) || 0) + 1);
   }
   const targets = new Map();
+  const overviewCounts = new Map();
+  for (const section of sections.filter(({ title }) => isResumeOverviewSection(title))) {
+    const name = normalize(section.title);
+    overviewCounts.set(name, (overviewCounts.get(name) || 0) + 1);
+  }
+  const overviews = new Map();
+  const overviewSections = new Set([
+    ...bullets.filter(({ heading }) => !heading).map(({ section }) => section),
+    ...slots.filter(({ kind }) => kind === 'intro').map(({ start }) => locate(start)),
+  ]);
+  for (const section of overviewSections) {
+    if (!section || overviewCounts.get(normalize(section.title)) !== 1) continue;
+    const key = digest('overview', normalize(section.title));
+    overviews.set(section, key);
+    targets.set(key, { key, label: section.title, kind: 'overview' });
+  }
   for (const { section, heading, text, key, id } of bullets) {
     const matches = heading ? roleCounts.get(key) : plainCounts.get(key);
     if (!text || !key || matches !== 1 || targets.has(key)) continue;
     const label = [section.title, ...(heading?.args || [text])].filter(Boolean).join(' · ');
-    targets.set(key, { key, label: label.slice(0, MAX_TEXT), slotId: id });
+    const overviewKey = !heading && overviews.get(section);
+    targets.set(key, { key, label: label.slice(0, MAX_TEXT), slotId: id, ...(overviewKey ? { overviewKey } : {}) });
   }
-  return { locate, headingAt, bullets, targets };
+  return { locate, headingAt, bullets, targets, overviews };
 }
 
 export function experienceTargets(masterTex) {
@@ -131,7 +149,7 @@ function commentGroups(masterTex) {
   return groups;
 }
 
-function experienceCandidates(masterTex, { locate, headingAt, bullets, targets }) {
+function experienceCandidates(masterTex, { locate, headingAt, bullets, targets, overviews }) {
   const candidates = new Map();
   function append(text, targetKey, source, context) {
     if (!text || text.length > MAX_TEXT || candidates.size >= MAX_CANDIDATES) return;
@@ -155,7 +173,7 @@ function experienceCandidates(masterTex, { locate, headingAt, bullets, targets }
     const items = /^[ \t]*\\((?:resumeItem|item|resumeSubheading(?:Large)?|resumeProjectHeading|section)\b|begin[ \t]*\{(?:rSection|resumeSection)\})[ \t]*/gm;
     const heading = headingAt(section, start);
     const anchors = bullets.filter((bullet) => bullet.section === section);
-    let key = heading?.key ?? (anchors.length === 1 ? anchors[0].key : '');
+    let key = heading?.key ?? (anchors.length === 1 ? anchors[0].key : overviews.get(section) || '');
     for (let match; (match = items.exec(block));) {
       const command = match[1];
       if (command === 'section' || command.startsWith('begin')) break;
@@ -185,6 +203,10 @@ export class ExperienceLibraryError extends Error {
 
 function entryView({ id, text, targetKey, source }) {
   return { id, text, targetKey, source };
+}
+
+function effectiveTarget(targets, key) {
+  return targets.get(key)?.overviewKey || key;
 }
 
 function textForSave(value) {
@@ -240,13 +262,13 @@ export class ExperienceLibrary {
   #view(masterPath, masterTex, scope, profile, parsed = layout(masterTex)) {
     const { version, entries } = profile;
     const savedIds = new Set(entries.map(({ candidateId }) => candidateId).filter(Boolean));
-    const savedFacts = new Set(entries.map(({ targetKey, text }) => digest(targetKey, normalize(text))));
+    const savedFacts = new Set(entries.map(({ targetKey, text }) => digest(effectiveTarget(parsed.targets, targetKey), normalize(text))));
     return {
       master: path.basename(masterPath),
       revision: digest(scope, masterTex, version),
       entries: entries.map(entryView),
       candidates: experienceCandidates(masterTex, parsed).filter(({ id, targetKey, text }) =>
-        !savedIds.has(id) && !savedFacts.has(digest(targetKey, normalize(text)))),
+        !savedIds.has(id) && !savedFacts.has(digest(effectiveTarget(parsed.targets, targetKey), normalize(text)))),
       targets: [...parsed.targets.values()],
     };
   }
@@ -303,7 +325,8 @@ export class ExperienceLibrary {
         const text = textForSave(input.text ?? old?.text ?? candidate?.text);
         const targetKey = input.targetKey ?? old?.targetKey ?? candidate?.targetKey;
         if (!parsed.targets.has(targetKey)) throw new ExperienceLibraryError('Choose an available resume target.');
-        if (entries.some((entry) => entry !== old && entry.targetKey === targetKey &&
+        const scopeKey = effectiveTarget(parsed.targets, targetKey);
+        if (entries.some((entry) => entry !== old && effectiveTarget(parsed.targets, entry.targetKey) === scopeKey &&
             normalize(entry.text) === normalize(text))) throw new ExperienceLibraryError('That experience is already saved for the selected target.');
         if (!old && entries.length >= MAX_ENTRIES) throw new ExperienceLibraryError('Remove a saved experience to add another.');
         const source = old?.source ?? candidate?.source ?? input.source ?? 'manual';

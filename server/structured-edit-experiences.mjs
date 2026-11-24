@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ExperienceLibrary, ExperienceLibraryError, experienceTargets } from './experience-library.mjs';
-import { extractLatexSlots, hasNewRedactionPlaceholders } from './latex-slots.mjs';
+import { extractLatexSlots, hasNewRedactionPlaceholders, isResumeOverviewSection } from './latex-slots.mjs';
 
 const OFFER_TTL_MS = 15 * 60_000;
 const MAX_OFFERS = 128;
@@ -17,6 +17,12 @@ const offersByRegistry = new WeakMap();
 
 function normalized(text) {
   return text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function anchorLabel(text) {
+  // Match old display text to the same readable phrase without changing
+  // the historical hashes used by the persisted experience library.
+  return normalized(text.replace(/~/g, ' ')).replace(/\s+(?=[,.;:!?%…，。！？：；])/gu, '');
 }
 
 function label(...parts) {
@@ -39,17 +45,17 @@ function indexBy(values, getKey) {
 }
 
 function roleLabel({ section, role }) {
-  return normalized(label(section, role.organization, role.dates, role.title));
+  return anchorLabel(label(section, role.organization, role.dates, role.title));
 }
 
-function mapExperienceTargets(masterTex, descriptor) {
+function mapExperienceTargets(masterTex, masterTargets, descriptor) {
   const slots = new Map(extractLatexSlots(masterTex).slots.map((slot) => [slot.id, slot]));
-  const existing = indexBy(experienceTargets(masterTex).map((target) =>
-    ({ ...target, roleScoped: slots.get(target.slotId)?.label.includes(SEPARATOR) })), ({ label }) => normalized(label));
+  const existing = indexBy(masterTargets.filter(({ kind }) => kind !== 'overview').map((target) =>
+    ({ ...target, roleScoped: slots.get(target.slotId)?.label.includes(SEPARATOR) })), ({ label }) => anchorLabel(label));
+  const masterOverviews = indexBy(masterTargets.filter(({ kind }) => kind === 'overview'), ({ label }) => normalized(label));
+  const currentOverviews = indexBy((descriptor?.sections || []).filter(({ kind }) => kind === 'overview'), ({ name }) => normalized(name));
   const current = (descriptor?.targets || []).filter(({ operation }) => operation !== 'add_skills');
   const roles = indexBy(current.filter(({ role, roleId }) => role && roleId), roleLabel);
-  const unscopedAppends = indexBy(current.filter(({ roleId, operation }) => !roleId && operation === 'append_bullet'),
-    ({ section }) => normalized(section));
   const matching = new Map();
 
   for (const target of current) {
@@ -59,13 +65,12 @@ function mapExperienceTargets(masterTex, descriptor) {
       const key = roleLabel(target);
       const roleIds = new Set(roles.get(key).map((entry) => entry.roleId));
       if (roleIds.size === 1) owner = exactValue(existing.get(key)?.filter(({ roleScoped }) => roleScoped));
+    } else if (isResumeOverviewSection(section)) {
+      const scope = normalized(section);
+      const currentSection = exactValue(currentOverviews.get(scope));
+      if (currentSection?.targetIds.includes(targetId)) owner = exactValue(masterOverviews.get(scope));
     } else if (operation === 'rewrite_bullet') {
-      owner = exactValue(existing.get(normalized(label(section, text)))?.filter(({ roleScoped }) => !roleScoped));
-    } else if (exactValue(unscopedAppends.get(normalized(section)))) {
-      // A roleless overview has no durable role key. Its target can be
-      // safely re-used only when the master supplies one unambiguous bullet.
-      const bulletLabels = text.split('\n').map((line) => normalized(label(section, line)));
-      owner = exactValue(bulletLabels.flatMap((key) => existing.get(key) || []).filter(({ roleScoped }) => !roleScoped));
+      owner = exactValue(existing.get(anchorLabel(label(section, text)))?.filter(({ roleScoped }) => !roleScoped));
     }
     if (owner) matching.set(targetId, { targetId, targetKey: owner.key, roleId: roleId || null, section, label: owner.label });
   }
@@ -78,14 +83,18 @@ function terms(value) {
 }
 
 export async function loadEditExperiences({ config, masterPath, masterTex, descriptor, query, privacy }) {
-  const targets = mapExperienceTargets(masterTex, descriptor);
+  const masterTargets = experienceTargets(masterTex);
+  const targets = mapExperienceTargets(masterTex, masterTargets, descriptor);
   const candidates = terms(Array.isArray(query) ? query.join(' ') : String(query || ''));
   if (!config?.dataDir || !masterPath || !targets.length || !candidates.size) return { sources: [], targets };
   const byTarget = indexBy(targets, ({ targetKey }) => targetKey);
+  const targetKeys = new Map(masterTargets.map(({ key, overviewKey }) => [key, overviewKey || key]));
   const confirmed = await new ExperienceLibrary({ dataDir: config.dataDir }).confirmed(masterPath);
   const ranked = [];
+  const seen = new Set();
   for (const entry of confirmed) {
-    const matches = byTarget.get(entry.targetKey) || [];
+    const targetKey = targetKeys.get(entry.targetKey);
+    const matches = byTarget.get(targetKey) || [];
     const scope = new Set(matches.map(({ roleId }) => roleId));
     if (scope.size !== 1) continue;
     const evidenceTerms = terms(entry.text);
@@ -97,6 +106,9 @@ export async function loadEditExperiences({ config, masterPath, masterTex, descr
     if (!rank) continue;
     const sanitized = privacy.sanitizeText(entry.text);
     if (!sanitized || /^PBPRIVATE\d+END[.!]?$/i.test(sanitized)) continue;
+    const identity = JSON.stringify([targetKey, normalized(sanitized)]);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     ranked.push({
       rank, source: { id: 'experience:' + entry.id, text: sanitized, kind: 'experience', roleId: matches[0].roleId },
     });
@@ -174,8 +186,9 @@ async function persistOffer(payload) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const tex = await readIssuedMaster(payload);
     const view = await library.review(approved, tex);
-    if (!view.targets.some(({ key }) => key === targetKey)) throw unavailable();
-    if (view.entries.some((entry) => entry.targetKey === targetKey && normalized(entry.text) === normalized(text))) {
+    const scope = new Map(view.targets.map(({ key, overviewKey }) => [key, overviewKey || key]));
+    if (!scope.has(targetKey)) throw unavailable();
+    if (view.entries.some((entry) => scope.get(entry.targetKey) === scope.get(targetKey) && normalized(entry.text) === normalized(text))) {
       return { ok: true };
     }
     try {
