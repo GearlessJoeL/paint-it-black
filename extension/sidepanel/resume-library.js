@@ -1,7 +1,5 @@
 import { resumeFilePath } from '../resume-artifacts.js';
-import { encodeResumeUpload, resumeUploadFormat } from '../resume-upload.js';
-
-const TYPE_LABELS = { master: 'Master', draft: 'Tailored draft', loose: 'Loose file', legacy: 'Legacy resume' };
+import { filterResumePositions, groupResumePositions } from './resume-positions.js';
 
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
@@ -10,8 +8,8 @@ function element(tag, text = '', className = '') {
   return node;
 }
 
-function action(label, run, primary = false) {
-  const button = element('button', label, `btn ${primary ? 'btn-primary' : 'btn-secondary'} btn-xs`);
+function action(label, className, run) {
+  const button = element('button', label, `btn btn-secondary btn-xs ${className}`);
   button.type = 'button';
   button.addEventListener('click', run);
   return button;
@@ -23,11 +21,24 @@ function displayDate(date) {
 }
 
 function exportName(item, format, version) {
-  const basename = (item.filename || item.name).replace(/\.(?:pdf|tex)$/i, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-');
+  const basename = (item.filename || item.name || 'resume').replace(/\.(?:pdf|tex)$/i, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-');
   return `${basename || 'resume'}${version ? `-v${version}` : ''}.${format}`;
 }
 
-export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEditorVisible, exportFile, onDeleted }) {
+function availablePdfs(archive) {
+  const versions = (archive.versions || []).filter(({ hasPdf }) => hasPdf).slice().sort((a, b) => b.version - a.version);
+  if (archive.kind === 'legacy' && versions.length) return versions.map(({ version }) => String(version));
+  const historical = versions.filter(({ version }) => !archive.hasPdf || archive.activeVersion !== version)
+    .map(({ version }) => String(version));
+  return archive.hasPdf ? ['', ...historical] : historical;
+}
+
+function archiveLabel(archive) {
+  const origin = archive.kind === 'legacy' ? 'Legacy archive' : archive.workspaceLabel;
+  return [origin, displayDate(archive.updatedAt)].filter(Boolean).join(' · ') || 'Saved archive';
+}
+
+export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, exportFile, onDeleted }) {
   const byId = (id) => document.getElementById(id);
   const view = byId('resumes-view');
   const toggle = byId('btn-open-resumes');
@@ -35,13 +46,12 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
   const list = byId('resumes-list');
   const search = byId('resumes-search');
   const sort = byId('resumes-sort');
-  const kind = byId('resumes-kind');
   const status = byId('resumes-status');
   const retry = byId('btn-resumes-retry');
   const prompt = byId('resume-action-dialog');
-  const replacement = byId('resume-replacement');
-  const upload = byId('resumes-import-file');
-  let collection = null;
+  const deleteArchive = byId('resume-delete-archive');
+  const selections = new Map();
+  let positions = null;
   let baseUrl = '';
   let listRequest;
   let preview;
@@ -69,7 +79,7 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
 
   function showCollection(data, notice) {
     if (!Array.isArray(data?.items)) throw new Error('The companion returned an invalid resume list.');
-    collection = data;
+    positions = groupResumePositions(data.items);
     renderRows();
     announce(notice);
   }
@@ -106,7 +116,8 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
     const nextBase = getServerUrl();
     if (baseUrl !== nextBase) {
       baseUrl = nextBase;
-      collection = null;
+      positions = null;
+      selections.clear();
       renderRows();
     }
     retry.hidden = true;
@@ -117,7 +128,7 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
       showCollection(data, notice);
     } catch (error) {
       if (listRequest !== controller) return;
-      collection = null;
+      positions = null;
       renderRows();
       announce(error.name === 'TypeError' ? 'Could not reach the local companion. Start it, then click Reload resumes.' : error.message, true);
       retry.hidden = false;
@@ -146,210 +157,170 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
     }
   }
 
-  function confirmAction({ title, description, confirm, replacements }) {
-    byId('resume-action-title').textContent = title;
-    byId('resume-action-description').textContent = description;
-    byId('btn-confirm-resume-action').textContent = confirm;
-    byId('resume-replacement-field').hidden = !replacements;
-    replacement.disabled = !replacements;
-    replacement.replaceChildren(new Option('Choose a master', ''), ...(replacements || []).map(({ name, id, workspaceLabel }) =>
-      new Option([name, workspaceLabel].filter(Boolean).join(' · '), id)));
-    prompt.returnValue = '';
-    prompt.showModal();
-    return new Promise((resolve) => prompt.addEventListener('close', () => {
-      resolve(prompt.returnValue === 'confirm' ? { replacementId: replacement.value } : null);
-    }, { once: true }));
+  function selectedArchive(position) {
+    return position.archives.find(({ id }) => id === selections.get(position.key)) ||
+      position.archives.find(({ canLoad }) => canLoad) || position.archives[0];
   }
 
-  function exportAsset(item, format, version) {
-    if (baseUrl !== getServerUrl()) {
-      void refresh('The companion address changed. Select the resume again.');
-      return;
+  function confirmDeletion(position, archives) {
+    const description = byId('resume-action-description');
+    const preferred = selectedArchive(position);
+    byId('resume-action-title').textContent = 'Permanently delete this resume?';
+    byId('btn-confirm-resume-action').textContent = 'Delete permanently';
+    byId('resume-delete-archive-field').hidden = archives.length < 2;
+    deleteArchive.disabled = archives.length < 2;
+    deleteArchive.replaceChildren(...archives.map((archive) => new Option(archiveLabel(archive), archive.id)));
+    deleteArchive.value = archives.includes(preferred) ? preferred.id : archives[0].id;
+
+    function describe() {
+      const archive = archives.find(({ id }) => id === deleteArchive.value);
+      const versions = (archive.versions || []).map(({ version }) => `v${version}`);
+      const label = position.archives.length > 1 || archive.kind === 'legacy' ? ` (${archiveLabel(archive)})` : '';
+      const details = versions.length ? ` This includes saved ${versions.length === 1 ? 'revision' : 'revisions'} ${versions.join(', ')}.` : '';
+      description.textContent = `The local files for ${position.name}${label} will be permanently deleted.${details}`;
     }
-    void exportFile(`${baseUrl}${resumeFilePath(item.id, format, version)}`, exportName(item, format, version));
+
+    describe();
+    deleteArchive.addEventListener('change', describe);
+    prompt.returnValue = '';
+    return new Promise((resolve) => {
+      prompt.addEventListener('close', () => {
+        deleteArchive.removeEventListener('change', describe);
+        resolve(prompt.returnValue === 'confirm' ? archives.find(({ id }) => id === deleteArchive.value) : null);
+      }, { once: true });
+      prompt.showModal();
+    });
   }
 
-  function openPreview(item, row, trigger) {
-    const wasOpen = preview?.item.id === item.id;
+  function openPreview(position, row, trigger) {
+    const wasOpen = preview?.key === position.key;
     clearPreview();
     if (wasOpen) return;
+    const archives = position.archives.filter((archive) => availablePdfs(archive).length);
+    const selected = selectedArchive(position);
     const markup = element('section', '', 'resume-inline-preview');
     markup.id = 'resume-inline-preview';
-    markup.setAttribute('aria-label', `Quick preview of ${item.name}`);
+    markup.setAttribute('aria-label', `Quick view of ${position.name}`);
     trigger.setAttribute('aria-expanded', 'true');
     const controls = element('div', '', 'field-grid');
     const stage = element('div', '', 'resume-preview-stage');
     const progress = element('p', '', 'field-hint');
     progress.setAttribute('role', 'status');
+    const archiveSelect = document.createElement('select');
+    archiveSelect.id = 'resume-preview-archive';
+    archiveSelect.replaceChildren(...archives.map((archive) => new Option(archiveLabel(archive), archive.id)));
+    archiveSelect.value = archives.includes(selected) ? selected.id : archives[0].id;
+    const archiveField = element('div', '', 'field');
+    const archiveHeading = element('label', 'Archive');
+    archiveHeading.htmlFor = archiveSelect.id;
+    archiveField.append(archiveHeading, archiveSelect);
+    archiveField.hidden = archives.length === 1;
     const version = document.createElement('select');
     version.id = 'resume-preview-version';
-    const current = item.activeVersion ? `Current (v${item.activeVersion})` : 'Current';
-    const versions = item.versions || [];
-    version.replaceChildren(new Option(current, ''), ...versions.map((entry) => new Option(`v${entry.version}`, entry.version)));
     const versionField = element('div', '', 'field');
     const versionLabel = element('label', 'Revision');
     versionLabel.htmlFor = version.id;
     versionField.append(versionLabel, version);
-    versionField.hidden = versions.length === 0;
-    const formatField = element('div', '', 'field');
-    const format = document.createElement('select');
-    format.id = 'resume-preview-format';
-    const formatLabel = element('label', 'Format');
-    formatLabel.htmlFor = format.id;
-    formatField.append(formatLabel, format);
-    controls.append(versionField, formatField);
-    const exportButton = action('Export', () => exportAsset(item, format.value, version.value));
-    markup.append(controls, progress, stage, exportButton);
+    controls.append(archiveField, versionField);
+    markup.append(controls, progress, stage);
     row.append(markup);
-    const currentPreview = { item, trigger, markup, controller: null };
+    const currentPreview = { key: position.key, archiveId: archiveSelect.value, version: '', trigger, markup, controller: null };
     preview = currentPreview;
 
     async function renderPreview() {
       currentPreview.controller?.abort();
       const controller = new AbortController();
       currentPreview.controller = controller;
+      currentPreview.version = version.value;
       stage.replaceChildren();
-      if (!format.value) {
-        progress.textContent = 'No preview is available for this revision.';
-        return;
-      }
       progress.textContent = 'Loading preview…';
       try {
-        const path = resumeFilePath(item.id, format.value, version.value);
+        const path = resumeFilePath(currentPreview.archiveId, 'pdf', currentPreview.version);
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
-        if (format.value === 'pdf') {
-          const { renderPdfPreview } = await import('./pdf-preview.js');
-          if (signal.aborted) return;
-          await renderPdfPreview({ pdfUrl: `${baseUrl}${path}`, containerEl: stage, signal, forceReload: true });
-        } else {
-          const response = await fetch(`${baseUrl}${path}`, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const source = await response.text();
-          if (!signal.aborted) stage.replaceChildren(element('pre', source));
-        }
+        const { renderPdfPreview } = await import('./pdf-preview.js');
+        if (signal.aborted) return;
+        await renderPdfPreview({ pdfUrl: `${baseUrl}${path}`, containerEl: stage, signal, forceReload: true });
         if (!controller.signal.aborted) progress.textContent = signal.aborted ? 'Preview timed out.' : '';
       } catch (error) {
         if (!controller.signal.aborted) progress.textContent = `Could not load preview. ${error.message}`;
       }
     }
 
-    function updateFormats() {
-      const assets = versions.find((entry) => String(entry.version) === version.value) || item;
-      const previousFormat = format.value;
-      const formats = [];
-      if (assets.hasPdf) formats.push(new Option('PDF', 'pdf'));
-      if (assets.hasTex) formats.push(new Option('LaTeX', 'tex'));
-      format.replaceChildren(...formats);
-      if (formats.some((option) => option.value === previousFormat)) format.value = previousFormat;
-      format.disabled = !formats.length;
-      exportButton.disabled = !formats.length;
+    function selectArchive() {
+      const archive = archives.find(({ id }) => id === archiveSelect.value);
+      const versions = availablePdfs(archive);
+      currentPreview.archiveId = archive.id;
+      selections.set(position.key, archive.id);
+      const current = archive.activeVersion ? `Current (v${archive.activeVersion})` : 'Current';
+      version.replaceChildren(...versions.map((entry) => new Option(entry ? `v${entry}` : current, entry)));
+      versionField.hidden = versions.length === 1;
+      controls.hidden = archiveField.hidden && versionField.hidden;
       void renderPreview();
     }
 
-    version.addEventListener('change', updateFormats);
-    format.addEventListener('change', () => { void renderPreview(); });
-    updateFormats();
+    archiveSelect.addEventListener('change', selectArchive);
+    version.addEventListener('change', () => { void renderPreview(); });
+    selectArchive();
   }
 
-  async function load(item) {
-    if (item.kind === 'loose' && !item.hasTex && item.hasPdf) {
-      const confirmed = await confirmAction({
-        title: 'Convert this PDF?', confirm: 'Convert and load',
-        description: `Loading ${item.name} sends its extracted text to the selected AI backend to create editable LaTeX.`,
-      });
-      if (!confirmed) return;
-    }
+  async function retrieve(position) {
+    const archive = selectedArchive(position);
+    const revision = preview?.key === position.key ? preview.version : '';
     await mutate(async () => {
-      announce(item.kind === 'loose' && !item.hasTex ? 'Converting resume…' : 'Loading resume…');
-      const result = await request(`/api/resumes/${encodeURIComponent(item.id)}/load`, {
-        body: getBackend(), signal: AbortSignal.timeout(12 * 60_000),
-      });
-      await activate(result);
-      setOpen(false);
+      if (archive.canLoad && !revision) {
+        announce('Retrieving resume…');
+        const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body: {} });
+        await activate(result);
+        setOpen(false);
+        return;
+      }
+      const pdfs = availablePdfs(archive);
+      const format = pdfs.length ? 'pdf' : 'tex';
+      const version = revision || pdfs[0];
+      await exportFile(`${baseUrl}${resumeFilePath(archive.id, format, version)}`, exportName(archive, format, version));
     });
   }
 
-  async function deleteResume(item) {
-    const replacements = item.active ? collection.items.filter((entry) => entry.kind === 'master' && entry.canLoad && entry.id !== item.id) : null;
-    if (item.active && replacements.length === 0) {
-      announce('Import another master before deleting the active master.', true);
-      return;
-    }
-    const revisions = (item.versions || []).map(({ version }) => `v${version}`);
-    const revisionNotice = revisions.length
-      ? ` This also deletes ${revisions.length} saved ${revisions.length === 1 ? 'revision' : 'revisions'} (${revisions.join(', ')}).` : '';
-    const options = await confirmAction({
-      title: 'Permanently delete this resume?', confirm: 'Delete permanently', replacements,
-      description: `The local files for ${item.name} will be permanently deleted.${revisionNotice}${item.active ? ' Choose the master to use in its place.' : ''}`,
-    });
-    if (!options) return;
+  async function deleteResume(position) {
+    const archive = await confirmDeletion(position, position.archives.filter(({ canDelete }) => canDelete));
+    if (!archive) return;
     await mutate(async () => {
       announce('Deleting resume…');
-      const data = await request(`/api/resumes/${encodeURIComponent(item.id)}/delete`, { body: item.active ? options : {} });
-      await onDeleted(item, options.replacementId);
+      const data = await request(`/api/resumes/${encodeURIComponent(archive.id)}/delete`, { body: {} });
+      if (selections.get(position.key) === archive.id) selections.delete(position.key);
+      await onDeleted(archive);
       showCollection(data, 'Resume deleted.');
     });
   }
 
-  async function importRevision(file) {
-    const format = resumeUploadFormat(file);
-    if (!format) {
-      announce('Choose a PDF or LaTeX (.tex) resume up to 8 MB.', true);
-      return;
-    }
-    if (format === 'pdf' && !await confirmAction({
-      title: 'Import this PDF as a revision?', confirm: 'Import revision',
-      description: 'The selected AI backend will convert the extracted text. The active master stays in use.',
-    })) return;
-    await mutate(async () => {
-      announce('Importing revision…');
-      await request('/api/setup/resume', {
-        body: { filename: file.name, format, contentBase64: await encodeResumeUpload(file), ...getBackend(), activate: false },
-        signal: AbortSignal.timeout(12 * 60_000),
-      });
-      await refresh('Revision imported as a separate master.');
-    });
-  }
-
-  function renderRow(item) {
+  function renderRow(position) {
     const row = element('li', '', 'resume-row');
-    row.dataset.resumeId = item.id;
-    const meta = [TYPE_LABELS[item.kind], item.workspaceLabel, item.active ? 'Active master' : '', displayDate(item.updatedAt)];
+    row.dataset.position = position.key;
     const actions = element('div', '', 'resume-row-actions');
-    if (item.canLoad) actions.append(action('Load', () => { void load(item); }, true));
-    if (item.hasPdf || item.hasTex || item.versions?.some((entry) => entry.hasPdf || entry.hasTex)) {
-      const trigger = action('Preview', () => openPreview(item, row, trigger));
-      trigger.setAttribute('aria-expanded', 'false');
-      actions.append(trigger);
-    }
-    if (item.hasPdf || item.hasTex) {
-      const format = item.hasPdf ? 'pdf' : 'tex';
-      actions.append(action(item.hasPdf ? 'Export PDF' : 'Export LaTeX', () => exportAsset(item, format)));
-    }
-    if (item.kind === 'master') actions.append(action('Import revision', () => upload.click()));
-    if (item.canDelete) actions.append(action('Delete', () => { void deleteResume(item); }));
-    row.append(element('p', item.name, 'resume-row-name'), element('p', meta.filter(Boolean).join(' · '), 'field-hint'), actions);
+    const quickView = action('Quick View', 'resume-quick-view', () => openPreview(position, row, quickView));
+    quickView.setAttribute('aria-expanded', 'false');
+    quickView.disabled = !position.archives.some((archive) => availablePdfs(archive).length);
+    if (quickView.disabled) quickView.title = 'A PDF is not available for this position yet.';
+    const retrieveButton = action('Retrieve', 'resume-retrieve', () => { void retrieve(position); });
+    const deleteButton = action('Delete', 'resume-delete', () => { void deleteResume(position); });
+    deleteButton.disabled = !position.archives.some(({ canDelete }) => canDelete);
+    actions.append(quickView, retrieveButton, deleteButton);
+    row.append(element('h2', position.name, 'resume-row-name'));
+    const date = displayDate(position.updatedAt);
+    if (date) row.append(element('p', date, 'resume-row-meta'));
+    row.append(actions);
     return row;
   }
 
   function renderRows() {
     const scrollTop = list.scrollTop;
     clearPreview();
-    if (!collection) {
+    if (!positions) {
       list.replaceChildren();
       return;
     }
-    const query = search.value.trim().toLocaleLowerCase();
-    const items = collection.items.filter((item) => (!kind.value || item.kind === kind.value) &&
-      [item.name, item.filename, item.workspaceLabel, item.companyName, item.jobTitle].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
-    const date = (item) => Date.parse(item.updatedAt) || 0;
-    items.sort((a, b) => {
-      if (sort.value === 'name') return a.name.localeCompare(b.name);
-      if (sort.value === 'name-desc') return b.name.localeCompare(a.name);
-      const order = sort.value === 'oldest' ? date(a) - date(b) : date(b) - date(a);
-      return order || a.name.localeCompare(b.name);
-    });
-    const empty = collection.items.length ? 'No resumes match your search.' : 'No managed resumes yet.';
+    const items = filterResumePositions(positions, search.value, sort.value);
+    const empty = positions.length ? 'No positions match your search.' : 'No tailored resumes yet.';
     list.replaceChildren(...(items.length ? items.map(renderRow) : [element('li', empty, 'resume-list-empty')]));
     list.scrollTop = scrollTop;
   }
@@ -358,10 +329,5 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
   back.addEventListener('click', () => setOpen(false));
   retry.addEventListener('click', () => { void refresh(); });
   search.addEventListener('input', renderRows);
-  for (const select of [kind, sort]) select.addEventListener('change', renderRows);
-  upload.addEventListener('change', () => {
-    const file = upload.files[0];
-    upload.value = '';
-    if (file) void importRevision(file);
-  });
+  sort.addEventListener('change', renderRows);
 }

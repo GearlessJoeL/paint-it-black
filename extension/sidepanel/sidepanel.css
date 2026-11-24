@@ -995,6 +995,7 @@
   input[type="text"],
   input[type="url"],
   input[type="password"],
+  #resumes-search,
   .job-editor textarea,
   select {
     inline-size: 100%;
@@ -1238,24 +1239,81 @@
   .resumes-controls {
     flex-shrink: 0;
     display: grid;
-    gap: 8px;
-    padding: 12px;
+    gap: 9px;
+    padding: 8px 12px 12px;
     background: var(--bg-surface);
     border-block-end: 1px solid var(--border-color);
   }
 
   .resumes-heading {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 4px 8px;
+  }
+
+  #btn-resumes-back {
+    justify-self: start;
   }
 
   .resumes-heading h1 {
     margin: 0;
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+
+  .resumes-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .resumes-search {
+    position: relative;
+    min-inline-size: 0;
+    color: var(--text-secondary);
+
+    &:focus-within {
+      color: var(--text-primary);
+    }
+  }
+
+  .resumes-search svg {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 9px;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  #resumes-search {
+    appearance: none;
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 34px;
+    padding-inline-start: 31px;
+    border-radius: var(--radius-md);
+    background: var(--bg-canvas);
+
+    &::placeholder {
+      color: var(--text-secondary);
+    }
+
+    &:focus {
+      background: var(--bg-surface);
+    }
+  }
+
+  #resumes-sort {
+    inline-size: 6.35rem;
+    max-inline-size: 35vw;
+    min-block-size: 34px;
+    font-size: 11.5px;
+  }
+
+  #btn-resumes-retry {
+    justify-self: start;
   }
 
   #btn-open-resumes[aria-pressed="true"] {
@@ -1263,8 +1321,12 @@
     color: var(--text-primary);
   }
 
-  #resumes-status:empty {
-    display: none;
+  #resumes-status {
+    color: var(--text-secondary);
+
+    &:empty {
+      display: none;
+    }
   }
 
   #resumes-status[data-error] {
@@ -1283,23 +1345,77 @@
   .resume-row {
     display: grid;
     gap: 4px;
-    padding-block: 10px;
+    padding-block: 11px 10px;
     border-block-end: 1px solid var(--border-color);
   }
 
   .resume-row-name {
     margin: 0;
-    font-size: 13px;
+    font-size: 13.5px;
     font-weight: 600;
+    letter-spacing: -0.012em;
+    line-height: 1.35;
     overflow-wrap: anywhere;
+  }
+
+  .resume-row-meta {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
   }
 
   .resume-row-actions {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
-    margin-block-start: 2px;
+    gap: 6px;
+    margin-block-start: 4px;
+  }
+
+  .resume-row-actions .btn {
+    min-block-size: 27px;
+    white-space: nowrap;
+  }
+
+  .resume-quick-view:is([aria-expanded="true"], [aria-pressed="true"]) {
+    background-color: var(--bg-subtle);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .resume-row-actions .resume-retrieve {
+    background-color: var(--brand);
+    border-color: var(--brand);
+    color: var(--brand-text);
+    font-weight: 600;
+
+    &:hover:not(:disabled) {
+      background-color: var(--brand-hover);
+      border-color: var(--brand-hover);
+    }
+  }
+
+  .resume-row-actions .resume-delete {
+    margin-inline-start: auto;
+    background: transparent;
+    border-color: transparent;
+    color: var(--danger-fg);
+
+    &:hover:not(:disabled) {
+      background: var(--danger-bg);
+      color: var(--danger-fg);
+    }
+  }
+
+  #btn-confirm-resume-action {
+    background-color: var(--danger-bg);
+    border-color: var(--danger-fg);
+    color: var(--danger-fg);
+
+    &:hover:not(:disabled) {
+      background-color: var(--danger-fg);
+      color: var(--bg-surface);
+    }
   }
 
   .resume-list-empty {
@@ -1341,15 +1457,6 @@
     color: #191919;
     display: block;
     padding-inline: 6px;
-  }
-
-  .resume-preview-stage pre {
-    justify-self: stretch;
-    padding: 8px;
-    background: var(--bg-subtle);
-    font: 11px/1.5 var(--font-mono);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
   }
 
   /* Manual Popover Toast */

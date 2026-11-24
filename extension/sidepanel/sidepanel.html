@@ -162,44 +162,40 @@
   <main id="resumes-view" class="resumes-view" aria-labelledby="resumes-title" hidden>
     <div class="resumes-controls">
       <div class="resumes-heading">
-        <button type="button" id="btn-resumes-back" class="btn btn-ghost btn-sm">Back to editor</button>
+        <button type="button" id="btn-resumes-back" class="icon-btn" aria-label="Back to editor" title="Back to editor">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 10H4m4.5-4.5L4 10l4.5 4.5"/>
+          </svg>
+        </button>
         <h1 id="resumes-title">Resumes</h1>
       </div>
-      <div class="field">
-        <label for="resumes-search" class="visually-hidden">Search resumes</label>
-        <input type="search" id="resumes-search" placeholder="Search resumes" autocomplete="off">
-      </div>
-      <div class="field-grid">
-        <div class="field">
-          <label for="resumes-kind">Type</label>
-          <select id="resumes-kind">
-            <option value="">All resumes</option><option value="master">Masters</option>
-            <option value="draft">Tailored drafts</option><option value="loose">Loose files</option>
-            <option value="legacy">Legacy resumes</option>
-          </select>
+      <div class="resumes-tools">
+        <div class="resumes-search">
+          <label for="resumes-search" class="visually-hidden">Search resumes</label>
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round">
+            <circle cx="8.6" cy="8.6" r="4.8"/><path d="m12 12 4 4"/>
+          </svg>
+          <input type="search" id="resumes-search" placeholder="Search resumes" autocomplete="off">
         </div>
-        <div class="field">
-          <label for="resumes-sort">Sort</label>
-          <select id="resumes-sort">
-            <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
-            <option value="name">Name A–Z</option><option value="name-desc">Name Z–A</option>
-          </select>
-        </div>
+        <label for="resumes-sort" class="visually-hidden">Sort resumes</label>
+        <select id="resumes-sort">
+          <option value="newest">Newest</option><option value="oldest">Oldest</option>
+          <option value="name">Name A–Z</option><option value="name-desc">Name Z–A</option>
+        </select>
       </div>
       <p id="resumes-status" class="field-hint" role="status"></p>
       <button type="button" id="btn-resumes-retry" class="btn btn-secondary btn-sm" hidden>Reload resumes</button>
     </div>
     <ul id="resumes-list" class="resumes-list" aria-label="Local resumes"></ul>
-    <input type="file" id="resumes-import-file" accept=".pdf,.tex,application/pdf,text/x-tex" hidden>
   </main>
 
   <dialog id="resume-action-dialog" class="modal-dialog" aria-labelledby="resume-action-title" aria-describedby="resume-action-description">
     <form method="dialog" class="resume-action-form">
       <div class="dialog-header"><h2 id="resume-action-title"></h2></div>
       <p id="resume-action-description"></p>
-      <div class="field" id="resume-replacement-field" hidden>
-        <label for="resume-replacement">Replacement master</label>
-        <select id="resume-replacement" required disabled></select>
+      <div class="field" id="resume-delete-archive-field" hidden>
+        <label for="resume-delete-archive">Archive</label>
+        <select id="resume-delete-archive" required></select>
       </div>
       <div class="dialog-footer">
         <button type="submit" value="cancel" formnovalidate class="btn btn-ghost btn-sm">Cancel</button>

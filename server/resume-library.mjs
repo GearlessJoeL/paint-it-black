@@ -8,6 +8,7 @@ import {
   resumeItemId,
   revisionDirectories,
 } from './resume-workspaces.mjs';
+import { buildOutputNames, slugifySegment } from './slug.mjs';
 
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 const ITEM_ID = /^[a-f0-9]{64}$/;
@@ -76,6 +77,60 @@ function latestDate(files) {
   return files.filter(Boolean).map(({ modifiedAt }) => modifiedAt).sort().at(-1);
 }
 
+function archivePosition(positionSlug, sources) {
+  const names = sources.map((source) => ({
+    companyName: displayText(source.companyName),
+    jobTitle: displayText(source.jobTitle),
+  }));
+  const known = names.find(({ companyName, jobTitle }) => companyName && jobTitle);
+  if (known) {
+    // File names are length-limited. Position identities must distinguish titles
+    // that share the same file-name prefix across workspaces.
+    const keyOptions = { fallback: '', maxLength: Infinity };
+    const company = slugifySegment(known.companyName, { ...keyOptions, stripCorpSuffix: true });
+    const role = slugifySegment(known.jobTitle, { ...keyOptions, stripTitleNoise: true });
+    const positionKey = company && role ? `${company}:${role}` : JSON.stringify(
+      [known.companyName, known.jobTitle].map((name) => name.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ')),
+    );
+    return { ...known, positionSlug, positionKey };
+  }
+
+  const partial = names.find(({ companyName, jobTitle }) => companyName || jobTitle) || {};
+  const { companySlug, jobTitleSlug } = buildOutputNames(partial.companyName, partial.jobTitle);
+  const [first, ...rest] = positionSlug.split('-').filter(Boolean);
+  const company = partial.jobTitle && positionSlug.endsWith('-' + jobTitleSlug)
+    ? positionSlug.slice(0, -jobTitleSlug.length - 1) : first;
+  const role = partial.companyName && positionSlug.startsWith(companySlug + '-')
+    ? positionSlug.slice(companySlug.length + 1) : rest.join('-');
+  const human = (slug) => slug.split('-').filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
+  return {
+    positionSlug,
+    positionKey: null,
+    companyName: partial.companyName || human(company),
+    jobTitle: partial.jobTitle || human(role) || 'Position',
+  };
+}
+
+async function readJobHeadline(file) {
+  if (!file || file.size > 2 * 1024 * 1024) return {};
+  const contents = await fs.readFile(file.path, 'utf8').catch(() => '');
+  const heading = /^\uFEFF?# ([^\r\n]+?) — ([^\r\n]+)\r?(?:\n|$)/u.exec(contents);
+  return heading ? { companyName: heading[1], jobTitle: heading[2] } : {};
+}
+
+async function readPositionSnapshot(versions, positionSlug) {
+  let partial = {};
+  for (const { files, version } of versions.toReversed()) {
+    const metadata = await readMetadata(files.json);
+    if ((metadata.version !== undefined && metadata.version !== version) ||
+        (metadata.folderSlug !== undefined && metadata.folderSlug !== positionSlug)) continue;
+    if (displayText(metadata.companyName) && displayText(metadata.jobTitle)) return metadata;
+    if (!partial.companyName && !partial.jobTitle &&
+        (displayText(metadata.companyName) || displayText(metadata.jobTitle))) partial = metadata;
+  }
+  return partial;
+}
+
 async function looseFiles(workspace, blockedRoots) {
   const pairs = new Map();
   const pending = [workspace];
@@ -107,7 +162,6 @@ async function looseFiles(workspace, blockedRoots) {
 
 async function snapshotFiles(directory) {
   const versions = new Map();
-  const assets = [];
   for (const entry of await directoryEntries(directory)) {
     const match = entry.isFile() && SNAPSHOT_NAME.exec(entry.name);
     if (!match) continue;
@@ -117,11 +171,11 @@ async function snapshotFiles(directory) {
     if (!file) continue;
     if (!versions.has(number)) versions.set(number, { version: number, files: {} });
     versions.get(number).files[match[2]] = file;
-    assets.push(file);
   }
+  const recognized = [...versions.values()].filter(({ files }) => files.pdf || files.tex).sort((a, b) => a.version - b.version);
   return {
-    versions: [...versions.values()].filter(({ files }) => files.pdf || files.tex).sort((a, b) => a.version - b.version),
-    assets,
+    versions: recognized,
+    assets: recognized.flatMap(({ files }) => Object.values(files)),
   };
 }
 
@@ -136,8 +190,9 @@ async function optionalRevisionDirectories(config, folderSlug, workspaces) {
 
 function publicItem(item) {
   const { id, kind, name, filename, companyName, jobTitle, workspaceLabel, updatedAt, active,
-    canLoad, canDelete, files, versions, activeVersion } = item;
+    canLoad, canDelete, files, versions, activeVersion, positionSlug, positionKey } = item;
   return { id, kind, name, filename, companyName, jobTitle, workspaceLabel, updatedAt, active, canLoad, canDelete,
+    positionSlug, positionKey,
     hasPdf: Boolean(files.pdf), hasTex: Boolean(files.tex),
     versions: versions.map(({ version, files: row }) => ({ version, hasPdf: Boolean(row.pdf), hasTex: Boolean(row.tex) })),
     activeVersion,
@@ -216,8 +271,15 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
     const legacy = revisions.legacyOwned ? await snapshotFiles(revisions.legacyDir) : { versions: [], assets: [] };
     const versions = [...new Map([...legacy.versions, ...scoped.versions].map((version) => [version.version, version])).values()]
       .sort((a, b) => a.version - b.version);
-    const companyName = displayText(metadata.companyName);
-    const jobTitle = displayText(metadata.jobTitle);
+    const source = metadata.folderSlug === undefined || metadata.folderSlug === folderSlug ? metadata : {};
+    const positionSources = [source];
+    if (!displayText(source.companyName) || !displayText(source.jobTitle)) {
+      positionSources.push(await readJobHeadline(assets.find(({ filename }) => filename === 'job.md')));
+      if (!positionSources.some(({ companyName, jobTitle }) => displayText(companyName) && displayText(jobTitle))) {
+        positionSources.push(await readPositionSnapshot(versions, folderSlug));
+      }
+    }
+    const position = archivePosition(folderSlug, positionSources);
     const namedMaster = typeof metadata.masterUsed === 'string' && metadata.masterUsed.endsWith('.tex') &&
       await safeFile(workspace, metadata.masterUsed);
     const masterFilename = namedMaster?.filename ??
@@ -225,8 +287,8 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
     items.push({
       id: resumeItemId('draft', workspace, folderSlug), kind: 'draft', workspace, folderSlug, files,
       assets: [...assets, ...scoped.assets, ...legacy.assets],
-      name: [companyName, jobTitle].filter(Boolean).join(' · ') || canonicalPdfName,
-      filename: pdf?.filename || tex.filename, companyName, jobTitle, workspaceLabel: label,
+      name: `${position.companyName} · ${position.jobTitle}`,
+      filename: pdf?.filename || tex.filename, ...position, workspaceLabel: label,
       updatedAt: dateOr(metadata.updatedAt, dateOr(metadata.createdAt, latestDate(assets))),
       active: false, canLoad: Boolean(tex && masterFilename), canDelete: true, masterFilename, versions,
       activeVersion: Number.isSafeInteger(metadata.activeVersion) && metadata.activeVersion > 0 ? metadata.activeVersion : versions.at(-1)?.version,
@@ -287,10 +349,12 @@ export class ResumeLibrary {
         tex: versions.findLast((version) => version.files.tex)?.files.tex,
       };
       const filename = `resume-${entry.name}${files.pdf ? '.pdf' : '.tex'}`;
+      const position = archivePosition(entry.name, [await readPositionSnapshot(versions, entry.name)]);
       items.push({
         id: resumeItemId('legacy', revisionsRoot, entry.name),
-        kind: 'legacy', name: filename, filename, files, versions,
-        updatedAt: latestDate(assets), active: false, canLoad: false, canDelete: false,
+        kind: 'legacy', name: `${position.companyName} · ${position.jobTitle}`, filename, files, versions,
+        ...position, legacyDirectory: directory,
+        updatedAt: latestDate(assets), active: false, canLoad: false, canDelete: true,
         activeVersion: latest.version, workspaceLabel: 'Unlinked revisions',
       });
     }
@@ -322,11 +386,35 @@ export class ResumeLibrary {
       : selected ? item.filename.replace(/\.(?:pdf|tex)$/i, `-v${selected.version}.${type}`) : file.filename };
   }
 
+  async #legacyDeletionAssets(item) {
+    const [revisionsDir, workspaces] = await Promise.all([
+      canonicalDirectory(this.config.revisionsDir),
+      discoverResumeWorkspaces(this.config),
+    ]);
+    const directory = revisionsDir && path.join(revisionsDir, item.positionSlug);
+    if (directory !== item.legacyDirectory || !(await safeStat(directory, true))) {
+      throw failure('The legacy archive is no longer available. Refresh the library and try again.', 409);
+    }
+    try {
+      for (const resumeRepoDir of workspaces) {
+        const { legacyOwned } = await revisionDirectories({ ...this.config, resumeRepoDir, revisionsDir },
+          item.positionSlug, { workspaces });
+        if (legacyOwned) throw failure('This archive is now linked to a draft. Refresh the library and try again.', 409);
+      }
+    } catch (error) {
+      if (error.message !== 'Resume archive path is not a local directory.') throw error;
+      throw failure('Could not verify the legacy archive ownership. Its files were kept.', 409);
+    }
+    const { assets } = await snapshotFiles(directory);
+    if (!assets.length) throw failure('The legacy archive no longer has resume versions.', 409);
+    return assets;
+  }
+
   async delete(id, { replacementId } = {}) {
     const { items, workspaces } = await this.#catalog();
     const item = items.find((entry) => entry.id === id);
     if (!item) throw failure('The resume was not found. Refresh the library and try again.', 404);
-    if (!item.canDelete) throw failure('Unlinked revisions are available for preview and export.', 409);
+    if (!item.canDelete) throw failure('This resume is available for preview and export.', 409);
     let replacement;
     if (item.active) {
       replacement = items.find((entry) => entry.id === replacementId && entry.id !== item.id && entry.kind === 'master' && entry.files.tex);
@@ -342,8 +430,9 @@ export class ResumeLibrary {
     await fs.mkdir(this.config.dataDir, { recursive: true, mode: 0o700 });
     const dataDir = await canonicalDirectory(this.config.dataDir);
     if (!dataDir) throw failure('Could not prepare a safe local folder for deletion.', 500);
+    const assets = item.kind === 'legacy' ? await this.#legacyDeletionAssets(item) : item.assets;
     const directory = await fs.mkdtemp(path.join(dataDir, '.delete-resume-'));
-    const origins = [...new Set(item.assets.map(({ path: filename }) => filename))];
+    const origins = [...new Set(assets.map(({ path: filename }) => filename))];
     const files = origins.map((origin, index) => ({ origin, stored: path.join(directory, `file-${index}`) }));
     const journal = path.join(directory, 'files.json');
     const moved = [];

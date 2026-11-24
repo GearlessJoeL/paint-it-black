@@ -84,7 +84,9 @@ test('catalogs imports, masters, drafts, grouped loose assets and independent le
   const legacy = items.find(({ kind }) => kind === 'legacy');
   assert.deepEqual(legacy.versions, [{ version: 4, hasPdf: true, hasTex: true }]);
   assert.equal(legacy.canLoad, false);
-  assert.equal(legacy.canDelete, false);
+  assert.equal(legacy.canDelete, true);
+  assert.equal(legacy.positionSlug, 'unknown-job');
+  assert.equal(legacy.positionKey, null);
   assert.equal((await library.asset(legacy.id, 'tex', 4)).filename, 'resume-unknown-job-v4.tex');
   assert.equal(await library.asset(legacy.id, 'pdf', 3), null);
   assert.equal(await library.lookup('../workspace'), null);
@@ -111,7 +113,6 @@ test('deletion keeps isolated draft revisions and unlinked legacy history in the
   assert.deepEqual(prior.versions, []);
   assert.ok(legacy);
 
-  await assert.rejects(library.delete(legacy.id), { statusCode: 409 });
   const removed = await library.delete(active.id);
   assert.equal(removed.items.some(({ id }) => id === active.id), false);
   assert.deepEqual(removed.items.find(({ id }) => id === prior.id).versions, []);
@@ -124,6 +125,22 @@ test('deletion keeps isolated draft revisions and unlinked legacy history in the
   assert.equal(await fs.readFile(path.join(legacyDir, 'v1.tex'), 'utf8'), 'Earlier tex');
 
   await assert.rejects(library.delete(active.id), { statusCode: 404 });
+
+  const owner = path.join(legacyDir, '.workspace-owner.json');
+  const ownerRecord = await fs.readFile(owner, 'utf8');
+  await writeFiles(legacyDir, { 'notes.pdf': 'unrelated', 'v5.json': '{"independent":true}' });
+  await fs.symlink(path.join(priorDraft, 'resume.pdf'), path.join(legacyDir, 'v7.pdf'));
+  const deletedLegacy = await library.delete(legacy.id);
+  assert.equal(deletedLegacy.items.some(({ id }) => id === legacy.id), false);
+  assert.ok(deletedLegacy.items.some(({ id }) => id === prior.id));
+  await assert.rejects(fs.access(path.join(legacyDir, 'v1.tex')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.join(legacyDir, 'v1.pdf')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.join(legacyDir, 'v1.json')), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(priorDraft, 'resume.pdf'), 'utf8'), 'Earlier pdf');
+  assert.equal(await fs.readFile(owner, 'utf8'), ownerRecord);
+  assert.equal(await fs.readFile(path.join(legacyDir, 'notes.pdf'), 'utf8'), 'unrelated');
+  assert.equal(await fs.readFile(path.join(legacyDir, 'v5.json'), 'utf8'), '{"independent":true}');
+  assert.equal(await fs.readlink(path.join(legacyDir, 'v7.pdf')), path.join(priorDraft, 'resume.pdf'));
 });
 
 test('protects the active master, rolls back failed activation, and leaves tailored children in place', async (t) => {
@@ -226,6 +243,59 @@ test('verified uniquely owned legacy revisions are deleted with their draft', as
   await assert.rejects(fs.access(path.join(legacyDir, 'v1.pdf')), { code: 'ENOENT' });
   await assert.rejects(fs.access(path.join(legacyDir, 'v1.tex')), { code: 'ENOENT' });
   await assert.rejects(fs.access(path.join(legacyDir, 'v1.json')), { code: 'ENOENT' });
+});
+
+test('an old legacy item ID cannot delete snapshots that now belong to a draft', async (t) => {
+  const { config, library } = await fixture(t);
+  const { legacyDir } = await revisionDirectories(config, 'test-job');
+  await snapshot(legacyDir, 'Current');
+  const legacy = (await library.list()).items.find(({ kind }) => kind === 'legacy');
+  assert.ok(legacy?.canDelete);
+  await draft(config.resumeRepoDir, 'Current');
+  await assert.rejects(library.delete(legacy.id), { statusCode: 404 });
+  assert.equal(await fs.readFile(path.join(legacyDir, 'v1.tex'), 'utf8'), 'Current tex');
+  const current = (await library.list()).items.find(({ kind }) => kind === 'draft');
+  assert.deepEqual(current.versions, [{ version: 1, hasPdf: true, hasTex: true }]);
+});
+
+test('recovers display names and groups only verified company and role pairs', async (t) => {
+  const { config, library } = await fixture(t);
+  const earlier = path.join(config.dataDir, 'resume', 'resume-123-abcd');
+  await writeFiles(earlier, { 'resume.tex': 'older master' });
+  const slug = 'alpha-beta-engineer';
+  await writeFiles(path.join(config.resumeRepoDir, 'tailored', slug), {
+    'resume.pdf': 'current PDF',
+    'metadata.json': JSON.stringify({ folderSlug: slug, companyName: 'Alpha Beta Inc.', jobTitle: 'Engineer' }),
+  });
+  await writeFiles(path.join(earlier, 'tailored', slug), {
+    'resume.pdf': 'older PDF',
+    'metadata.json': JSON.stringify({ folderSlug: slug, companyName: 'Alpha' }),
+    'job.md': '# Alpha — Beta Engineer\n\n## Original Job Description\nDetails.',
+  });
+  await writeFiles(path.join(config.resumeRepoDir, 'tailored', 'migrated-draft'), {
+    'resume.pdf': 'other PDF',
+    'metadata.json': JSON.stringify({ companyName: 'ALPHA BETA', jobTitle: 'Engineer' }),
+  });
+  await snapshot(path.join(config.revisionsDir, 'citi-junior-developer'), 'Raw');
+  const knownLegacy = path.join(config.revisionsDir, 'old-archive');
+  await snapshot(knownLegacy, 'Old', 1);
+  await fs.writeFile(path.join(knownLegacy, 'v1.json'), JSON.stringify({
+    version: 1, companyName: 'Citi', jobTitle: 'Junior Developer',
+  }));
+  await snapshot(knownLegacy, 'Newest', 2);
+  await fs.writeFile(path.join(knownLegacy, 'v2.json'), JSON.stringify({
+    version: 21, companyName: 'Incorrect', jobTitle: 'Incompatible Metadata',
+  }));
+
+  const { items } = await library.list();
+  const collision = items.filter(({ positionSlug }) => positionSlug === slug);
+  assert.deepEqual(collision.map(({ positionKey }) => positionKey).sort(), ['alpha-beta:engineer', 'alpha:beta-engineer']);
+  assert.equal(collision.find(({ jobTitle }) => jobTitle === 'Beta Engineer').companyName, 'Alpha');
+  assert.equal(items.find(({ positionSlug }) => positionSlug === 'migrated-draft').positionKey, 'alpha-beta:engineer');
+  const guessed = items.find(({ positionSlug }) => positionSlug === 'citi-junior-developer');
+  assert.deepEqual([guessed.companyName, guessed.jobTitle, guessed.positionKey], ['Citi', 'Junior Developer', null]);
+  const known = items.find(({ positionSlug }) => positionSlug === 'old-archive');
+  assert.deepEqual([known.companyName, known.jobTitle, known.positionKey], ['Citi', 'Junior Developer', 'citi:junior-developer']);
 });
 
 test('preexisting Trash data stays untouched and outside the catalog', async (t) => {

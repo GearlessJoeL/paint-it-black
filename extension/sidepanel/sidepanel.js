@@ -1836,13 +1836,11 @@ async function activateResume(result) {
   await persistActiveSession();
 }
 
-async function handleDeletedResume(item, replacementId) {
+async function handleDeletedResume(item) {
   if (state.resumeId === item.id) {
     await resetDraftKeepingJob();
-    if (item.active) state.resumeId = replacementId || '';
     await persistActiveSession();
   }
-  if (item.active) void checkServerHealth({ allowAutoWake: false });
 }
 
 async function consumePendingSelection() {
@@ -2032,7 +2030,6 @@ function wireEvents() {
   installClosedByFallback();
   wireResumeLibrary({
     getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
-    getBackend: backendRequestSettings,
     activate: activateResume,
     setEditorVisible,
     exportFile: triggerSaveAsDialog,
