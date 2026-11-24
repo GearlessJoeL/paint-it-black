@@ -27,7 +27,7 @@ function exportName(item, format, version) {
   return `${basename || 'resume'}${version ? `-v${version}` : ''}.${format}`;
 }
 
-export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEditorVisible, exportFile, onTrash }) {
+export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEditorVisible, exportFile, onDeleted }) {
   const byId = (id) => document.getElementById(id);
   const view = byId('resumes-view');
   const toggle = byId('btn-open-resumes');
@@ -36,7 +36,6 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
   const search = byId('resumes-search');
   const sort = byId('resumes-sort');
   const kind = byId('resumes-kind');
-  const trashToggle = byId('btn-resumes-trash');
   const status = byId('resumes-status');
   const retry = byId('btn-resumes-retry');
   const prompt = byId('resume-action-dialog');
@@ -46,7 +45,6 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
   let baseUrl = '';
   let listRequest;
   let preview;
-  let showingTrash = false;
   let busy = false;
   let listOffset = 0;
 
@@ -61,9 +59,19 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     const response = await fetch(`${baseUrl}${resource}`, options);
+    if (response.status === 404 && resource === '/api/resumes') {
+      throw new Error('This companion version does not support Resumes. Restart the companion from the updated installation, then click Reload resumes.');
+    }
     const data = await response.json().catch(() => null);
     if (!response.ok) throw new Error(data?.error || `The companion returned HTTP ${response.status}.`);
     return data;
+  }
+
+  function showCollection(data, notice) {
+    if (!Array.isArray(data?.items)) throw new Error('The companion returned an invalid resume list.');
+    collection = data;
+    renderRows();
+    announce(notice);
   }
 
   function clearPreview() {
@@ -106,13 +114,12 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
     try {
       const data = await request('/api/resumes', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) });
       if (listRequest !== controller) return;
-      if (!Array.isArray(data?.items) || !Array.isArray(data?.trash)) throw new Error('The companion returned an invalid resume list.');
-      collection = data;
-      renderRows();
-      announce(notice);
+      showCollection(data, notice);
     } catch (error) {
       if (listRequest !== controller) return;
-      announce(error.name === 'TypeError' ? 'Could not reach the local companion.' : error.message, true);
+      collection = null;
+      renderRows();
+      announce(error.name === 'TypeError' ? 'Could not reach the local companion. Start it, then click Reload resumes.' : error.message, true);
       retry.hidden = false;
     } finally {
       if (listRequest === controller) listRequest = null;
@@ -262,33 +269,25 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
     });
   }
 
-  async function trash(item) {
+  async function deleteResume(item) {
     const replacements = item.active ? collection.items.filter((entry) => entry.kind === 'master' && entry.canLoad && entry.id !== item.id) : null;
     if (item.active && replacements.length === 0) {
-      announce('Import or choose another master before moving the active master to Trash.', true);
+      announce('Import another master before deleting the active master.', true);
       return;
     }
     const revisions = (item.versions || []).map(({ version }) => `v${version}`);
     const revisionNotice = revisions.length
-      ? ` ${revisions.length} saved ${revisions.length === 1 ? 'revision' : 'revisions'} will move with it (${revisions.join(', ')}).` : '';
+      ? ` This also deletes ${revisions.length} saved ${revisions.length === 1 ? 'revision' : 'revisions'} (${revisions.join(', ')}).` : '';
     const options = await confirmAction({
-      title: 'Move resume to Trash?', confirm: 'Move to Trash', replacements,
-      description: `${item.name} will move to Trash.${revisionNotice}${item.active ? ' Choose the master to use in its place.' : ''}`,
+      title: 'Permanently delete this resume?', confirm: 'Delete permanently', replacements,
+      description: `The local files for ${item.name} will be permanently deleted.${revisionNotice}${item.active ? ' Choose the master to use in its place.' : ''}`,
     });
     if (!options) return;
     await mutate(async () => {
-      announce('Moving resume to Trash…');
-      await request(`/api/resumes/${encodeURIComponent(item.id)}/trash`, { body: item.active ? options : {} });
-      await onTrash(item, options.replacementId);
-      await refresh('Resume moved to Trash.');
-    });
-  }
-
-  function restore(item) {
-    return mutate(async () => {
-      announce('Restoring resume…');
-      await request(`/api/resumes/${encodeURIComponent(item.id)}/restore`, { body: {} });
-      await refresh('Resume restored.');
+      announce('Deleting resume…');
+      const data = await request(`/api/resumes/${encodeURIComponent(item.id)}/delete`, { body: item.active ? options : {} });
+      await onDeleted(item, options.replacementId);
+      showCollection(data, 'Resume deleted.');
     });
   }
 
@@ -315,24 +314,20 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
   function renderRow(item) {
     const row = element('li', '', 'resume-row');
     row.dataset.resumeId = item.id;
-    const meta = [TYPE_LABELS[item.kind], item.workspaceLabel, item.active ? 'Active master' : '', displayDate(showingTrash ? item.deletedAt : item.updatedAt)];
+    const meta = [TYPE_LABELS[item.kind], item.workspaceLabel, item.active ? 'Active master' : '', displayDate(item.updatedAt)];
     const actions = element('div', '', 'resume-row-actions');
-    if (showingTrash) {
-      actions.append(action('Restore', () => { void restore(item); }, true));
-    } else {
-      if (item.canLoad) actions.append(action('Load', () => { void load(item); }, true));
-      if (item.hasPdf || item.hasTex || item.versions?.some((entry) => entry.hasPdf || entry.hasTex)) {
-        const trigger = action('Preview', () => openPreview(item, row, trigger));
-        trigger.setAttribute('aria-expanded', 'false');
-        actions.append(trigger);
-      }
-      if (item.hasPdf || item.hasTex) {
-        const format = item.hasPdf ? 'pdf' : 'tex';
-        actions.append(action(item.hasPdf ? 'Export PDF' : 'Export LaTeX', () => exportAsset(item, format)));
-      }
-      if (item.kind === 'master') actions.append(action('Import revision', () => upload.click()));
-      if (item.canDelete) actions.append(action('Delete', () => { void trash(item); }));
+    if (item.canLoad) actions.append(action('Load', () => { void load(item); }, true));
+    if (item.hasPdf || item.hasTex || item.versions?.some((entry) => entry.hasPdf || entry.hasTex)) {
+      const trigger = action('Preview', () => openPreview(item, row, trigger));
+      trigger.setAttribute('aria-expanded', 'false');
+      actions.append(trigger);
     }
+    if (item.hasPdf || item.hasTex) {
+      const format = item.hasPdf ? 'pdf' : 'tex';
+      actions.append(action(item.hasPdf ? 'Export PDF' : 'Export LaTeX', () => exportAsset(item, format)));
+    }
+    if (item.kind === 'master') actions.append(action('Import revision', () => upload.click()));
+    if (item.canDelete) actions.append(action('Delete', () => { void deleteResume(item); }));
     row.append(element('p', item.name, 'resume-row-name'), element('p', meta.filter(Boolean).join(' · '), 'field-hint'), actions);
     return row;
   }
@@ -345,17 +340,16 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
       return;
     }
     const query = search.value.trim().toLocaleLowerCase();
-    const input = showingTrash ? collection.trash : collection.items;
-    const items = input.filter((item) => (showingTrash || !kind.value || item.kind === kind.value) &&
+    const items = collection.items.filter((item) => (!kind.value || item.kind === kind.value) &&
       [item.name, item.filename, item.workspaceLabel, item.companyName, item.jobTitle].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
-    const date = (item) => Date.parse(showingTrash ? item.deletedAt : item.updatedAt) || 0;
+    const date = (item) => Date.parse(item.updatedAt) || 0;
     items.sort((a, b) => {
       if (sort.value === 'name') return a.name.localeCompare(b.name);
       if (sort.value === 'name-desc') return b.name.localeCompare(a.name);
       const order = sort.value === 'oldest' ? date(a) - date(b) : date(b) - date(a);
       return order || a.name.localeCompare(b.name);
     });
-    const empty = input.length ? 'No resumes match your search.' : showingTrash ? 'Trash is empty.' : 'No managed resumes yet.';
+    const empty = collection.items.length ? 'No resumes match your search.' : 'No managed resumes yet.';
     list.replaceChildren(...(items.length ? items.map(renderRow) : [element('li', empty, 'resume-list-empty')]));
     list.scrollTop = scrollTop;
   }
@@ -363,14 +357,6 @@ export function wireResumeLibrary({ getServerUrl, getBackend, activate, setEdito
   toggle.addEventListener('click', () => setOpen(view.hidden));
   back.addEventListener('click', () => setOpen(false));
   retry.addEventListener('click', () => { void refresh(); });
-  trashToggle.addEventListener('click', () => {
-    showingTrash = !showingTrash;
-    trashToggle.setAttribute('aria-pressed', String(showingTrash));
-    byId('resumes-title').textContent = showingTrash ? 'Trash' : 'Resumes';
-    byId('resumes-kind-field').hidden = showingTrash;
-    announce();
-    renderRows();
-  });
   search.addEventListener('input', renderRows);
   for (const select of [kind, sort]) select.addEventListener('change', renderRows);
   upload.addEventListener('change', () => {

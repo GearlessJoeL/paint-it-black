@@ -62,8 +62,9 @@ test('catalogs imports, masters, drafts, grouped loose assets and independent le
   });
   await fs.symlink(prepared, path.join(path.dirname(prepared), 'linked-job'));
   await snapshot(path.join(config.revisionsDir, 'unknown-job'), 'independent', 4);
-  const { items, trash } = await library.list();
-  assert.deepEqual(trash, []);
+  const list = await library.list();
+  assert.deepEqual(Object.keys(list), ['items']);
+  const { items } = list;
   assert.equal(items.length, 5);
   assert.equal(items[0].name, 'resume.tex');
   assert.equal(items[0].active, true);
@@ -90,7 +91,7 @@ test('catalogs imports, masters, drafts, grouped loose assets and independent le
   assert.ok(!JSON.stringify(items).includes(root));
 });
 
-test('trash keeps isolated draft revisions and unlinked legacy history in the correct workspace', async (t) => {
+test('deletion keeps isolated draft revisions and unlinked legacy history in the correct workspace', async (t) => {
   const { config, library } = await fixture(t);
   const earlier = path.join(config.dataDir, 'resume', 'resume-123-abcd');
   await writeFiles(earlier, { 'resume.tex': 'old master' });
@@ -99,7 +100,7 @@ test('trash keeps isolated draft revisions and unlinked legacy history in the co
   const { scopedDir, legacyDir } = await revisionDirectories(config, 'test-job');
   await snapshot(scopedDir, 'Current', 2);
   await snapshot(legacyDir, 'Earlier');
-  let { items } = await library.list();
+  const { items } = await library.list();
   const active = items.find(({ companyName }) => companyName === 'Current');
   const prior = items.find(({ companyName }) => companyName === 'Earlier');
   const legacy = items.find(({ kind }) => kind === 'legacy');
@@ -110,21 +111,19 @@ test('trash keeps isolated draft revisions and unlinked legacy history in the co
   assert.deepEqual(prior.versions, []);
   assert.ok(legacy);
 
-  const removed = await library.trash(active.id);
+  await assert.rejects(library.delete(legacy.id), { statusCode: 409 });
+  const removed = await library.delete(active.id);
   assert.equal(removed.items.some(({ id }) => id === active.id), false);
   assert.deepEqual(removed.items.find(({ id }) => id === prior.id).versions, []);
   assert.equal(removed.items.some(({ id }) => id === legacy.id), true);
-  assert.equal(removed.trash[0].id, active.id);
+  assert.deepEqual(Object.keys(removed), ['items']);
   await assert.rejects(fs.access(path.join(currentDraft, 'resume.tex')), { code: 'ENOENT' });
   await assert.rejects(fs.access(path.join(scopedDir, 'v2.tex')), { code: 'ENOENT' });
   assert.equal(await fs.readFile(path.join(currentDraft, 'personal.txt'), 'utf8'), 'retained');
   assert.equal(await fs.readFile(path.join(priorDraft, 'resume.tex'), 'utf8'), 'Earlier tex');
   assert.equal(await fs.readFile(path.join(legacyDir, 'v1.tex'), 'utf8'), 'Earlier tex');
 
-  const restored = await library.restore(active.id);
-  assert.deepEqual(restored.trash, []);
-  assert.equal(restored.items.find(({ id }) => id === active.id).versions[0].version, 2);
-  assert.equal(await fs.readFile(path.join(currentDraft, 'resume.tex'), 'utf8'), 'Current tex');
+  await assert.rejects(library.delete(active.id), { statusCode: 404 });
 });
 
 test('protects the active master, rolls back failed activation, and leaves tailored children in place', async (t) => {
@@ -146,34 +145,39 @@ test('protects the active master, rolls back failed activation, and leaves tailo
   const { items } = await library.list();
   const current = items.find(({ active }) => active);
   const replacement = items.find(({ kind, active }) => kind === 'master' && !active);
-  await assert.rejects(library.trash(current.id), { statusCode: 409 });
-  await assert.rejects(library.trash(current.id, { replacementId: replacement.id }), { statusCode: 500 });
+  await assert.rejects(library.delete(current.id), { statusCode: 409 });
+  await assert.rejects(library.delete(current.id, { replacementId: replacement.id }), { statusCode: 500 });
   assert.equal(await fs.readFile(path.join(sourceWorkspace, 'resume.tex'), 'utf8'), 'current master');
-  assert.deepEqual((await library.list()).trash, []);
+  assert.equal(await fs.readFile(path.join(sourceWorkspace, 'resume.pdf'), 'utf8'), 'current PDF');
+  assert.deepEqual(await fs.readdir(config.dataDir), ['resume']);
   failActivation = false;
-  const trashed = await library.trash(current.id, { replacementId: replacement.id });
-  assert.equal(trashed.items.find(({ active }) => active).id, replacement.id);
-  assert.equal(trashed.items.some(({ id }) => id === current.id), false);
-  assert.equal(trashed.items.find(({ companyName }) => companyName === 'Current').canLoad, false);
+  const deleted = await library.delete(current.id, { replacementId: replacement.id });
+  assert.equal(deleted.items.find(({ active }) => active).id, replacement.id);
+  assert.equal(deleted.items.some(({ id }) => id === current.id), false);
+  assert.equal(deleted.items.find(({ companyName }) => companyName === 'Current').canLoad, false);
   assert.equal(await fs.readFile(path.join(currentDraft, 'resume.tex'), 'utf8'), 'Current tex');
-  assert.equal((await library.restore(current.id)).items.find(({ active }) => active).id, replacement.id);
+  await assert.rejects(fs.access(path.join(sourceWorkspace, 'resume.tex')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.join(sourceWorkspace, 'resume.pdf')), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readdir(config.dataDir), ['resume']);
 });
 
-test('restore preflights an existing replacement and never overwrites unrelated files', async (t) => {
-  const { config, library } = await fixture(t);
-  await writeFiles(config.resumeRepoDir, { 'new.pdf': 'this pdf', 'new.tex': 'this tex' });
+test('deletion moves only recognized files and never follows symlinks', async (t) => {
+  const { root, config, library } = await fixture(t);
+  const outside = path.join(root, 'outside');
+  await writeFiles(outside, { 'new.pdf': 'separate user content' });
+  await writeFiles(config.resumeRepoDir, { 'new.tex': 'delete me', 'new.txt': 'unrelated' });
+  const alias = path.join(config.resumeRepoDir, 'new.pdf');
+  await fs.symlink(path.join(outside, 'new.pdf'), alias);
   const item = (await library.list()).items.find(({ kind }) => kind === 'loose');
   assert.equal(item.hasTex, true);
-  await library.trash(item.id);
-  const revivedPdf = path.join(config.resumeRepoDir, 'new.pdf');
-  await fs.writeFile(revivedPdf, 'separate user content');
-  await assert.rejects(library.restore(item.id), { statusCode: 409 });
-  assert.equal(await fs.readFile(revivedPdf, 'utf8'), 'separate user content');
+  assert.equal(item.hasPdf, false);
+  const result = await library.delete(item.id);
+  assert.equal(result.items.some(({ id }) => id === item.id), false);
   await assert.rejects(fs.access(path.join(config.resumeRepoDir, 'new.tex')), { code: 'ENOENT' });
-  assert.equal((await library.list()).trash[0].id, item.id);
-  await fs.unlink(revivedPdf);
-  assert.deepEqual((await library.restore(item.id)).trash, []);
-  assert.equal(await fs.readFile(revivedPdf, 'utf8'), 'this pdf');
+  assert.equal(await fs.readlink(alias), path.join(outside, 'new.pdf'));
+  assert.equal(await fs.readFile(path.join(outside, 'new.pdf'), 'utf8'), 'separate user content');
+  assert.equal(await fs.readFile(path.join(config.resumeRepoDir, 'new.txt'), 'utf8'), 'unrelated');
+  assert.deepEqual(await fs.readdir(config.dataDir), []);
 });
 
 test('groups by relative stem, retains source identity on selection, and skips other roots and internal folders', async (t) => {
@@ -201,12 +205,13 @@ test('groups by relative stem, retains source identity on selection, and skips o
   const selected = (await library.list()).items.find(({ id }) => id === topLevelId);
   assert.equal(selected.kind, 'master');
   assert.equal(selected.active, true);
-  assert.deepEqual((await library.trash(nestedId)).trash.map(({ id }) => id), [nestedId]);
+  const deleted = await library.delete(nestedId);
+  assert.equal(deleted.items.some(({ id }) => id === nestedId), false);
   assert.equal(await fs.readFile(path.join(config.resumeRepoDir, 'academic.tex'), 'utf8'), 'loose top level');
-  assert.ok((await library.restore(nestedId)).items.some(({ id }) => id === nestedId));
+  assert.deepEqual(await fs.readdir(nested), []);
 });
 
-test('verified uniquely owned legacy revisions are trashed and restored with their draft', async (t) => {
+test('verified uniquely owned legacy revisions are deleted with their draft', async (t) => {
   const { config, library } = await fixture(t);
   await draft(config.resumeRepoDir, 'Current');
   const { legacyDir } = await revisionDirectories(config, 'test-job');
@@ -215,37 +220,30 @@ test('verified uniquely owned legacy revisions are trashed and restored with the
   const item = list.find(({ kind }) => kind === 'draft');
   assert.deepEqual(item.versions, [{ version: 1, hasPdf: true, hasTex: true }]);
   assert.equal(list.some(({ kind }) => kind === 'legacy'), false);
-  const trashed = await library.trash(item.id);
-  assert.equal(trashed.items.some(({ kind }) => kind === 'legacy'), false);
+  const deleted = await library.delete(item.id);
+  assert.equal(deleted.items.some(({ kind }) => kind === 'legacy'), false);
+  assert.equal(deleted.items.some(({ id }) => id === item.id), false);
   await assert.rejects(fs.access(path.join(legacyDir, 'v1.pdf')), { code: 'ENOENT' });
-  const restored = await library.restore(item.id);
-  assert.deepEqual(restored.items.find(({ id }) => id === item.id).versions, item.versions);
-  assert.equal(await fs.readFile(path.join(legacyDir, 'v1.pdf'), 'utf8'), 'Current pdf');
+  await assert.rejects(fs.access(path.join(legacyDir, 'v1.tex')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.join(legacyDir, 'v1.json')), { code: 'ENOENT' });
 });
 
-test('restore refuses a tampered manifest outside approved roots and preserves stored files', async (t) => {
-  const { root, config, library } = await fixture(t);
-  await writeFiles(config.resumeRepoDir, { 'application.pdf': 'local PDF' });
+test('preexisting Trash data stays untouched and outside the catalog', async (t) => {
+  const { config, library } = await fixture(t);
+  config.dataDir = config.resumeRepoDir;
+  const previousTrash = path.join(config.dataDir, 'resume-trash', 'prior-item');
+  await writeFiles(previousTrash, { 'copy.pdf': 'previously archived PDF', 'item.json': '{"old":true}' });
+  await writeFiles(config.resumeRepoDir, { 'application.pdf': 'local PDF', 'application.tex': 'local source' });
   const item = (await library.list()).items.find(({ kind }) => kind === 'loose');
-  await library.trash(item.id);
-  const bin = path.join(config.dataDir, 'resume-trash', item.id);
-  const manifest = path.join(bin, 'item.json');
-  const saved = await fs.readFile(manifest, 'utf8');
-  const unapproved = path.join(root, 'unapproved');
-  await fs.mkdir(unapproved);
-  const origin = path.join(unapproved, 'application.pdf');
-  const corrupt = JSON.parse(saved);
-  corrupt.assets[0] = { root: unapproved, origin };
-  await fs.writeFile(manifest, JSON.stringify(corrupt));
-  await assert.rejects(library.restore(item.id), (error) =>
-    error.statusCode === 409 && /outside the resume library/.test(error.message));
-  await assert.rejects(fs.access(origin), { code: 'ENOENT' });
-  assert.equal(await fs.readFile(path.join(bin, 'file-0'), 'utf8'), 'local PDF');
-  await fs.writeFile(manifest, saved);
-  assert.deepEqual((await library.restore(item.id)).trash, []);
+  assert.equal(item.name, 'application.tex');
+  const deleted = await library.delete(item.id);
+  assert.deepEqual(deleted.items.map(({ name }) => name), ['resume.tex']);
+  assert.equal(await fs.readFile(path.join(previousTrash, 'copy.pdf'), 'utf8'), 'previously archived PDF');
+  assert.equal(await fs.readFile(path.join(previousTrash, 'item.json'), 'utf8'), '{"old":true}');
+  assert.deepEqual((await fs.readdir(config.dataDir)).sort(), ['resume-trash', 'resume.pdf', 'resume.tex']);
 });
 
-test('restores a managed import with no cataloged assets left in its workspace', async (t) => {
+test('deletes a managed import source, generated output, and owned import metadata', async (t) => {
   const { config, library } = await fixture(t);
   const imported = path.join(config.dataDir, 'resume', 'resume-123456-abcde');
   await writeFiles(imported, {
@@ -253,30 +251,9 @@ test('restores a managed import with no cataloged assets left in its workspace',
     'original.pdf': 'original PDF', 'resume-import.json': JSON.stringify({ filename: 'Fictional.pdf' }),
   });
   const item = (await library.list()).items.find(({ name }) => name === 'Fictional.pdf');
-  await library.trash(item.id);
+  const deleted = await library.delete(item.id);
+  assert.equal(deleted.items.some(({ id }) => id === item.id), false);
   assert.deepEqual(await fs.readdir(imported), []);
-  assert.ok((await library.restore(item.id)).items.some(({ id }) => id === item.id));
-  assert.equal(await fs.readFile(path.join(imported, 'original.pdf'), 'utf8'), 'original PDF');
-});
-
-test('recovers an interrupted hard-link move and leaves unknown Trash files in place', async (t) => {
-  const { config, library } = await fixture(t);
-  await writeFiles(config.resumeRepoDir, { 'application.pdf': 'local PDF', 'application.tex': 'local source' });
-  const item = (await library.list()).items.find(({ kind }) => kind === 'loose');
-  await library.trash(item.id);
-  const bin = path.join(config.dataDir, 'resume-trash', item.id);
-  const manifest = JSON.parse(await fs.readFile(path.join(bin, 'item.json'), 'utf8'));
-  const partiallyRestored = manifest.assets[0].origin;
-  await fs.link(path.join(bin, 'file-0'), partiallyRestored);
-  const unknown = path.join(bin, 'keep.txt');
-  await fs.writeFile(unknown, 'unrelated');
-  assert.deepEqual((await library.restore(item.id)).trash, []);
-  assert.equal(await fs.readFile(path.join(config.resumeRepoDir, 'application.pdf'), 'utf8'), 'local PDF');
-  assert.equal(await fs.readFile(path.join(config.resumeRepoDir, 'application.tex'), 'utf8'), 'local source');
-  assert.deepEqual(await fs.readdir(bin), ['keep.txt']);
-  await library.trash(item.id);
-  await library.restore(item.id);
-  assert.equal(await fs.readFile(unknown, 'utf8'), 'unrelated');
 });
 
 test('a raw resume in the first-run inbox must be imported before becoming a master', async (t) => {

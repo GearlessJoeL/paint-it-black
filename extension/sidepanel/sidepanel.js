@@ -1836,7 +1836,7 @@ async function activateResume(result) {
   await persistActiveSession();
 }
 
-async function handleTrashedResume(item, replacementId) {
+async function handleDeletedResume(item, replacementId) {
   if (state.resumeId === item.id) {
     await resetDraftKeepingJob();
     if (item.active) state.resumeId = replacementId || '';
@@ -2036,7 +2036,7 @@ function wireEvents() {
     activate: activateResume,
     setEditorVisible,
     exportFile: triggerSaveAsDialog,
-    onTrash: handleTrashedResume,
+    onDeleted: handleDeletedResume,
   });
   els.btnOpenSetup.addEventListener('click', () => {
     chrome.tabs.create({ url: chrome.runtime.getURL('setup/setup.html') });

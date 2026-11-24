@@ -13,7 +13,6 @@ const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 const ITEM_ID = /^[a-f0-9]{64}$/;
 const KNOWN_MASTERS = new Set(['resume.tex', 'resume-parttime.tex']);
 const PRIVATE_DIRECTORIES = new Set(['tailored', 'revisions', 'resume-trash', 'runtime', 'node_modules']);
-const MANAGED_IMPORT_NAME = /^resume-[a-z0-9][a-z0-9-]*$/i;
 const IMPORT_FILES = ['original.pdf', 'original.tex.txt', 'resume-import.json'];
 const DRAFT_FILES = ['resume.tex', 'resume.pdf', 'resume.log', 'job.md', 'metadata.json'];
 const SNAPSHOT_NAME = /^v([1-9]\d*)\.(pdf|tex|json)$/;
@@ -34,11 +33,6 @@ async function lstat(location) {
 async function canonicalDirectory(location) {
   if (!location || !(await lstat(location))?.isDirectory()) return null;
   return fs.realpath(location);
-}
-
-function isInside(root, location) {
-  const relative = path.relative(root, location);
-  return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
 async function safeStat(location, isDirectory = false) {
@@ -242,10 +236,6 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
   return items;
 }
 
-function publicTrash({ id, kind, name, deletedAt }) {
-  return { id, kind, name, deletedAt };
-}
-
 async function moveFile(from, to) {
   if (!(await safeStat(from)) || !(await safeStat(path.dirname(to), true))) {
     throw failure('A local resume file or folder changed. Refresh the library and try again.', 409);
@@ -264,17 +254,6 @@ async function moveFile(from, to) {
     await fs.unlink(to);
     throw error;
   }
-}
-
-function sameFile(first, second) {
-  return Boolean(first?.isFile() && second?.isFile() && first.dev === second.dev && first.ino === second.ino);
-}
-
-async function clearTrashManifest(directory) {
-  await fs.rm(path.join(directory, 'item.json'), { force: true });
-  await fs.rmdir(directory).catch((error) => {
-    if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(error.code)) throw error;
-  });
 }
 
 export class ResumeLibrary {
@@ -318,66 +297,11 @@ export class ResumeLibrary {
     return { items, workspaces };
   }
 
-  async #trashRoot(create = false) {
-    if (create) await fs.mkdir(this.config.dataDir, { recursive: true, mode: 0o700 });
-    const dataDir = await canonicalDirectory(this.config.dataDir);
-    if (!dataDir) return null;
-    const root = path.join(dataDir, 'resume-trash');
-    if (create) await fs.mkdir(root, { recursive: true, mode: 0o700 });
-    if (!(await safeStat(root, true))) {
-      if (create) throw failure('Could not create a safe local resume trash folder.', 500);
-      return null;
-    }
-    return root;
-  }
-
-  async #trashManifest(root, id) {
-    if (!root || !ITEM_ID.test(id)) return null;
-    const directory = path.join(root, id);
-    if (!(await safeStat(directory, true))) return null;
-    const record = await readMetadata(await safeFile(directory, 'item.json'));
-    if (record.id !== id || !['master', 'draft', 'loose'].includes(record.kind) ||
-        typeof record.name !== 'string' || typeof record.deletedAt !== 'string' ||
-        !Array.isArray(record.assets) || !record.assets.length ||
-        record.assets.some((entry, index) =>
-          !entry || typeof entry.origin !== 'string' || typeof entry.root !== 'string' ||
-          !path.isAbsolute(entry.root) || path.normalize(entry.root) !== entry.root ||
-          !path.isAbsolute(entry.origin) || path.normalize(entry.origin) !== entry.origin ||
-          !isInside(entry.root, entry.origin) || record.assets.findIndex((asset) => asset?.origin === entry.origin) !== index)) {
-      return null;
-    }
-    return { ...record, directory };
-  }
-
-  async #verifyRestoreRoots(record) {
-    const [workspaces, revisionsRoot, importsRoot] = await Promise.all([
-      discoverResumeWorkspaces(this.config),
-      canonicalDirectory(this.config.revisionsDir),
-      canonicalDirectory(path.join(this.config.dataDir, 'resume')),
-    ]);
-    const approved = new Set(workspaces);
-    if (revisionsRoot && record.kind === 'draft') approved.add(revisionsRoot);
-    for (const root of new Set(record.assets.map((asset) => asset.root))) {
-      // A managed import can be empty after its only source was trashed.
-      const managedImport = importsRoot && path.dirname(root) === importsRoot && MANAGED_IMPORT_NAME.test(path.basename(root));
-      if ((!approved.has(root) && !managedImport) || !(await safeStat(root, true))) {
-        throw failure('The original resume folder is unavailable or outside the resume library. The files are still in Trash.', 409);
-      }
-    }
-  }
-
   async list() {
-    const [{ items }, root] = await Promise.all([this.#catalog(), this.#trashRoot()]);
-    const trash = [];
-    for (const entry of await directoryEntries(root)) {
-      if (!entry.isDirectory()) continue;
-      const record = await this.#trashManifest(root, entry.name);
-      if (record) trash.push(publicTrash(record));
-    }
+    const { items } = await this.#catalog();
     return {
       items: items.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt.localeCompare(a.updatedAt) ||
         a.name.localeCompare(b.name)).map(publicItem),
-      trash: trash.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)),
     };
   }
 
@@ -398,7 +322,7 @@ export class ResumeLibrary {
       : selected ? item.filename.replace(/\.(?:pdf|tex)$/i, `-v${selected.version}.${type}`) : file.filename };
   }
 
-  async trash(id, { replacementId } = {}) {
+  async delete(id, { replacementId } = {}) {
     const { items, workspaces } = await this.#catalog();
     const item = items.find((entry) => entry.id === id);
     if (!item) throw failure('The resume was not found. Refresh the library and try again.', 404);
@@ -406,7 +330,7 @@ export class ResumeLibrary {
     let replacement;
     if (item.active) {
       replacement = items.find((entry) => entry.id === replacementId && entry.id !== item.id && entry.kind === 'master' && entry.files.tex);
-      if (!replacement || !this.activateMaster) throw failure('Select another editable master before moving the active master to Trash.', 409);
+      if (!replacement || !this.activateMaster) throw failure('Select another editable master before deleting the active master.', 409);
     }
     if (item.kind === 'draft') {
       try {
@@ -415,102 +339,48 @@ export class ResumeLibrary {
         if (error.message !== 'Resume archive path is not a local directory.') throw error;
       }
     }
-    const revisionsRoot = await canonicalDirectory(this.config.revisionsDir);
-    const assets = [...new Set(item.assets.map((file) => file.path))].map((origin) => ({
-      origin, root: isInside(item.workspace, origin) ? item.workspace : revisionsRoot,
-    }));
-    const root = await this.#trashRoot(true);
-    const directory = path.join(root, id);
-    try {
-      await fs.mkdir(directory, { mode: 0o700 });
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (!(await safeStat(directory, true)) || await lstat(path.join(directory, 'item.json'))) {
-        throw failure('This resume is already in Trash. Restore it before moving a new copy.', 409);
-      }
-    }
-    const record = { id, kind: item.kind, name: item.name, deletedAt: new Date().toISOString(), assets };
-    const journal = await fs.open(path.join(directory, 'item.json'), 'wx', 0o600);
+    await fs.mkdir(this.config.dataDir, { recursive: true, mode: 0o700 });
+    const dataDir = await canonicalDirectory(this.config.dataDir);
+    if (!dataDir) throw failure('Could not prepare a safe local folder for deletion.', 500);
+    const directory = await fs.mkdtemp(path.join(dataDir, '.delete-resume-'));
+    const origins = [...new Set(item.assets.map(({ path: filename }) => filename))];
+    const files = origins.map((origin, index) => ({ origin, stored: path.join(directory, `file-${index}`) }));
+    const journal = path.join(directory, 'files.json');
     const moved = [];
     try {
-      try {
-        await journal.writeFile(JSON.stringify(record) + '\n');
-      } finally {
-        await journal.close();
-      }
-      for (const [index, { origin }] of assets.entries()) {
-        const stored = path.join(directory, `file-${index}`);
+      // The plan is kept only for recovery if the original files cannot be put back.
+      await fs.writeFile(journal, JSON.stringify(origins) + '\n', { flag: 'wx', mode: 0o600 });
+      for (const { origin, stored } of files) {
         await moveFile(origin, stored);
         moved.push({ origin, stored });
       }
       if (replacement) await this.activateMaster(replacement);
     } catch (error) {
-      await this.#rollback(moved, 'trash');
-      await clearTrashManifest(directory);
+      await this.#rollback(moved, directory);
+      await fs.rm(journal, { force: true });
+      await fs.rmdir(directory);
       if (error.statusCode) throw error;
-      throw failure('Could not move the resume to Trash. The original files were kept.', 500);
+      throw failure('Could not delete the resume. The original files were kept.', 500);
+    }
+    try {
+      await Promise.all(moved.map(({ stored }) => fs.unlink(stored)));
+      await fs.unlink(journal);
+      await fs.rmdir(directory);
+    } catch {
+      throw failure('The resume was removed from the library, but temporary deletion files could not be cleaned up.', 500);
     }
     return this.list();
   }
 
-  async #rollback(moved, operation) {
+  async #rollback(moved, directory) {
     let incomplete = false;
     for (const { origin, stored } of moved.reverse()) {
       try {
-        if (operation === 'trash') await moveFile(stored, origin);
-        else await moveFile(origin, stored);
+        await moveFile(stored, origin);
       } catch {
         incomplete = true;
       }
     }
-    if (incomplete) throw failure('The operation was interrupted. Some files remain in Trash for recovery.', 500);
-  }
-
-  async restore(id) {
-    const record = await this.#trashManifest(await this.#trashRoot(), id);
-    if (!record) throw failure('The trashed resume was not found.', 404);
-    await this.#verifyRestoreRoots(record);
-    const moves = [];
-    const duplicates = [];
-    for (const [index, { origin }] of record.assets.entries()) {
-      const stored = path.join(record.directory, `file-${index}`);
-      if (!(await safeStat(path.dirname(origin), true))) {
-        throw failure('The original resume folder is unavailable. The files are still in Trash.', 409);
-      }
-      const storedStat = await safeStat(stored);
-      const originalStat = await lstat(origin);
-      if (!storedStat) {
-        // A previously interrupted rollback may already have restored this one.
-        if (originalStat?.isFile()) continue;
-        throw failure('A file in this Trash item is unavailable.', 409);
-      }
-      if (sameFile(storedStat, originalStat)) {
-        // Interrupted hard-link moves can leave both names for the same file.
-        duplicates.push({ origin, stored });
-        continue;
-      }
-      if (originalStat) throw failure('A file already exists in the original location. Restore would overwrite it.', 409);
-      moves.push({ origin, stored });
-    }
-    const moved = [];
-    try {
-      for (const { origin, stored } of moves) {
-        await moveFile(stored, origin);
-        moved.push({ origin, stored });
-      }
-    } catch (error) {
-      await this.#rollback(moved, 'restore');
-      if (error.statusCode) throw error;
-      if (error.code === 'EEXIST') throw failure('A file already exists in the original location. Restore would overwrite it.', 409);
-      throw failure('Could not restore the resume. The files are still in Trash.', 500);
-    }
-    for (const { origin, stored } of duplicates) {
-      if (!sameFile(await safeStat(origin), await safeStat(stored))) {
-        throw failure('A local resume file changed while restoring it. The Trash entry was kept.', 409);
-      }
-      await fs.unlink(stored);
-    }
-    await clearTrashManifest(record.directory);
-    return this.list();
+    if (incomplete) throw failure(`Deletion was interrupted. Some files remain in ${path.basename(directory)} for recovery.`, 500);
   }
 }

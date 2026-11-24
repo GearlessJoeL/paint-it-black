@@ -20,7 +20,7 @@ function master(name, bullet) {
 `;
 }
 
-test('sidebar routes load, edit, export and move same-job drafts independently across workspaces', async (t) => {
+test('sidebar routes load, edit, export and delete same-job drafts independently across workspaces', async (t) => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-resumes-api-'));
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
   const dataDir = path.join(temp, 'data');
@@ -125,8 +125,8 @@ test('sidebar routes load, edit, export and move same-job drafts independently a
     folderSlug: 'forged-folder-slug', message: 'Clarify the front desk bullet.' });
   await Promise.race([entered.promise, editing.then(() => assert.fail('Expected the fixture to wait in the active edit.'))]);
   try {
-    const busyTrash = await request(route(second.resumeId, 'trash'), {});
-    assert.equal(busyTrash.status, 409);
+    const busyDelete = await request(route(second.resumeId, 'delete'), {});
+    assert.equal(busyDelete.status, 409);
   } finally {
     continueJob.resolve();
     ongoing = null;
@@ -140,16 +140,17 @@ test('sidebar routes load, edit, export and move same-job drafts independently a
   assert.equal(editedTex.status, 200);
   assert.match(await editedTex.text(), /Wrote clear handoff notes/);
 
-  const trashed = await json(route(second.resumeId, 'trash'), {});
-  assert.ok(trashed.trash.some(({ id }) => id === second.resumeId));
+  assert.equal((await request(route(second.resumeId, 'trash'), {})).status, 404);
+  const deleted = await json(route(second.resumeId, 'delete'), {});
+  assert.deepEqual(Object.keys(deleted), ['items']);
+  assert.ok(!deleted.items.some(({ id }) => id === second.resumeId));
   assert.equal((await request(edited.revisions[0].pdfUrl)).status, 404);
+  assert.equal((await request(edited.revisions[1].pdfUrl)).status, 404);
   assert.deepEqual(await pdf(first.revisions[0].pdfUrl), firstBytes);
-  const restored = await json(route(second.resumeId, 'restore'), {});
-  assert.ok(restored.items.some(({ id }) => id === second.resumeId));
-  assert.deepEqual(await pdf(second.revisions[0].pdfUrl), secondBytes);
+  assert.equal((await request(route(second.resumeId, 'restore'), {})).status, 404);
 
-  assert.equal((await request(route(active.id, 'trash'), {})).status, 409);
-  const replaced = await json(route(active.id, 'trash'), { replacementId: historical.id });
+  assert.equal((await request(route(active.id, 'delete'), {})).status, 409);
+  const replaced = await json(route(active.id, 'delete'), { replacementId: historical.id });
   assert.ok(replaced.items.some(({ id, active: selected }) => id === historical.id && selected));
   assert.equal(config.resumeRepoDir, await fs.realpath(priorImport));
   assert.equal(loadConfig(overrides).resumeRepoDir, await fs.realpath(priorImport));

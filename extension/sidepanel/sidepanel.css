@@ -1258,8 +1258,7 @@
     font-weight: 650;
   }
 
-  #btn-open-resumes[aria-pressed="true"],
-  #btn-resumes-trash[aria-pressed="true"] {
+  #btn-open-resumes[aria-pressed="true"] {
     background: var(--bg-hover);
     color: var(--text-primary);
   }

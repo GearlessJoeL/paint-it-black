@@ -8,7 +8,7 @@ import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mj
 import { resumeItemId } from './resume-workspaces.mjs';
 import { TailorService } from './tailor-service.mjs';
 
-const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|trash|restore|pdf|tex)$/;
+const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|delete|pdf|tex)$/;
 const VERSION_RESTORE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/revisions\/(\d+)\/restore$/;
 const TAILOR_METHODS = {
   '/api/chat': 'runChatTurn', '/api/regenerate': 'runRegenerateJob', '/api/tailor': 'runTailorJob',
@@ -144,7 +144,7 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
       return true;
     }
 
-    if (req.method === 'POST' && (restore || action && ['load', 'trash', 'restore'].includes(action[2]))) {
+    if (req.method === 'POST' && (restore || action && ['load', 'delete'].includes(action[2]))) {
       if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
         fail(415, 'Send resume actions as JSON.');
       }
@@ -152,8 +152,7 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
       if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid resume action.');
       const result = await exclusive(async () => {
         const id = (restore || action)[1];
-        if (!restore && action[2] === 'restore') return library.restore(id);
-        if (!restore && action[2] === 'trash') return library.trash(id, { replacementId: body.replacementId });
+        if (!restore && action[2] === 'delete') return library.delete(id, { replacementId: body.replacementId });
         const item = await library.lookup(id);
         if (!item) fail(404, 'This resume is no longer in the library.');
         if (!restore) return loadItem(item, body);
