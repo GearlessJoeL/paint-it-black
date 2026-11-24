@@ -164,6 +164,39 @@ test('explicit user facts authorize only the named target and imperatives do not
   }
 });
 
+test('first-person experience inside an edit request supports only the named overview', () => {
+  const baseTex = RESUME.replace('\\section{Experiencia laboral}', String.raw`\section{Highlights of Qualifications}
+\begin{itemize}
+\item Coordinated community services.
+\end{itemize}
+\section{Experiencia laboral}`);
+  const message = 'I wanna add my experience as a lab assistant working primarily on remote sensing/GIS/UAV for 2 years into highlights to match the gap';
+  const text = 'Worked as a lab assistant for two years, focusing on remote sensing, GIS and UAVs.';
+  const edit = (userEvidence = message, latex = text, id = 'B1') => applyResumeEdits({
+    baseTex,
+    userEvidence,
+    jobDescription: 'Experience with GIS, UAVs or SQL is useful.',
+    payload: { slots: [{ id, latex }], missingKeywords: ['UAVs', 'SQL'] },
+  });
+  assert.equal(edit().latex, baseTex.replace('Coordinated community services.', text));
+  assert.equal(edit('Could you include my 2 years of experience in GIS and UAV work under my existing Highlights section for this role?',
+    'Two-year experience with GIS and UAVs.').appliedCount, 1);
+  const rejected = { code: 'RESUME_EDITS_REJECTED' };
+  assert.throws(() => edit(message, 'Worked as a lab assistant.', 'B2'), rejected);
+  assert.throws(() => edit(message, text.replace('two', 'three')), rejected);
+  assert.throws(() => edit(message, text.replace('two', 'more than two')), rejected);
+  assert.throws(() => edit(message + ' for six years with SQL', text.replace('two', 'six').replace('UAVs', 'SQL')), rejected);
+  for (const unconfirmed of [
+    'Add 2 years of GIS and UAV work into Highlights to match the gap.',
+    'Include my colleague’s experience with GIS for 2 years in Highlights.',
+    'Include my planned work using GIS and UAVs for 2 years into Highlights.',
+    'Add my experience as a lab assistant and say I used GIS and UAVs for two years into Highlights.',
+    'Include the posting’s two years of GIS and UAV experience in Highlights.',
+  ]) {
+    assert.throws(() => edit(unconfirmed), rejected);
+  }
+});
+
 test('unit-aware claims preserve range equivalence without treating counts as multipliers', () => {
   const baseTex = RESUME.replace('Coordiné 8 turnos de voluntariado.', 'Cut processing time from 12 to 8 minutes for 2 services.');
   const edit = (latex) => applyResumeEdits({

@@ -17,6 +17,7 @@ test('chat prompts preserve structure in the projected document and use slots fo
   assert.equal(needsFullLatexEdit('make bullet 2 shorter and emphasize Kubernetes'), false);
   assert.equal(needsFullLatexEdit('I have a publication on urban mapping. Add that to highlights.'), false);
   assert.equal(needsFullLatexEdit('Include my publication in the Highlights of Qualifications.'), false);
+  assert.equal(needsFullLatexEdit('I’d like to include my publication on urban mapping in Highlights to address the job requirements.'), false);
   assert.equal(needsFullLatexEdit('Add a new bullet about my publication to Highlights.'), true);
   assert.equal(needsFullLatexEdit('what skills am I missing for this job?'), false);
 

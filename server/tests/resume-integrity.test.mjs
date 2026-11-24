@@ -165,14 +165,14 @@ test('chat saves self-reported Highlights in a new revision and keeps it when a 
   const master = MASTER.replace('\\section{Experience}', String.raw`\section{Highlights of Qualifications}
 \resumeItem{${oldHighlight}}
 \section{Experience}`);
-  const editedHighlight = 'Published urban mapping research using GIS and served as a lab assistant for 2+ years.';
+  const editedHighlight = 'Worked as a lab assistant for two years, focusing on urban mapping and GIS.';
   const { service, prompts } = await createFixture(t, [
     { slots: [{ id: 'B2', latex: 'Built a Python pipeline to automate test data preparation.' }] },
     { intent: 'edit', slots: [{ id: 'B1', latex: editedHighlight }] },
     { intent: 'edit', slots: [{ id: 'B2', latex: editedHighlight }] },
   ], master);
   const initial = await service.runTailorJob(POSTING);
-  const message = 'I have publication on urban mapping/GIS, served as a lab assistant for more than 2 years. Add that to highlights.';
+  const message = 'I wanna add my experience as a lab assistant working on urban mapping/GIS for 2 years into highlights to match the gap.';
   const input = {
     ...POSTING, jobDescription: POSTING.jobDescription + ' GIS experience is useful.',
     folderSlug: initial.folderSlug, message,
