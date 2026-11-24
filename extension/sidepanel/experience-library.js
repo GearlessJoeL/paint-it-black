@@ -13,7 +13,7 @@ function button(label, onClick, primary = false) {
   return button;
 }
 
-export function wireExperienceLibrary({ getServerUrl, getResumeScope, onClose }) {
+export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, onClose }) {
   const byId = (id) => document.getElementById(id);
   const dialog = byId('experiences-dialog');
   const status = byId('experiences-status');
@@ -27,6 +27,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, onClose })
   const add = byId('btn-add-experience');
   const save = byId('btn-confirm-experience');
   const remove = byId('btn-confirm-experience-removal');
+  const fromComposer = byId('btn-save-experience');
   const editorTitle = byId('experience-editor-title');
   const removalText = byId('experience-removal-text');
 
@@ -64,8 +65,8 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, onClose })
     target.value = library.targets.some(({ key }) => key === selected) ? selected : '';
   }
 
-  function edit(entry = {}, candidate = false) {
-    draft = entry.id ? { [candidate ? 'candidateId' : 'id']: entry.id } : { source: 'manual' };
+  function edit(entry = {}, candidate = false, source = 'manual') {
+    draft = entry.id ? { [candidate ? 'candidateId' : 'id']: entry.id } : { source };
     editorTitle.textContent = candidate ? 'Review suggested experience' : entry.id ? 'Edit experience' : 'Add experience';
     text.value = entry.text || '';
     populateTargets(entry.targetKey);
@@ -180,8 +181,16 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, onClose })
       if (signal.aborted) return;
       library = result;
       renderLibrary();
-      announce();
-      show(list);
+      const prefill = draft?.prefill;
+      draft = null;
+      if (prefill && library.targets.length) {
+        edit({ text: prefill }, false, 'chat');
+      } else {
+        announce(prefill ? 'Choose a resume with editable experience targets.' : '');
+        show(list);
+      }
+    }).then(() => {
+      if (dialog.open && !editor.hidden) text.focus();
     });
   }
 
@@ -216,8 +225,9 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, onClose })
     });
   }
 
-  function open() {
+  function open(prefill = '') {
     library = null;
+    draft = { prefill };
     scope.textContent = '';
     retry.hidden = true;
     show(null);
@@ -237,7 +247,8 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, onClose })
     }
   }
 
-  byId('btn-open-experiences').addEventListener('click', open);
+  byId('btn-open-experiences').addEventListener('click', () => open());
+  fromComposer.addEventListener('click', () => open(composer.value.trim()));
   dialog.addEventListener('close', () => {
     pending?.abort();
     pending = null;

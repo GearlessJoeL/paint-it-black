@@ -90,7 +90,7 @@ async function sendAsset(res, asset, type, inline) {
   }
 }
 
-export function createResumeLibraryRoutes({ config, registry, service, resumeSetup, sendJson, readJsonBody }) {
+export function createResumeLibraryRoutes({ config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody }) {
   const library = new ResumeLibrary({ config, activateMaster: (item) =>
     activateResumeMaster(config, item.workspace, { filename: item.masterFilename }) });
   const activeWorkspaces = new Set();
@@ -109,9 +109,15 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
     return result;
   }
 
-  function scopedService(workspace) {
+  async function localWorkspacePath(workspace) {
+    const active = config.resumeRepoDir;
+    return active && workspace === await fs.realpath(active).catch(() => null) ? active : workspace;
+  }
+
+  async function scopedService(workspace) {
+    if (await localWorkspacePath(workspace) === config.resumeRepoDir) return service;
     return new TailorService({ config: { ...config, resumeRepoDir: workspace,
-      resumeLibraryRoots: [...new Set([config.resumeRepoDir, ...(config.resumeLibraryRoots || [])])] }, registry });
+      resumeLibraryRoots: [...new Set([config.resumeRepoDir, ...(config.resumeLibraryRoots || [])])] }, registry, experienceLibrary });
   }
 
   async function readExperienceMaster(resumeId, expectedMaster) {
@@ -123,8 +129,8 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
     if (expectedMaster != null && expectedMaster !== item.masterFilename) {
       fail(409, 'The selected master changed. Reload the experience library and try again.');
     }
-    const masterPath = path.join(item.workspace, item.masterFilename);
-    const { file } = await openAsset({ path: masterPath });
+    const masterPath = path.join(await localWorkspacePath(item.workspace), item.masterFilename);
+    const { file } = await openAsset({ path: path.join(item.workspace, item.masterFilename) });
     try {
       return { masterPath, masterTex: await file.readFile('utf8') };
     } finally {
@@ -147,8 +153,8 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
       ? archivedFiles(item.id, selectedSnapshot.files, viewingVersion)
       : active;
 
-    const details = item.kind === 'draft' && item.canLoad
-      ? await scopedService(item.workspace).getTailoredDetails(item.folderSlug) : null;
+    const draftService = item.kind === 'draft' && item.canLoad ? await scopedService(item.workspace) : null;
+    const details = await draftService?.getTailoredDetails(item.folderSlug);
     const recordedRevisions = new Map((details?.revisions || []).map((entry) => [entry.version, entry]));
     const revisions = item.versions.map(({ version: number, files }) => ({
       ...recordedRevisions.get(number), version: number, ...archivedFiles(item.id, files, number),
@@ -241,7 +247,7 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
         if (item.kind !== 'draft') fail(400, 'Choose a version of a tailored draft.');
         if (!item.canLoad) fail(409, 'This draft is read-only. Its editable source is unavailable.');
         const version = versionNumber(restore[2]);
-        const draft = await scopedService(item.workspace).restoreRevision(item.folderSlug, version);
+        const draft = await (await scopedService(item.workspace)).restoreRevision(item.folderSlug, version);
         return presentDraft(draft, item.workspace);
       });
       sendJson(res, 200, result);
@@ -271,7 +277,7 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
       reserved = true;
       const request = item ? { ...body, masterResume: item.masterFilename,
         folderSlug: item.kind === 'draft' ? item.folderSlug : '' } : body;
-      const tailor = item ? scopedService(workspace) : service;
+      const tailor = item ? await scopedService(workspace) : service;
       return await tailor[TAILOR_METHODS[pathname]](request, {
         signal: options.signal,
         emit: (event, payload) => options.emit(event, event === 'done' ? presentDraft(payload, workspace) : payload),

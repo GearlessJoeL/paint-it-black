@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { AgentRegistry } from '../agents/registry.mjs';
+import { experienceTargets } from '../experience-library.mjs';
+import { experienceProvenance, overlayExperience, unwrapExperience } from '../experience-overlay.mjs';
+import { createCompanionServer } from '../index.mjs';
+import { extractResumePdfText } from '../pdf-extract.mjs';
+
+const MASTER = String.raw`\begin{document}
+\section{Highlights}
+\begin{itemize}
+  \item Prepared public records reports.
+  \item Organized service data.
+\end{itemize}
+\section{Experience}
+\resumeSubheading{Harbor Center}{2024}{Coordinator}{Example Town}
+\resumeItem{Summarized desk notes.}
+\end{document}`;
+
+function apply({ latex = MASTER, target = 'overview', previous } = {}) {
+  const selected = experienceTargets(MASTER).find(({ kind, label }) =>
+    target === 'overview' ? kind === 'overview' : label.includes('Harbor Center'));
+  return overlayExperience({
+    entries: [{
+      id: 'confirmed-record', text: 'Trained 12 volunteers in archive procedures.', source: 'manual', targetKey: selected.key,
+    }],
+    masterLatex: MASTER, latex, jobDescription: 'Train volunteers in archive procedures to support the desk.', previous,
+  });
+}
+
+test('a confirmed overview fact appends a separate reversible bullet and keeps the original list', () => {
+  const overlaid = apply();
+  assert.equal(overlaid.usage.version, 2);
+  assert.match(overlaid.latex, /Organized service data\.\n  \\item Trained 12 volunteers in archive procedures\.\n\\end\{itemize\}/);
+  assert.match(overlaid.latex, /Prepared public records reports\./);
+  assert.deepEqual(experienceProvenance(overlaid.usage), {
+    id: 'confirmed-record', text: 'Trained 12 volunteers in archive procedures.', source: 'manual', label: 'Highlights',
+  });
+  assert.deepEqual(unwrapExperience(overlaid.latex + '\n'), { latex: MASTER, usage: overlaid.usage });
+  assert.throws(() => unwrapExperience(overlaid.latex.replace('Trained 12', 'Trained 13')), /Could not recover/);
+  assert.throws(() => unwrapExperience(overlaid.latex.replace('service data.', 'client data.')), /Could not recover/);
+});
+
+test('overview replay avoids duplicate facts, ambiguous lists and a changed target section', () => {
+  const previous = unwrapExperience(apply().latex);
+  const unrelated = MASTER.replace('Summarized desk notes.', 'Prepared desk notes.');
+  assert.equal(unwrapExperience(apply({ latex: unrelated, previous }).latex).latex, unrelated);
+  const changedSection = MASTER.replace('Organized service data.', 'Reviewed service data.');
+  assert.equal(apply({ latex: changedSection, previous }), null);
+  const duplicate = MASTER.replace('Organized service data.', 'Trained 12 Volunteers in archive procedures.');
+  assert.equal(apply({ latex: duplicate }), null);
+  const ambiguous = MASTER.replace(String.raw`\end{itemize}`, String.raw`\end{itemize}
+\begin{itemize}
+  \item Prepared public reports.
+\end{itemize}`);
+  assert.equal(apply({ latex: ambiguous }), null);
+});
+
+test('old slot trailers still round-trip and a confirmed role survives a unique ordinal shift', () => {
+  const earlier = apply({ target: 'role' });
+  assert.equal(earlier.usage.version, undefined);
+  assert.equal(earlier.usage.slotId, 'B3');
+  const previous = unwrapExperience(earlier.latex);
+  assert.equal(previous.latex, MASTER);
+  const shifted = MASTER.replace('Organized service data.', 'Organized service data.\n  \\item Verified entry logs.');
+  const later = apply({ latex: shifted, target: 'role', previous });
+  assert.equal(later.usage.slotId, 'B4');
+  assert.match(later.latex, /Verified entry logs\./);
+  assert.match(later.latex, /\\resumeItem\{Trained 12 volunteers in archive procedures\.\}/);
+  assert.equal(unwrapExperience(later.latex).latex, shifted);
+  const edited = MASTER.replace('Summarized desk notes.', 'Wrote daily desk notes.');
+  assert.equal(apply({ latex: edited, target: 'role', previous }), null);
+  const duplicate = MASTER.replace(String.raw`\resumeItem{Summarized desk notes.}`,
+    String.raw`\resumeItem{Summarized desk notes.}
+\resumeItem{Summarized desk notes.}`);
+  assert.equal(apply({ latex: duplicate, target: 'role', previous }), null);
+});
+
+test('a compiled overview overlay remains local through a later structured chat edit', async (t) => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-overview-integration-'));
+  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  const masterPath = path.join(workspace, 'resume.tex');
+  const master = String.raw`\documentclass{article}
+\newcommand{\resumeSubheading}[4]{\noindent\textbf{#1}\quad #2\quad #3\par}
+\newcommand{\resumeItem}[1]{\noindent #1\par}
+` + MASTER.replace('Summarized desk notes.', 'Prepared weekly desk notes for incoming volunteers.');
+  await fs.writeFile(masterPath, master);
+  const fact = 'Trained 12 volunteers in archive procedures.';
+  const prompts = [];
+  const registry = new AgentRegistry().register({
+    id: 'fixture', label: 'Fixture',
+    async runStructuredPrompt({ prompt, schema }) {
+      prompts.push(prompt);
+      assert.doesNotMatch(prompt, /Trained 12 volunteers|paint-it-black-experience/);
+      if (!schema.properties.operations) {
+        return { data: { slots: [{ id: 'B1', latex: 'Prepared public records reports.' }] } };
+      }
+      const context = JSON.parse(prompt.split('Targets and candidate evidence:\n')[1].split('\n\nCurrent request source:')[0]);
+      const match = context.targets.find(({ text }) => text === 'Prepared weekly desk notes for incoming volunteers.');
+      const prior = context.sources.find(({ id }) => id === 'resume:0:' + match.id);
+      const next = 'Prepared weekly desk notes.';
+      return { data: { intent: 'edit', baseRevision: context.revision, operations: [{
+        targetId: match.id, operation: 'rewrite_bullet', text: next, derivedMetric: null,
+        facts: [{ sourceId: prior.id, quote: prior.text, claim: next }],
+      }] } };
+    },
+  });
+  const { service } = createCompanionServer({ config: { resumeRepoDir: workspace, dataDir: path.join(workspace, 'state') }, registry });
+  const state = await service.experienceLibrary.review(masterPath, master);
+  const targetKey = state.targets.find(({ kind }) => kind === 'overview').key;
+  const saved = await service.experienceLibrary.mutate(masterPath, master, {
+    action: 'save', master: state.master, revision: state.revision, targetKey, text: fact,
+  });
+  const posting = { agentId: 'fixture', companyName: 'Fictional Archive', jobTitle: 'Archive Assistant',
+    companyManual: true, jobTitleManual: true, jobDescription: 'Train volunteers in archive procedures and prepare weekly desk notes.' };
+  const initial = await service.runTailorJob(posting);
+  assert.equal(initial.experience.id, saved.entries[0].id);
+  const after = await service.runChatTurn({ ...posting, folderSlug: initial.folderSlug, editProtocol: 1, baseVersion: 1,
+    sessionKey: 'test-overview-chat', messageId: 'test-overview-turn', message: 'Shorten the desk notes bullet.' });
+  assert.equal(after.activeVersion, 2);
+  assert.equal(after.experience.id, initial.experience.id);
+  assert.deepEqual(after.editOutcomes.map(({ status }) => status), ['applied']);
+  assert.equal(prompts.length, 2);
+  assert.equal(after.pageCount, 1);
+  const pdf = await extractResumePdfText(await fs.readFile(after.pdfPath));
+  for (const line of ['Prepared public records reports.', 'Organized service data.', fact, 'Prepared weekly desk notes.']) {
+    assert.ok(pdf.includes(line), line);
+  }
+});

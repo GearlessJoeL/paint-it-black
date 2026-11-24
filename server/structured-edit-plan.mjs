@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
 import { validateEditEvidence } from './structured-edit-evidence.mjs';
-import { issueExperienceToken, loadEditExperiences } from './structured-edit-experiences.mjs';
+import { issueExperienceToken, structuredExperienceTargets } from './structured-edit-experiences.mjs';
 import { isResumeOverviewSection } from './latex-slots.mjs';
 
 const MAX_THREADS = 64;
@@ -65,7 +65,7 @@ function matchingRole(text, targets) {
   return roles.size === 1 ? [...roles][0] : null;
 }
 
-export async function prepareStructuredEdit({ config, masterPath, tex, masterTex, revisionId, userTurns, privacy, query }) {
+export function prepareStructuredEdit({ tex, masterTex, revisionId, userTurns, privacy }) {
   const document = describeStructuredEditDocument(tex, { revisionId });
   // Match aliases locally against complete headings before redacting anything.
   const sources = userTurns.map((turn) => ({
@@ -84,10 +84,8 @@ export async function prepareStructuredEdit({ config, masterPath, tex, masterTex
       });
     }
   }
-  const saved = await loadEditExperiences({
-    config, masterPath, masterTex, descriptor: document, query, privacy,
-  }).catch(() => ({ sources: [], targets: [] }));
-  sources.push(...saved.sources);
+  // Resolve local save destinations without loading the experience library.
+  const savedTargets = structuredExperienceTargets(masterTex, document);
   const targets = document.targets.map((target) => ({
     id: target.id,
     operation: target.operation,
@@ -95,7 +93,7 @@ export async function prepareStructuredEdit({ config, masterPath, tex, masterTex
     label: privacy.sanitizeText([target.section, roleLabel(target.role)].filter(Boolean).join(' · ')),
     text: privacy.sanitizeText(target.text),
   }));
-  return { document, sources, savedTargets: saved.targets, context: { revision: document.revision, targets, sources } };
+  return { document, sources, savedTargets, context: { revision: document.revision, targets, sources } };
 }
 
 function outcome(operation, target, status, message) {

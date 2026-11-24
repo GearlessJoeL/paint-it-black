@@ -103,9 +103,11 @@ export function createCompanionServer({ config: customConfig, registry: customRe
   const env = buildToolEnv(config);
   const registry = customRegistry || createDefaultRegistry({ config, env });
   const experienceLibrary = new ExperienceLibrary({ dataDir: config.dataDir });
-  const service = new TailorService({ config, registry });
+  const service = new TailorService({ config, registry, experienceLibrary });
   const resumeSetup = createResumeSetup({ config, registry });
-  const libraryRoutes = createResumeLibraryRoutes({ config, registry, service, resumeSetup, sendJson, readJsonBody });
+  const libraryRoutes = createResumeLibraryRoutes({
+    config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody,
+  });
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin;

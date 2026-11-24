@@ -90,19 +90,51 @@ function highSignalTerm(term) {
   return /^\.|(?:\+\+|#)$|[a-z][A-Z]|^[A-Z][A-Z\d]{1,5}s?$/.test(term);
 }
 
+const REQUIREMENT_LEAD = /\b(?:(?:experience|expertise|familiarity|fluency|knowledge|proficiency|training)\s+(?:with|in|of|using)|(?:evidence|proof)\s+of|need(?:s|ed)?|requires?|must\s+(?:have|know)|(?:required|preferred|skills|tools|technologies|qualifications|requirements|certifications)\s*:)\s*/i;
+const REQUIREMENT_TAIL = /\s+(?:(?:experience|expertise|familiarity|fluency|knowledge|training|certification|proficiency)(?:\s+(?:is\s+)?(?:required|preferred|expected))?|(?:is\s+)?(?:required|preferred|expected))\s*$/i;
+const REQUIREMENT_HEADING = /^(?:(?:minimum|basic|essential|required|preferred|technical)\s+)?(?:skills|tools|technologies|qualifications|requirements|certifications)\s*:?\s*$/i;
+const LIST_ITEM = /^(?:[-*•]\s+|\d+[.)]\s+)(.*)/u;
+
+function listedRequirements(text) {
+  const terms = [];
+  let inList = false;
+  for (const line of text.split(/[\r\n]+/)) {
+    if (REQUIREMENT_HEADING.test(line.trim())) {
+      inList = true;
+      continue;
+    }
+    const item = line.trim().match(LIST_ITEM);
+    inList = inList && Boolean(item);
+    for (const clause of (item?.[1] || line).split(/(?<=[.!?])\s+|;/u)) {
+      const sentence = clause.trim().replace(/[.!?]+$/, '');
+      const lead = sentence.match(REQUIREMENT_LEAD);
+      if (!lead && !inList && !REQUIREMENT_TAIL.test(sentence)) continue;
+      const list = lead ? sentence.slice(lead.index + lead[0].length) : sentence;
+      for (const part of list.replace(REQUIREMENT_TAIL, '').split(/\s*[,/]\s*|\b(?:and|or)\s+/i)) {
+        const term = part.trim();
+        if (/^(?:a|an|the|any|our|your|you|work|ability|candidates?|applicants?)\b/i.test(term)) continue;
+        // Named qualifications can be short, multiword, or lowercase in a list.
+        if (/^\.?[\p{L}\p{N}][\p{L}\p{N}.+#-]*(?:[ -][\p{L}\p{N}][\p{L}\p{N}.+#-]*){0,3}$/u.test(term)) {
+          terms.push(term);
+        }
+      }
+    }
+  }
+  return terms;
+}
+
 function jobRequirementTerms(description) {
-  const terms = new Set(technicalTerms(description).filter(highSignalTerm).map((term) => term.toLowerCase()));
-  // Standalone title-cased names inside a requirement sentence or list.
-  // Skip sentence openings and multiword title phrases to avoid treating
-  // ordinary résumé prose as a named requirement.
-  const text = String(description ?? '');
+  const text = String(description ?? '').normalize('NFKC');
+  const terms = new Set(listedRequirements(text).map(phrase));
+  // Outside requirement lists, rely on stronger name signals in prose.
   for (const match of text.matchAll(/\b[A-Z][a-z]{3,}\b/g)) {
     const before = text.slice(0, match.index).trimEnd();
     const after = text.slice(match.index + match[0].length);
     if (!before || /[.!?]$/.test(before) ||
+        /\b(?:based|located|work(?:ing)?|office|headquarters)\s+(?:in|near|from)$/i.test(before) ||
         /\b[A-Z][a-z]+\s+$/.test(text.slice(0, match.index)) ||
         /^\s+[A-Z][a-z]+\b/.test(after)) continue;
-    terms.add(match[0].toLowerCase());
+    terms.add(phrase(match[0]));
   }
   return terms;
 }
@@ -148,46 +180,60 @@ function overviewEvidenceTarget(clauses, source) {
   };
 }
 
-function isAffirmativeFact(statement) {
-  return !/[?？]$|\b(?:no|not|never|didn.t|don.t|might|could have|may have|if)\b|没有|沒有|从未|從未|可能/iu.test(statement);
-}
-
 function embeddedUserFact(subject) {
   const claim = subject.replace(/^that\s+/i, '');
-  if (!isAffirmativeFact(claim) ||
+  if (NONFACTUAL_EVIDENCE.test(claim) || DIRECTIVE_CLAUSE.test(claim) ||
       /\b(?:pretend|invent|fabricate|make up|(?:claim|say|imply|assert) (?:that|i|we)|as if|hypothetical|plan to|want to|hope to|intend to|going to|planned|future|aspirational|job (?:posting|description)|(?:the|this) posting|(?:the|this) gap)\b/i.test(claim)) return '';
-  if (userStatements([claim]).length) return claim;
+  if (userStatements(claim).length) return claim;
   const owned = /^(?:my|our)\s+(?:[\p{L}\p{N}+.\-]+\s+){0,5}(?:experience|background|work|employment|role|research|projects?|publications?|papers?|training|certifications?|qualifications?|credentials?)\b/iu;
   return owned.test(claim) ? claim : '';
 }
 
-function userStatements(clauses) {
-  const englishPrefix = /^(?:(?:at|in|for)\s+[^,]+,\s*)?(?:i|we)\s+/i;
-  const action = /^(?:(?:have|had)\s+)?(?:built|used|managed|led|worked|reduced|improved|increased|cut|trained|completed|earned|coordinated|created|maintained|processed|handled|served|supported|delivered|organized|wrote|tested|saved|implemented|designed|developed|deployed|published|authored|co-?authored|researched|conducted|presented|received|hold)\b/i;
-  const qualification = /^(?:have|had)\s+(?:(?:(?:more than|over|at least)\s+)?\d|(?:(?:a|an|several)\s+)?(?:publications?|papers?|experience|certifications?)\b)/i;
-  return clauses.filter((statement) => {
-    if (!isAffirmativeFact(statement)) return false;
-    const prefix = statement.match(englishPrefix);
-    if (prefix) {
-      const claim = statement.slice(prefix[0].length);
-      return action.test(claim) || qualification.test(claim);
-    }
-    return /^(?:在[^，,]+[，,]\s*)?我(?:曾经|曾|已经)?(?:使用|负责|協調|协调|管理|完成|建立|培训|培訓|处理|處理|缩短|縮短|减少|減少|提高|带领|帶領|开发|開發)/u.test(statement);
-  });
+const CONVERSATIONAL_OPENER = /^(?:(?:yes|sure|correct|right|indeed|absolutely|actually)\s*[,–—:]\s*|(?:对|對|是的|没错|沒錯)[，,]\s*)/iu;
+const EVIDENCE_SCOPE = /^(?:(?:at|in|for|on)\s+([^,]+),\s*|在([^，,]+)[，,]\s*)/iu;
+const ENGLISH_SUBJECT = /^(?:i|we)(?:['’]ve)?\s+/i;
+const EVIDENCE_MODIFIERS = /^(?:(?:have|also|actually|already|personally|previously|recently|directly|successfully|just)\s+)*/i;
+const ENGLISH_ACHIEVEMENT = /^(?:built|used|managed|led|worked|reduced|improved|increased|cut|trained|completed|earned|coordinated|created|maintained|processed|handled|served|supported|delivered|organi[sz]ed|wrote|written|tested|saved|implemented|designed|developed|deployed|automated|optimi[sz]ed|architected|analy[sz]ed|repaired|diagnosed|resolved|audited|evaluated|researched|advised|taught|won|negotiated|recruited|translated|scheduled|published|authored|co-?authored|presented|achieved|received|facilitated|conducted|administered|streamlined|upgraded|hold)\b/i;
+const ENGLISH_QUALIFICATION = /^(?:have|had)\s+(?:(?:(?:more than|over|at least)\s+)?\d|(?:(?:a|an|several)\s+)?(?:publications?|papers?|experience|certifications?)\b)/i;
+const CHINESE_ACHIEVEMENT = /^我(?:曾经|曾|已经)?(?:使用|负责|協調|协调|管理|完成|建立|培训|培訓|处理|處理|缩短|縮短|减少|減少|提高|带领|帶領|开发|開發)/u;
+const NONFACTUAL_EVIDENCE = /[?？]$|\b(?:no|not|never|except|if|unless|hypothetically|(?:didn|don|haven|couldn|wouldn|shouldn)['’]t|(?:might|may|could|would|should) have|(?:i|we|and|but|then)\s+(?:might|could|would|should|will|may)|(?:plan(?:ned)?|intend(?:ed)?|hope[ds]?|want(?:ed)?)\s+to)\b|没有|沒有|从未|從未|可能|如果|假如/iu;
+const DIRECTIVE_CLAUSE = /(?:[,;:]\s*|\b(?:and|but|then)\s+)(?:please\s+)?(?:add|include|insert|mention|claim|state|say|write|put|list|pretend|suppose|imagine|assume)\b/i;
+const TRAILING_ORDINAL = /\s+(?:on|in|for)\s+(?:bullet\s+|B)(\d+)[.!]?$/i;
+
+function userStatements(value) {
+  return String(value ?? '').split(/(?<=[.!?])\s+|(?<=[。！？])\s*|[\r\n]+/u)
+    .flatMap((sentence) => {
+      const statement = sentence.trim().replace(CONVERSATIONAL_OPENER, '');
+      const scope = statement.match(EVIDENCE_SCOPE);
+      const body = statement.slice(scope?.[0].length || 0);
+      if (NONFACTUAL_EVIDENCE.test(statement) || DIRECTIVE_CLAUSE.test(body)) return [];
+      const ordinal = scope ? null : body.match(TRAILING_ORDINAL);
+      const claim = ordinal ? body.slice(0, ordinal.index) : body;
+      const subject = claim.match(ENGLISH_SUBJECT);
+      const assertion = subject ? claim.slice(subject[0].length) : '';
+      const target = ordinal ? `B${ordinal[1]}` : scope?.[1] || scope?.[2] || '';
+      const english = ENGLISH_ACHIEVEMENT.test(assertion.replace(EVIDENCE_MODIFIERS, '')) || ENGLISH_QUALIFICATION.test(assertion);
+      return CHINESE_ACHIEVEMENT.test(claim) || english ? [{ claim, target }] : [];
+    });
 }
 
+const CALENDAR_WORD = /^(?:\d+(?:[年月日]\d*)*|q[1-4]|present|current|now|to|through|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/u;
+
 function scopedUserStatements(statements, slot, bullets) {
-  const context = slot?.kind === 'bullet' ? statements.filter((statement) => {
-    const ordinal = statement.match(/\b(?:bullet\s+|B)(\d+)\b/i);
-    if (ordinal) return slot.id === `B${ordinal[1]}`;
-    const mentioned = bullets.filter(({ label }) => label.split(' · ').slice(1).some((part) =>
-      part.length > 2 && phrase(statement).includes(phrase(part))));
+  const context = slot?.kind === 'bullet' ? statements.filter(({ target, claim }) => {
+    const ordinal = target.trim().match(/^(?:bullet\s+|B)(\d+)$/i);
+    if (ordinal) return slot.id === `B${Number(ordinal[1])}`;
+    const scope = phrase(target || claim);
+    const mentioned = bullets.filter(({ label }) => label.split(' · ').slice(1).some((part) => {
+      const alias = phrase(part).trim();
+      return alias.length > 2 && !alias.split(' ').every((word) => CALENDAR_WORD.test(word)) &&
+        scope.includes(` ${alias} `);
+    }));
     const labels = new Set(mentioned.map(({ label }) => label));
-    if (labels.size) return labels.size === 1 && labels.has(slot.label);
+    if (target || labels.size) return labels.size === 1 && labels.has(slot.label);
     return bullets.length === 1 || (slot.label.includes(' · ') && bullets.every(({ label }) => label === slot.label));
   }) : statements;
-  // Scope text identifies a target. Its numbers are not accomplishment metrics.
-  return context.map((statement) => statement.replace(/^(?:at|in|for)\s+[^,]+,\s*/i, '').replace(/^在[^，,]+[，,]\s*/u, ''));
+  return context.map(({ claim }) => claim);
 }
 
 export class ResumeEditRejected extends Error {
@@ -212,7 +258,7 @@ export function applyResumeEdits({
   const projectedById = new Map(projected.map((slot) => [slot.id, slot]));
   const bullets = base.filter(({ kind }) => kind === 'bullet');
   const clauses = resumeRequestClauses(userEvidence);
-  const statements = userStatements(clauses);
+  const statements = userStatements(userEvidence);
   const overviewTarget = overviewEvidenceTarget(clauses, baseTex);
   const onlyOverview = clauses.length === 1 && Boolean(overviewTarget.facts?.length);
   const originalSlots = extractLatexSlots(evidenceTex).slots;
@@ -232,6 +278,7 @@ export function applyResumeEdits({
     .filter((entry) => typeof entry === 'string').slice(0, 40)
     .map(phrase).filter((entry) => entry.length > 2);
   const jobTerms = jobRequirementTerms(jobDescription);
+  const highSignalJobTerms = new Set(technicalTerms(jobDescription).filter(highSignalTerm).map((term) => term.toLowerCase()));
   const candidateEvidence = [
     ...base.map(({ content }) => content), ...originalSlots.map(({ content }) => content),
     extractLockedQualifications(evidenceTex),
@@ -274,12 +321,12 @@ export function applyResumeEdits({
     const unsupportedNumber = [...numericClaims(proposed)].some((claim) =>
       !supportedNumbers.has(claim) && !(claim.startsWith('>=') && supportedNumbers.has('>' + claim.slice(2))));
     const proposedWords = phrase(proposed);
-    const unsupportedGap = missing.some((term) => proposedWords.includes(term) && !support.some((text) => phrase(text).includes(term)));
+    const supportedPhrases = support.map(phrase);
+    const unsupportedGap = [...missing, ...jobTerms].some((term) =>
+      proposedWords.includes(term) && !supportedPhrases.some((words) => words.includes(term)));
     const supportedTerms = new Set(support.flatMap(technicalTerms).map((term) => term.toLowerCase()));
-    const unsupportedJobTerm = technicalTerms(proposed).some((term) => {
-      const normalized = term.toLowerCase();
-      return jobTerms.has(normalized) && !supportedTerms.has(normalized);
-    });
+    const unsupportedJobTerm = technicalTerms(proposed).some((term) =>
+      highSignalJobTerms.has(term.toLowerCase()) && !supportedTerms.has(term.toLowerCase()));
     const privatePlaceholder = before && hasNewRedactionPlaceholders(before.content, proposed);
     const invalidField = !before || !proposed || !isInlineResumeLatex(proposed);
     const unsupported = unsupportedNumber || unsupportedGap || unsupportedJobTerm;

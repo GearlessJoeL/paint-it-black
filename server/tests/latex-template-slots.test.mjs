@@ -6,6 +6,7 @@ import {
   isInlineResumeLatex,
   visibleResumeBulletStarts,
 } from '../latex-slots.mjs';
+import { createResumePrivacy } from '../resume-privacy.mjs';
 
 test('standard list achievements remain editable even when they mention a year', () => {
   const tex = String.raw`\begin{document}
@@ -94,4 +95,28 @@ test('custom named section environments confine editable ranges and accept decor
     { id: 'B1', content: 'Assembled an exhibition catalog.' },
     { id: 'B2', content: '协调服务台轮班。' },
   ]);
+});
+
+test('custom section commands protect later sections and allow wording edits around bare web links', () => {
+  const tex = String.raw`\begin{document}
+\textbf{Avery Example}\par
+\rSection{Engineering Experience}
+\resumeItem{Published \href{example.test/guide}{a maintenance guide} and \url{example.test/demo}.}
+\rSection{Education}
+\resumeItem{North Coast Technical College.}
+\resumeSection{Software Experience}
+\resumeItem{Updated the volunteer calendar.}
+\rSection{References}
+Contact Avery Reference at avery-reference@example.test.
+\end{document}`;
+  const { slots } = extractLatexSlots(tex);
+  assert.deepEqual(slots.map(({ label }) => label), ['Engineering Experience', 'Software Experience']);
+  const reworded = slots[0].content.replace('Published', 'Released');
+  assert.equal(applyLatexSlots(tex, [{ id: 'B1', latex: reworded }]).latex, tex.replace('Published', 'Released'));
+  assert.equal(applyLatexSlots(tex, [{ id: 'B1', latex: reworded.replace('/demo', '/other') }]).appliedCount, 0);
+  assert.ok(!isInlineResumeLatex(String.raw`\url{file:///tmp/guide}`));
+  const projection = createResumePrivacy(tex).projectLatex(tex);
+  assert.match(projection, /maintenance guide/);
+  assert.match(projection, /North Coast Technical College/);
+  assert.doesNotMatch(projection, /Avery Example|Avery Reference|avery-reference/);
 });

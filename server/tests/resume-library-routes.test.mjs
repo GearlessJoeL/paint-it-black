@@ -25,15 +25,17 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
   const dataDir = path.join(temp, 'data');
   const resumeRepoDir = path.join(temp, 'configured-resume');
+  const activeWorkspace = path.join(temp, 'active-workspace');
   const priorImport = path.join(dataDir, 'resume', 'resume-100-fictitious');
   const cases = [
-    [resumeRepoDir, 'Avery Example', 'Organized pantry inventory records.'],
+    [activeWorkspace, 'Avery Example', 'Organized pantry inventory records.'],
     [priorImport, 'Jordan Sample', 'Prepared front desk handoff notes.'],
   ];
   for (const [dir, name, bullet] of cases) {
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, 'resume.tex'), master(name, bullet));
   }
+  await fs.symlink(activeWorkspace, resumeRepoDir, 'dir');
   const prompts = [];
   let ongoing;
   const registry = new AgentRegistry().register({
@@ -124,6 +126,7 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   const activeFacts = await json(scopedExperiences(first.resumeId));
   assert.equal(historicalFacts.master, activeFacts.master);
   assert.notEqual(historicalFacts.revision, activeFacts.revision);
+  assert.equal((await json(experiences)).revision, activeFacts.revision);
   assert.match(historicalFacts.targets[0].label, /front desk/);
   assert.match(activeFacts.targets[0].label, /pantry/);
   const saveFact = { action: 'save', resumeId: second.resumeId, master: historicalFacts.master,
@@ -134,6 +137,12 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   assert.equal(historyWithFact.entries[0].text, saveFact.text);
   assert.deepEqual((await json(scopedExperiences(historical.id))).entries, historyWithFact.entries);
   assert.deepEqual((await json(experiences)).entries, []);
+
+  const reused = await job('/api/tailor', { ...input, companyName: 'Fictional Archive', resumeId: historical.id });
+  assert.equal(reused.experience?.id, historyWithFact.entries[0].id);
+  assert.match(await extractResumePdfText(await pdf(reused.downloadUrl)), /Prepared evening handoff notes/);
+  assert.doesNotMatch(prompts.at(-1), /Prepared evening handoff notes/);
+  assert.equal(config.resumeRepoDir, resumeRepoDir);
 
   const entered = Promise.withResolvers();
   const continueJob = Promise.withResolvers();

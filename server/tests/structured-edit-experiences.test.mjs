@@ -7,7 +7,7 @@ import { ExperienceLibrary, experienceTargets } from '../experience-library.mjs'
 import { createCompanionServer } from '../index.mjs';
 import { createResumePrivacy } from '../resume-privacy.mjs';
 import { describeStructuredEditDocument } from '../structured-edit-document.mjs';
-import { issueExperienceToken, loadEditExperiences, saveChatExperience } from '../structured-edit-experiences.mjs';
+import { issueExperienceToken, saveChatExperience, structuredExperienceTargets } from '../structured-edit-experiences.mjs';
 import { offerSavedExperiences, prepareStructuredEdit, resolveStructuredEdit } from '../structured-edit-plan.mjs';
 
 const EARLY_ROLE = String.raw`\resumeSubheading{City Archives}{2021--2022}{Assistant}{Example City}
@@ -42,34 +42,19 @@ async function fixture(t) {
   return { config, masterPath, masterTex: MASTER, library, targetKey, sessionKey: SESSION };
 }
 
-test('loads relevant confirmed facts with the exact role scope and masks personal text', async (t) => {
-  const { config, masterPath, masterTex, library, targetKey } = await fixture(t);
-  const current = await library.review(masterPath, masterTex);
-  const fact = 'Used Acrobat to index records associated with alex@example.test.';
-  const updated = await library.mutate(masterPath, masterTex, {
-    action: 'save', master: current.master, revision: current.revision, targetKey, text: fact,
-  });
-  assert.ok(current.candidates.some(({ text }) => text.includes('unsaved Acrobat')));
-  const descriptor = describeStructuredEditDocument(masterTex);
-  const privacy = createResumePrivacy(masterTex);
-  const matching = await loadEditExperiences({ config, masterPath, masterTex, descriptor, query: 'Acrobat', privacy });
+test('maps local save destinations to the exact role and rejects ambiguous roles', () => {
+  const targetKey = experienceTargets(MASTER).find(({ label }) => label.includes('2021--2022')).key;
+  const descriptor = describeStructuredEditDocument(MASTER);
+  const targets = structuredExperienceTargets(MASTER, descriptor);
   const early = descriptor.targets.find(({ role, operation }) => role?.dates === '2021--2022' && operation === 'append_bullet');
   const next = descriptor.targets.find(({ role, operation }) => role?.dates === '2023--2024' && operation === 'append_bullet');
-  assert.equal(matching.sources.length, 1);
-  assert.equal(matching.sources[0].id, 'experience:' + updated.entries[0].id);
-  assert.equal(matching.sources[0].roleId, early.roleId);
-  assert.notEqual(matching.sources[0].roleId, next.roleId);
-  assert.match(matching.sources[0].text, /PBPRIVATE\d+END/);
-  assert.doesNotMatch(JSON.stringify(matching.sources), /alex@example\.test|unsaved/i);
-  assert.ok(matching.targets.some(({ targetId, targetKey: key }) => targetId === early.id && key === targetKey));
-  assert.ok(matching.targets.some(({ section, roleId }) => section === 'Highlights' && roleId === null));
-  const unrelated = await loadEditExperiences({ config, masterPath, masterTex, descriptor, query: 'TypeScript', privacy });
-  assert.deepEqual(unrelated.sources, []);
+  assert.ok(targets.some(({ targetId, targetKey: key, roleId }) =>
+    targetId === early.id && key === targetKey && roleId === early.roleId));
+  assert.ok(targets.every(({ targetKey: key, roleId }) => key !== targetKey || roleId !== next.roleId));
+  assert.ok(targets.some(({ section, roleId }) => section === 'Highlights' && roleId === null));
 
-  const ambiguous = describeStructuredEditDocument(masterTex.replace(EARLY_ROLE, EARLY_ROLE + '\n' + EARLY_ROLE));
-  const result = await loadEditExperiences({ config, masterPath, masterTex, descriptor: ambiguous, query: 'Acrobat', privacy });
-  assert.deepEqual(result.sources, []);
-  assert.ok(result.targets.every(({ targetKey: key }) => key !== targetKey));
+  const ambiguous = describeStructuredEditDocument(MASTER.replace(EARLY_ROLE, EARLY_ROLE + '\n' + EARLY_ROLE));
+  assert.ok(structuredExperienceTargets(MASTER, ambiguous).every(({ targetKey: key }) => key !== targetKey));
 });
 
 test('confirmed experience HTTP tokens are session-bound and idempotent even when saved concurrently', async (t) => {
@@ -125,9 +110,9 @@ test('offers expire and cannot attach a fact after any master snapshot change', 
   assert.deepEqual(await library.confirmed(masterPath), []);
 });
 
-test('multi-bullet overviews save and reuse facts under a durable section target', async (t) => {
+test('multi-bullet overviews save facts under a durable section target and recognize old target keys', async (t) => {
   const fixtureData = await fixture(t);
-  const { config, masterPath, library } = fixtureData;
+  const { masterPath, library } = fixtureData;
   const first = String.raw`Assisted with \textbf{MCP servers}, supported public records inquiries.`;
   const second = String.raw`Developed \textbf{catalog APIs}, organized service data.`;
   const original = 'Assisted with public records inquiries.';
@@ -145,13 +130,10 @@ test('multi-bullet overviews save and reuse facts under a durable section target
 
   const draft = masterTex.replace(first, 'Coordinated records requests.').replace(second, 'Developed internal search tools.');
   const descriptor = describeStructuredEditDocument(draft);
-  const privacy = createResumePrivacy(masterTex, draft);
-  const bridge = { config, masterPath, masterTex, descriptor, privacy, query: 'catalog search programs' };
-  let loaded = await loadEditExperiences(bridge);
-  assert.deepEqual(loaded.sources.map(({ text }) => text), [legacyFact]);
+  const targets = structuredExperienceTargets(masterTex, descriptor);
   const append = descriptor.targets.find(({ operation, section }) => operation === 'append_bullet' && section === 'Highlights');
-  assert.equal(loaded.targets.find(({ targetId }) => targetId === append.id).targetKey, overview.key);
-  assert.ok(loaded.targets.filter(({ section }) => section === 'Highlights').every(({ targetKey }) => targetKey === overview.key));
+  assert.equal(targets.find(({ targetId }) => targetId === append.id).targetKey, overview.key);
+  assert.ok(targets.filter(({ section }) => section === 'Highlights').every(({ targetKey }) => targetKey === overview.key));
 
   const registry = {};
   const save = (text) => saveChatExperience(registry, { sessionKey: SESSION, token: issueExperienceToken(registry, {
@@ -163,13 +145,10 @@ test('multi-bullet overviews save and reuse facts under a durable section target
   await save(newFact);
   await save(newFact);
   assert.deepEqual((await library.confirmed(masterPath)).map(({ targetKey }) => targetKey), [oldBullet.key, overview.key]);
-  loaded = await loadEditExperiences(bridge);
-  assert.deepEqual(loaded.sources.map(({ text }) => text), [legacyFact, newFact]);
 
   const duplicate = draft.replace('\\section{Experience}', '\\section{Highlights}\nA separate overview.\n\\section{Experience}');
-  const ambiguous = await loadEditExperiences({ ...bridge, descriptor: describeStructuredEditDocument(duplicate) });
-  assert.ok(ambiguous.targets.every(({ targetKey }) => targetKey !== overview.key));
-  assert.deepEqual(ambiguous.sources, []);
+  const ambiguous = structuredExperienceTargets(masterTex, describeStructuredEditDocument(duplicate));
+  assert.ok(ambiguous.every(({ targetKey }) => targetKey !== overview.key));
 });
 
 test('a mixed edit offers only the grounded user claim, retaining its evidence scope', async (t) => {

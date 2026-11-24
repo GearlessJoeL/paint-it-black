@@ -197,6 +197,67 @@ test('first-person experience inside an edit request supports only the named ove
   }
 });
 
+test('affirmative chat can confirm exact claims for a numbered bullet', () => {
+  const apply = (userEvidence, latex) => applyResumeEdits({
+    baseTex: RESUME, userEvidence, jobDescription: 'Need Docker experience.', payload: { slots: [{ id: 'B1', latex }] },
+  });
+  const time = 'Reduced median build time from 12 to 8 minutes.';
+  for (const userEvidence of [
+    'Yes, on bullet 1, I reduced median build time from 12 to 8 minutes.',
+    'On bullet 1, I have reduced median build time from 12 to 8 minutes.',
+    'On bullet 1, I actually optimized median build time from 12 to 8 minutes.',
+    'Sure, I reduced median build time from 12 to 8 minutes on bullet 1.',
+  ]) {
+    assert.equal(apply(userEvidence, time).appliedCount, 1, userEvidence);
+  }
+  assert.equal(apply('On bullet 1, I also used Docker and cut latency by 30%.',
+    String.raw`Used Docker to cut latency by 30\%.`).appliedCount, 1);
+  assert.equal(apply('On bullet 1, I have automated 5 inventory reports.',
+    'Automated 5 inventory reports.').appliedCount, 1);
+  assert.throws(() => apply('On bullet 1, I reduced median build time from 12 to 8 minutes.',
+    String.raw`Reduced median build time by 33\%.`), /no usable resume edits/);
+  const singleBullet = RESUME.replace('\\item Registré horas de formación cada semana.', '');
+  assert.equal(applyResumeEdits({
+    baseTex: singleBullet, userEvidence: 'Yes, I reduced median build time from 12 to 8 minutes.',
+    payload: { slots: [{ id: 'B1', latex: time }] },
+  }).appliedCount, 1);
+});
+
+test('directives, questions and hypotheticals cannot authorize claims after an affirmative opener', () => {
+  for (const userEvidence of [
+    'Yes, on bullet 1, add that I deployed 99 servers.',
+    'On bullet 1, I did not deploy 99 servers.',
+    'On bullet 1, I built 5 pipelines, add 99 servers.',
+    'On bullet 1, I built 5 pipelines and plan to deploy 99 servers.',
+    'On bullet 1, I built 5 pipelines if I had 99 servers.',
+    'On bullet 1, I built 5 pipelines and would deploy 99 servers.',
+    'On bullet 1, I deployed 99 servers?',
+  ]) {
+    assert.throws(() => applyResumeEdits({
+      baseTex: RESUME, userEvidence, payload: { slots: [{ id: 'B1', latex: 'Deployed 99 servers.' }] },
+    }), /no usable resume edits/, userEvidence);
+  }
+});
+
+test('dates identify time periods and cannot select roles as chat evidence', () => {
+  const baseTex = String.raw`\documentclass{article}
+\begin{document}
+\section{Experience}
+\resumeSubheading{Central Library}{January 2024--Present}{Coordinator}{West Office}
+\resumeItem{Coordinated volunteer shifts.}
+\resumeSubheading{City Museum}{2025}{Coordinator}{East Office}
+\resumeItem{Coordinated volunteer shifts.}
+\end{document}`;
+  const apply = (userEvidence, id = 'B1', latex = 'Coordinated 14 volunteer shifts.') => applyResumeEdits({
+    baseTex, userEvidence, payload: { slots: [{ id, latex }] },
+  });
+  assert.equal(apply('Yes, at Central Library, I coordinated 14 volunteer shifts.').appliedCount, 1);
+  assert.throws(() => apply('At Central Library, I coordinated 14 volunteer shifts.', 'B2'), /no usable resume edits/);
+  assert.throws(() => apply('In January 2024 to Present, I coordinated 14 volunteer shifts.'), /no usable resume edits/);
+  assert.throws(() => apply('In 2025, I coordinated 14 volunteer shifts.', 'B2'), /no usable resume edits/);
+  assert.throws(() => apply('On bullet 1, I coordinated volunteer shifts.', 'B1', 'Coordinated 1 volunteer shift.'), /no usable resume edits/);
+});
+
 test('unit-aware claims preserve range equivalence without treating counts as multipliers', () => {
   const baseTex = RESUME.replace('Coordiné 8 turnos de voluntariado.', 'Cut processing time from 12 to 8 minutes for 2 services.');
   const edit = (latex) => applyResumeEdits({
@@ -222,6 +283,37 @@ test('an unverified title-cased job requirement is rejected even in lowercase ou
   assert.deepEqual(result.skippedIds, ['B1']);
   assert.equal(result.changes.length, 1);
   assert.match(result.changes[0], /Experiencia laboral/);
+});
+
+test('explicit job requirements guard short, lowercase and multiword qualifications', () => {
+  const cases = [
+    ['Need Docker, pytest, and Go experience.', ['docker', 'pytest', 'go']],
+    ['Applicants must have Git or Vue experience.', ['git', 'vue']],
+    ['Experience with Spring Boot and React Native preferred.', ['spring boot', 'react native']],
+    ['Required skills:\n- First Aid\n- food hygiene', ['first aid', 'food hygiene']],
+    ['Evidence of municipal budgeting proficiency is required.', ['municipal budgeting']],
+  ];
+  for (const [jobDescription, terms] of cases) {
+    for (const term of terms) {
+      assert.throws(() => applyResumeEdits({
+        baseTex: RESUME, jobDescription,
+        payload: { slots: [{ id: 'B1', latex: `Coordiné 8 turnos de voluntariado con ${term}.` }] },
+      }), /no usable resume edits/, term);
+    }
+  }
+});
+
+test('multiword requirements use the entire phrase and ignore location prose', () => {
+  const baseTex = RESUME.replace('Coordiné 8 turnos de voluntariado.', 'Presented a React demo and organized native plant displays.');
+  const jobDescription = 'You must have React Native experience. Our office is based in London.';
+  const apply = (latex) => applyResumeEdits({ baseTex, jobDescription, payload: { slots: [{ id: 'B1', latex }] } });
+  const original = 'Delivered a React demo and cataloged native plant displays in London.';
+  assert.equal(apply(original).appliedCount, 1);
+  assert.throws(() => apply('Presented a React Native demo and cataloged plant displays.'), /no usable resume edits/);
+  const supported = baseTex.replace('a React demo', 'a React Native demo');
+  assert.equal(applyResumeEdits({
+    baseTex: supported, jobDescription, payload: { slots: [{ id: 'B1', latex: 'Delivered a React Native demo.' }] },
+  }).appliedCount, 1);
 });
 
 test('private inline markers round-trip only within their original editable field', () => {

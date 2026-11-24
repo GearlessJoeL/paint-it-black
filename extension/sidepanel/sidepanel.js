@@ -88,6 +88,7 @@ const els = {
   btnOpenSettings: document.getElementById('btn-open-settings'),
   btnOpenSetup: document.getElementById('btn-open-setup'),
   experiencesDialog: document.getElementById('experiences-dialog'),
+  btnSaveExperience: document.getElementById('btn-save-experience'),
   alertStrip: document.getElementById('alert-strip'),
   alertStripText: document.getElementById('alert-strip-text'),
   btnRetryHealth: document.getElementById('btn-retry-health'),
@@ -627,6 +628,10 @@ const EFFORT_LABELS = {
   xhigh: 'Extra High',
 };
 
+function updateComposerExperienceAction() {
+  els.btnSaveExperience.hidden = !els.chatInput.value.trim();
+}
+
 function renderComposerPills() {
   if (state.folder) {
     els.btnPickFolderInline.textContent = `Folder: ${state.folder.name}`;
@@ -652,6 +657,7 @@ function renderComposerPills() {
   }
   els.btnModelInline.textContent = `${agentName} · ${modelLabel}`;
   els.btnClearChat.hidden = state.messages.length === 0;
+  updateComposerExperienceAction();
 }
 
 function renderFolderState() {
@@ -2370,6 +2376,7 @@ function wireEvents() {
       master: state.lastResult?.masterUsed,
       draftLabel: [state.lastResult?.companyName, state.lastResult?.jobTitle].filter(Boolean).join(' · '),
     }),
+    composer: els.chatInput,
     onClose: async () => {
       if (!state.browsingResumes && !await consumePendingSelection()) void checkActiveJobTab();
     },
@@ -2474,7 +2481,10 @@ function wireEvents() {
   });
 
   els.chatForm.addEventListener('submit', handleChatSubmit);
-  els.chatInput.addEventListener('input', () => { void persistActiveSession(); });
+  els.chatInput.addEventListener('input', () => {
+    updateComposerExperienceAction();
+    void persistActiveSession();
+  });
   els.btnStop.addEventListener('click', () => {
     state.activeAbortController?.abort();
   });

@@ -30,6 +30,7 @@ Fictional State College
 \end{document}
 `;
 const FACT = 'I used GIS for two years.';
+const SAVED = 'Built volunteer inventory records for fire safety inspections.';
 const POSTING = {
   agentId: 'fixture',
   companyName: 'Example Works',
@@ -49,14 +50,29 @@ async function fixture(t, options = {}) {
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   const resumeRepoDir = path.join(home, 'resume');
   await fs.mkdir(resumeRepoDir);
-  await fs.writeFile(path.join(resumeRepoDir, 'resume.tex'), options.master || MASTER);
-  const state = { calls: 0, answer: null };
+  const masterPath = path.join(resumeRepoDir, 'resume.tex');
+  const master = options.master || MASTER;
+  const dataDir = path.join(home, 'state');
+  await fs.writeFile(masterPath, master);
+  if (options.confirmed) {
+    const library = new ExperienceLibrary({ dataDir });
+    const review = await library.review(masterPath, master);
+    const target = options.legacySlot
+      ? review.targets.find(({ slotId }) => slotId === 'B1')
+      : review.targets.find(({ kind }) => kind === 'overview');
+    await library.mutate(masterPath, master, {
+      action: 'save', master: review.master, revision: review.revision, targetKey: target.key, text: options.confirmed,
+    });
+  }
+  const state = { calls: 0, answer: null, legacyAnswer: null, prompts: [] };
   const registry = new AgentRegistry().register({
     id: 'fixture',
     label: 'Fixture',
     async runStructuredPrompt({ prompt, schema }) {
       state.calls += 1;
+      state.prompts.push(prompt);
       if (!schema.properties.operations) {
+        if (state.legacyAnswer) return { data: await state.legacyAnswer(prompt, schema) };
         return { data: { companyName: POSTING.companyName, jobTitle: POSTING.jobTitle,
           slots: [{ id: 'B1', latex: 'Prepared documentation for a volunteer program.' }] } };
       }
@@ -64,7 +80,7 @@ async function fixture(t, options = {}) {
       return { data: await state.answer(contextFrom(prompt), prompt) };
     },
   });
-  const companion = createCompanionServer({ config: { resumeRepoDir, dataDir: path.join(home, 'state'), maxRepairAttempts: 0 }, registry });
+  const companion = createCompanionServer({ config: { resumeRepoDir, dataDir, maxRepairAttempts: options.maxRepairAttempts ?? 0 }, registry });
   const initial = await companion.service.runTailorJob(POSTING);
   return { ...companion, initial, state };
 }
@@ -145,13 +161,96 @@ test('structured chat uses a prior user fact once, appends a bullet and skills, 
   assert.equal((await service.listRevisions(initial.folderSlug)).length, 2);
   assert.equal(await fs.readFile(updated.texPath, 'utf8'), tex);
 
-  state.answer = (context) => {
-    assert.ok(context.sources.some(({ kind, text }) => kind === 'experience' && text === 'Used GIS for 2 years.'));
+  state.answer = (context, prompt) => {
+    assert.ok(context.sources.every(({ kind }) => kind !== 'experience'));
     assert.ok(context.sources.every(({ id }) => id !== 'user:fixture-msg-001'));
-    return { intent: 'qa', reply: 'The saved GIS experience is available.' };
+    assert.doesNotMatch(prompt, /Used GIS for 2 years\./);
+    return { intent: 'qa', reply: 'The job posting mentions GIS.' };
   };
   await service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-other-chat',
     messageId: 'fixture-msg-006', message: 'Can I use my saved GIS experience for this job?' });
+});
+
+test('typed chat edits the underlying draft while saved experience stays local', async (t) => {
+  const { service, initial, state } = await fixture(t, { confirmed: SAVED });
+  const base = { ...POSTING, editProtocol: 1, sessionKey: 'fixture-local-experience', folderSlug: initial.folderSlug, baseVersion: 1 };
+  const message = 'Add GIS to my Technical Skills.';
+  const original = await fs.readFile(initial.texPath, 'utf8');
+  assert.ok(original.includes(SAVED));
+  assert.equal(initial.experience.text, SAVED);
+
+  state.answer = (context) => ({
+    intent: 'edit', baseRevision: context.revision,
+    operations: [operation(context, 'add_skills', 'GIS', context.sources.find(({ text }) => text === message))],
+  });
+  const updated = await service.runChatTurn({ ...base, messageId: 'fixture-overlay-001', message });
+  assert.equal(updated.activeVersion, 2);
+  assert.equal(updated.pageCount, 1);
+  assert.equal(updated.experience.text, SAVED);
+  assert.equal(updated.editOutcomes[0].status, 'applied');
+  const current = await fs.readFile(initial.texPath, 'utf8');
+  assert.match(current, /Spreadsheets, GIS/);
+  assert.ok(current.includes(SAVED));
+  assert.ok(!(updated.reply + updated.changeSummary.join(' ')).includes(SAVED));
+  assert.equal((await service.getTailoredDetails(initial.folderSlug)).experience.text, SAVED);
+
+  const calls = state.calls;
+  await assert.rejects(service.runChatTurn({ ...base, messageId: 'fixture-overlay-002', message }), {
+    code: 'RESUME_VERSION_CONFLICT',
+  });
+  assert.equal(state.calls, calls);
+  assert.equal(await fs.readFile(initial.texPath, 'utf8'), current);
+  assert.ok(state.prompts.every((prompt) => !prompt.includes(SAVED) && !prompt.includes('paint-it-black-experience')));
+});
+
+test('legacy chat repairs a draft before restoring its confirmed experience locally', async (t) => {
+  const { service, initial, state } = await fixture(t, { confirmed: SAVED, maxRepairAttempts: 1 });
+  assert.equal(initial.experience.text, SAVED);
+  const original = 'Organized inventory records for the pantry.';
+  const tightened = 'Organized pantry inventory records.';
+  state.legacyAnswer = (prompt, schema) => {
+    if (schema.properties.fixNotes) {
+      assert.match(prompt, /Page count is [2-9]/);
+      return { slots: [{ id: 'B2', latex: tightened }], fixNotes: ['Tightened the inventory bullet.'] };
+    }
+    return { intent: 'edit', slots: [{ id: 'B2', latex: (original + ' ').repeat(90).trim() }] };
+  };
+  const updated = await service.runChatTurn({
+    ...POSTING, folderSlug: initial.folderSlug, message: 'Reword the inventory bullet.',
+  });
+  assert.equal(updated.repairAttempts, 1);
+  assert.equal(updated.pageCount, 1);
+  assert.equal(updated.experience.text, SAVED);
+  const current = await fs.readFile(initial.texPath, 'utf8');
+  assert.ok(current.includes(SAVED));
+  assert.ok(current.includes(tightened));
+  assert.equal(state.prompts.length, 3);
+  assert.ok(state.prompts.every((prompt) => !prompt.includes(SAVED) && !prompt.includes('paint-it-black-experience')));
+});
+
+test('a confirmed experience cannot cover the result of a typed rewrite in the same slot', async (t) => {
+  const { service, initial, state } = await fixture(t, { confirmed: SAVED, legacySlot: true });
+  assert.equal(initial.experience.text, SAVED);
+  const wording = 'Prepared onboarding guides for volunteer coordinators.';
+  const evidence = 'I prepared onboarding guides for volunteer coordinators.';
+  state.answer = (context) => ({
+    intent: 'edit', baseRevision: context.revision,
+    operations: [operation(context, 'rewrite_bullet', wording, {
+      ...context.sources.find(({ text }) => text.startsWith(evidence)), text: evidence,
+    })],
+  });
+  const updated = await service.runChatTurn({
+    ...POSTING, editProtocol: 1, sessionKey: 'fixture-rewrite-overlay', messageId: 'fixture-overlay-003',
+    folderSlug: initial.folderSlug, baseVersion: 1, message: evidence + ' Rewrite the bullet in Highlights using that.',
+  });
+  assert.equal(updated.activeVersion, 2);
+  assert.equal(updated.editOutcomes[0].status, 'applied');
+  assert.equal(updated.experience, null);
+  const current = await fs.readFile(initial.texPath, 'utf8');
+  assert.ok(current.includes(wording));
+  assert.ok(!current.includes(SAVED));
+  assert.equal((await service.listRevisions(initial.folderSlug))[0].experience.text, SAVED);
+  assert.ok(state.prompts.every((prompt) => !prompt.includes(SAVED)));
 });
 
 test('an append that exceeds one page leaves the original TeX, PDF, and revision in place', async (t) => {

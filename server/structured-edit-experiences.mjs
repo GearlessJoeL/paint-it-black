@@ -7,12 +7,9 @@ import { extractLatexSlots, hasNewRedactionPlaceholders, isResumeOverviewSection
 
 const OFFER_TTL_MS = 15 * 60_000;
 const MAX_OFFERS = 128;
-const MAX_SOURCES = 8;
 const SESSION_KEY = /^[a-z0-9_-]{8,100}$/i;
 const OFFER_TOKEN = /^[a-z0-9_-]{32}$/i;
 const SEPARATOR = ' · ';
-const STOP_WORDS = new Set(['add', 'and', 'bullet', 'can', 'edit', 'for', 'from', 'have', 'into', 'make', 'more', 'please',
-  'put', 'resume', 'role', 'section', 'that', 'the', 'then', 'this', 'use', 'was', 'were', 'will', 'with', 'work']);
 const offersByRegistry = new WeakMap();
 
 function normalized(text) {
@@ -48,7 +45,8 @@ function roleLabel({ section, role }) {
   return anchorLabel(label(section, role.organization, role.dates, role.title));
 }
 
-function mapExperienceTargets(masterTex, masterTargets, descriptor) {
+export function structuredExperienceTargets(masterTex, descriptor) {
+  const masterTargets = experienceTargets(masterTex);
   const slots = new Map(extractLatexSlots(masterTex).slots.map((slot) => [slot.id, slot]));
   const existing = indexBy(masterTargets.filter(({ kind }) => kind !== 'overview').map((target) =>
     ({ ...target, roleScoped: slots.get(target.slotId)?.label.includes(SEPARATOR) })), ({ label }) => anchorLabel(label));
@@ -75,46 +73,6 @@ function mapExperienceTargets(masterTex, masterTargets, descriptor) {
     if (owner) matching.set(targetId, { targetId, targetKey: owner.key, roleId: roleId || null, section, label: owner.label });
   }
   return [...matching.values()];
-}
-
-function terms(value) {
-  return new Set((normalized(value).match(/[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}+#]*/gu) || [])
-    .filter((word) => /\p{L}/u.test(word) && !STOP_WORDS.has(word)));
-}
-
-export async function loadEditExperiences({ config, masterPath, masterTex, descriptor, query, privacy }) {
-  const masterTargets = experienceTargets(masterTex);
-  const targets = mapExperienceTargets(masterTex, masterTargets, descriptor);
-  const candidates = terms(Array.isArray(query) ? query.join(' ') : String(query || ''));
-  if (!config?.dataDir || !masterPath || !targets.length || !candidates.size) return { sources: [], targets };
-  const byTarget = indexBy(targets, ({ targetKey }) => targetKey);
-  const targetKeys = new Map(masterTargets.map(({ key, overviewKey }) => [key, overviewKey || key]));
-  const confirmed = await new ExperienceLibrary({ dataDir: config.dataDir }).confirmed(masterPath);
-  const ranked = [];
-  const seen = new Set();
-  for (const entry of confirmed) {
-    const targetKey = targetKeys.get(entry.targetKey);
-    const matches = byTarget.get(targetKey) || [];
-    const scope = new Set(matches.map(({ roleId }) => roleId));
-    if (scope.size !== 1) continue;
-    const evidenceTerms = terms(entry.text);
-    const labelTerms = terms(matches[0].label);
-    let rank = 0;
-    for (const term of candidates) {
-      rank += evidenceTerms.has(term) ? 3 : labelTerms.has(term) ? 1 : 0;
-    }
-    if (!rank) continue;
-    const sanitized = privacy.sanitizeText(entry.text);
-    if (!sanitized || /^PBPRIVATE\d+END[.!]?$/i.test(sanitized)) continue;
-    const identity = JSON.stringify([targetKey, normalized(sanitized)]);
-    if (seen.has(identity)) continue;
-    seen.add(identity);
-    ranked.push({
-      rank, source: { id: 'experience:' + entry.id, text: sanitized, kind: 'experience', roleId: matches[0].roleId },
-    });
-  }
-  ranked.sort((left, right) => right.rank - left.rank || left.source.id.localeCompare(right.source.id, 'en'));
-  return { sources: ranked.slice(0, MAX_SOURCES).map(({ source }) => source), targets };
 }
 
 function masterHash(value) {

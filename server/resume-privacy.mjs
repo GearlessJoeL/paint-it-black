@@ -1,6 +1,6 @@
 import { stripLatexComments } from './latex-comments.mjs';
 
-const HEADER_END = /\\(?:section|subsection|chapter|paragraph)\*?(?=\s*[{[])|\\begin\s*\{\s*(?:rSection|resumeSection|itemize|enumerate|description)\s*\}/;
+const HEADER_END = /\\(?:section|subsection|chapter|paragraph|rSection|resumeSection)\*?(?=\s*[{[])|\\begin\s*\{\s*(?:rSection|resumeSection|itemize|enumerate|description)\s*\}/;
 const CONTACT_COMMANDS = /\\(author|name|firstname|lastname|familyname|givenname|address|email|mail|phone|mobile|social|homepage|photo|portfolio)(?![A-Za-z@])\s*(?:\[[^\]]*\]\s*)*\{/gi;
 const CONTACT_DEFINITIONS = /\\(?:newcommand|renewcommand|providecommand)\*?\s*\{\s*\\(?:candidate(?:name|email|phone|address|website)|(?:my|full|resume)name|my(?:email|phone|address|website))\s*\}\s*\{/gi;
 const PDF_AUTHOR = /\bpdfauthor\s*=\s*\{/gi;
@@ -133,7 +133,7 @@ function privateReferenceSections(source) {
   const tail = structure.slice(documentStart);
   const end = tail.search(/\\end\s*\{\s*document\s*\}/);
   const documentEnd = end < 0 ? source.length : documentStart + end;
-  const commands = /\\(chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*(?:\[[^\]\n]*]\s*)?\{|\\begin\s*\{\s*(rSection|resumeSection)\s*\}\s*\{/g;
+  const commands = /\\(chapter|section|subsection|subsubsection|paragraph|subparagraph|rSection|resumeSection)\*?\s*(?:\[[^\]\n]*]\s*)?\{|\\begin\s*\{\s*(rSection|resumeSection)\s*\}\s*\{/g;
   const levels = ['chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
   const sections = [];
   commands.lastIndex = documentStart;
@@ -141,7 +141,7 @@ function privateReferenceSections(source) {
     const title = groupAt(structure, commands.lastIndex - 1);
     if (!title || title.end >= documentEnd) continue;
     sections.push({
-      start: match.index, title, level: match[2] ? 1 : levels.indexOf(match[1]), environment: match[2],
+      start: match.index, title, level: levels.includes(match[1]) ? levels.indexOf(match[1]) : 1, environment: match[2],
     });
     commands.lastIndex = title.end + 1;
   }
