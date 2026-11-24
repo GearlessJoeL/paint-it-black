@@ -9,6 +9,7 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Added natural-language chat edits for rewriting summaries and bullets, appending bullets, and adding skills. Each edit is checked against the resume, facts the user shared in that job's chat, or confirmed experiences. The sidebar shows what changed, asks for clarification when needed, and lets users explicitly save eligible facts for reuse. [af0ce63](https://github.com/GearlessJoeL/paint-it-black/commit/af0ce6323fca7049ead86f94128fc4ba15d292cb)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Accepted personal experience stated within a Highlights or Summary edit request, with validation for common spellings of durations and acronyms. [238e911](https://github.com/GearlessJoeL/paint-it-black/commit/238e9118421a409404c61c2d2c6d4bd96a2edf41)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Restored each job posting’s conversation, unsent text, and selected revision when returning to it in Chrome. A running resume request can finish before the sidebar switches jobs. [ebf9a7d](https://github.com/GearlessJoeL/paint-it-black/commit/ebf9a7dd73634ae947ccb5a206dddda871a89c13)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Used facts supplied in chat to update existing Highlights and Summary fields, and showed edit guidance when validation rejects a proposed change. [72bfebf](https://github.com/GearlessJoeL/paint-it-black/commit/72bfebffd5a6b1b37000aa6af12dc3af52ee636e)
