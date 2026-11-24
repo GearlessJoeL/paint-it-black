@@ -12,6 +12,7 @@ import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
 import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { wireResumeLibrary } from './resume-library.js';
+import { clearDeletedResumeFromSessions, pendingSelectionKey, readJobSession, readWindowSession, writeSidebarSession } from './job-session-store.js';
 import {
   API_PROVIDER_LABELS,
   DEFAULT_SETTINGS,
@@ -51,11 +52,13 @@ const state = {
   hostWindowId: null,
   sessionKey: crypto.randomUUID(),
   sessionUrl: '',
+  jobSessionUrl: '',
   sessionToken: 0,
   sourceUrl: '',
   pageTitle: '',
   companyManual: false,
   jobTitleManual: false,
+  jobDescriptionManual: false,
   folder: null,
   localModelRequest: null,
   localModelResult: null,
@@ -71,6 +74,7 @@ const state = {
   navDebounceTimer: null,
   navRetryTimer: null,
   navCheckSeq: 0,
+  initializing: true,
   toastReturnFocusEl: null,
   toastTimer: null,
 };
@@ -215,6 +219,7 @@ function normalizeJobUrl(rawUrl) {
         u.searchParams.delete(key);
       }
     }
+    u.searchParams.sort();
     // Preserve SPA hash routes (#/... or #!/...), strip bare scroll anchors
     if (!u.hash.startsWith('#/') && !u.hash.startsWith('#!/')) {
       u.hash = '';
@@ -402,48 +407,34 @@ async function openOrFocusPreviewWindowDirect({ focus = true } = {}) {
 
 async function persistActiveSession() {
   try {
-    await chrome.storage.session.set({
-      activeSidebarSession: {
-        sessionKey: state.sessionKey,
-        sessionUrl: state.sessionUrl,
-        sourceUrl: state.sourceUrl,
-        pageTitle: state.pageTitle,
-        company: els.companyInput.value,
-        jobTitle: els.jobTitleInput.value,
-        jobDescription: els.jdTextarea.value,
-        resumeId: state.resumeId,
-        archiveTabUrl: state.archiveTabUrl,
-        inlineResumeOpen: state.inlineResumeOpen,
-        lastResult: state.lastResult,
-        viewingVersion: state.viewingVersion,
-        messages: state.messages.slice(-40),
-      },
+    await writeSidebarSession(state.hostWindowId, {
+      sessionKey: state.sessionKey,
+      sessionUrl: state.sessionUrl,
+      jobSessionUrl: state.jobSessionUrl,
+      sourceUrl: state.sourceUrl,
+      pageTitle: state.pageTitle,
+      company: els.companyInput.value,
+      jobTitle: els.jobTitleInput.value,
+      jobDescription: els.jdTextarea.value,
+      companyManual: state.companyManual,
+      jobTitleManual: state.jobTitleManual,
+      jobDescriptionManual: state.jobDescriptionManual,
+      resumeId: state.resumeId,
+      archiveTabUrl: state.archiveTabUrl,
+      inlineResumeOpen: state.inlineResumeOpen,
+      lastResult: state.lastResult,
+      viewingVersion: state.viewingVersion,
+      composerText: els.chatInput.value,
+      messages: state.messages.slice(-40),
     });
-  } catch {
-    // ignore
+  } catch (error) {
+    if (/quota/i.test(error.message)) {
+      showToast('Chrome session storage is full. Recent conversation changes could not be saved.', 'error');
+    }
   }
 }
 
-async function clearPreviewSession() {
-  try {
-    await chrome.storage.session.set({
-      previewSession: {
-        serverUrl: normalizeServerUrl(state.settings.serverUrl),
-        result: null,
-        viewingVersion: 1,
-        status: 'idle',
-        progress: 0,
-        statusMessage: '',
-        revisionNonce: Date.now(),
-      },
-    });
-    await chrome.storage.local.remove('lastPreviewSession');
-  } catch {
-    // ignore
-  }
-}
-
-async function resetSession() {
+function resetSession() {
   const hadScopedResume = Boolean(state.resumeId);
   state.sessionToken += 1;
   state.sessionKey = crypto.randomUUID();
@@ -455,10 +446,12 @@ async function resetSession() {
   }
 
   state.sessionUrl = '';
+  state.jobSessionUrl = '';
   state.sourceUrl = '';
   state.pageTitle = '';
   state.companyManual = false;
   state.jobTitleManual = false;
+  state.jobDescriptionManual = false;
   state.resumeId = '';
   state.archiveTabUrl = '';
   state.inlineResumeOpen = false;
@@ -470,6 +463,7 @@ async function resetSession() {
   els.companyInput.value = '';
   els.jobTitleInput.value = '';
   els.jdTextarea.value = '';
+  els.chatInput.value = '';
   els.jobEditor.hidden = true;
   els.btnToggleJobEdit.setAttribute('aria-expanded', 'false');
 
@@ -477,11 +471,6 @@ async function resetSession() {
   renderActiveDraftStrip();
   renderChatThread();
   if (hadScopedResume && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
-
-  await Promise.all([
-    clearPreviewSession(),
-    chrome.storage.session.remove('activeSidebarSession').catch(() => {}),
-  ]);
 }
 
 async function publishPreviewSession({
@@ -493,22 +482,32 @@ async function publishPreviewSession({
   bumpNonce = false,
   openWindow = false,
   focusWindow = false,
+  sameWindowOnly = false,
 } = {}) {
-  const existing = (await chrome.storage.session.get('previewSession')).previewSession || {};
-  const nextSession = {
-    serverUrl: normalizeServerUrl(state.settings.serverUrl),
-    result: result || existing.result || null,
-    viewingVersion: viewingVersion || result?.activeVersion || existing.viewingVersion || 1,
-    status,
-    progress,
-    statusMessage,
-    revisionNonce: bumpNonce ? Date.now() : existing.revisionNonce || Date.now(),
-  };
+  const { sessionKey, sessionToken, hostWindowId } = state;
+  const serverUrl = normalizeServerUrl(state.settings.serverUrl);
+  const published = await navigator.locks.request('paint-it-black-preview-session', async () => {
+    const existing = (await chrome.storage.session.get('previewSession')).previewSession || {};
+    if (state.sessionToken !== sessionToken ||
+        (sameWindowOnly && existing.ownerWindowId != null && existing.ownerWindowId !== hostWindowId)) return false;
+    const nextSession = {
+      serverUrl,
+      ownerWindowId: hostWindowId,
+      ownerSessionKey: sessionKey,
+      result,
+      viewingVersion: viewingVersion || result?.activeVersion || 1,
+      status,
+      progress,
+      statusMessage,
+      revisionNonce: bumpNonce ? Date.now() : existing.revisionNonce || Date.now(),
+    };
+    await chrome.storage.session.set({ previewSession: nextSession });
+    if (result) await chrome.storage.local.set({ lastPreviewSession: nextSession });
+    else await chrome.storage.local.remove('lastPreviewSession');
+    return true;
+  });
 
-  await chrome.storage.session.set({ previewSession: nextSession });
-  await chrome.storage.local.set({ lastPreviewSession: nextSession });
-
-  if (openWindow) {
+  if (published && openWindow && state.sessionToken === sessionToken) {
     return openOrFocusPreviewWindowDirect({ focus: focusWindow });
   }
   return { ok: true };
@@ -1181,9 +1180,11 @@ function renderActiveDraftStrip() {
     btn.textContent = `v${rev.version}`;
     btn.setAttribute('aria-pressed', String(rev.version === state.viewingVersion));
     btn.addEventListener('click', async () => {
+      const token = state.sessionToken;
       state.viewingVersion = rev.version;
       renderActiveDraftStrip();
       await persistActiveSession();
+      if (state.sessionToken !== token || state.viewingVersion !== rev.version) return;
       if (state.inlineResumeOpen) {
         void renderInlineResumePreview();
         return;
@@ -1607,16 +1608,16 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
   };
   state.activeAbortController = abortController;
   setBusy(true);
-
-  if (notifyPopup && state.lastResult) {
-    await publishPreviewSession({
-      status: 'regenerating',
-      progress: 15,
-      statusMessage: initialStatus,
-    });
-  }
+  void persistActiveSession();
 
   try {
+    if (notifyPopup && state.lastResult) {
+      await publishPreviewSession({
+        status: 'regenerating',
+        progress: 15,
+        statusMessage: initialStatus,
+      });
+    }
     await ensureServerAwake(baseUrl, progressHandle);
     if (state.sessionToken !== mySessionToken) return;
 
@@ -1814,6 +1815,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     if (state.sessionToken === mySessionToken) {
       state.activeAbortController = null;
       setBusy(false);
+      if (!state.browsingResumes && !await consumePendingSelection()) void checkActiveJobTab();
     }
   }
 }
@@ -1930,29 +1932,44 @@ async function resetDraftKeepingJob() {
     jobDescription: els.jdTextarea.value,
     sourceUrl: state.sourceUrl,
     sessionUrl: state.sessionUrl,
+    jobSessionUrl: state.jobSessionUrl,
     pageTitle: state.pageTitle,
+    companyManual: state.companyManual,
+    jobTitleManual: state.jobTitleManual,
+    jobDescriptionManual: state.jobDescriptionManual,
   };
-  const { companyManual, jobTitleManual } = state;
-  await resetSession();
-  await restoreSavedSessionIntoState(job);
-  state.companyManual = companyManual;
-  state.jobTitleManual = jobTitleManual;
-  updateJobDisplay();
+  await replaceEditorSession(job, { keepOutgoing: false });
+}
+
+async function replaceEditorSession(session, { keepOutgoing = true } = {}) {
+  if (keepOutgoing) void persistActiveSession();
+  resetSession();
+  restoreSavedSessionIntoState(session);
+  const token = state.sessionToken;
+  await persistActiveSession();
+  if (state.sessionToken === token) {
+    await publishPreviewSession({
+      status: state.lastResult ? 'ready' : 'idle',
+      progress: state.lastResult ? 100 : 0,
+      sameWindowOnly: true,
+      bumpNonce: true,
+    }).catch(() => {});
+  }
 }
 
 async function activateResume(result) {
   if (!result?.resumeId || !['master', 'draft'].includes(result.kind) || (result.kind === 'draft' && !result.draft)) {
     throw new Error('The companion could not open the selected resume.');
   }
-  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  const activeTab = await getActiveTab().catch(() => null);
   const archiveTabUrl = isTrackableWebUrl(activeTab?.url) ? normalizeJobUrl(activeTab.url) : '';
   if (result.kind === 'draft') {
     const version = result.viewingVersion || result.draft.viewingVersion || activeDraftVersion(result.draft);
     const details = { ...result.draft, resumeId: result.resumeId, retrievedVersion: version };
-    await resetSession();
-    await restoreSavedSessionIntoState({
+    await replaceEditorSession({
       resumeId: result.resumeId,
       archiveTabUrl,
+      jobSessionUrl: '',
       inlineResumeOpen: true,
       sessionUrl: normalizeJobUrl(details.sourceUrl || '') || `resume:${result.resumeId}`,
       lastResult: details,
@@ -1965,9 +1982,20 @@ async function activateResume(result) {
       }],
     });
   } else {
-    await resetDraftKeepingJob();
-    state.resumeId = result.resumeId;
-    state.archiveTabUrl = archiveTabUrl;
+    await replaceEditorSession({
+      company: els.companyInput.value,
+      jobTitle: els.jobTitleInput.value,
+      jobDescription: els.jdTextarea.value,
+      sourceUrl: state.sourceUrl,
+      sessionUrl: state.sessionUrl,
+      jobSessionUrl: '',
+      pageTitle: state.pageTitle,
+      companyManual: state.companyManual,
+      jobTitleManual: state.jobTitleManual,
+      jobDescriptionManual: state.jobDescriptionManual,
+      resumeId: result.resumeId,
+      archiveTabUrl,
+    });
     showToast(`Loaded ${result.name || result.masterFilename || 'master resume'}.`, 'success');
   }
   if (state.health && !state.health.masters?.length) applyHealthResponse(state.health);
@@ -1975,35 +2003,49 @@ async function activateResume(result) {
 }
 
 async function handleDeletedResume(item) {
+  await clearDeletedResumeFromSessions(item.id).catch(() => {});
   if (state.resumeId === item.id) {
     await resetDraftKeepingJob();
-    await persistActiveSession();
   }
 }
 
 async function consumePendingSelection() {
   try {
-    const { pendingSelection } = await chrome.storage.session.get('pendingSelection');
-    if (pendingSelection?.text) {
-      await chrome.storage.session.remove('pendingSelection');
+    const ownKey = pendingSelectionKey(state.hostWindowId);
+    const stored = await chrome.storage.session.get([ownKey, 'pendingSelection']);
+    const key = stored[ownKey] ? ownKey : 'pendingSelection';
+    const pendingSelection = stored[key];
+    if (pendingSelection?.text && (pendingSelection.windowId == null || pendingSelection.windowId === state.hostWindowId)) {
+      if (state.activeAbortController) return false;
+      const seq = ++state.navCheckSeq;
       const nextUrl = pendingSelection.url || '';
       const nextNorm = normalizeJobUrl(nextUrl);
-      if (
-        (nextNorm && state.sessionUrl && nextNorm !== state.sessionUrl) ||
-        (nextNorm && state.lastResult?.sourceUrl && nextNorm !== normalizeJobUrl(state.lastResult.sourceUrl))
-      ) {
-        await resetSession();
+      const token = state.sessionToken;
+      const isCurrent = () => state.sessionToken === token && state.navCheckSeq === seq && !state.activeAbortController;
+      const capture = {
+        sessionUrl: nextNorm,
+        jobSessionUrl: nextNorm,
+        jobDescription: pendingSelection.text,
+        sourceUrl: nextUrl,
+        pageTitle: pendingSelection.pageTitle || '',
+        jobDescriptionManual: true,
+      };
+      if (nextNorm && nextNorm !== state.jobSessionUrl) {
+        const saved = await readJobSession(nextNorm).catch(() => null);
+        if (!isCurrent()) return false;
+        await chrome.storage.session.remove(key);
+        if (!isCurrent()) return false;
+        await replaceEditorSession({ ...saved, ...capture });
+      } else {
+        await chrome.storage.session.remove(key);
+        if (!isCurrent()) return false;
+        els.jdTextarea.value = capture.jobDescription;
+        state.sourceUrl = capture.sourceUrl;
+        state.pageTitle = capture.pageTitle;
+        state.jobDescriptionManual = true;
+        updateJobDisplay();
+        await persistActiveSession();
       }
-      els.companyInput.value = '';
-      els.jobTitleInput.value = '';
-      els.jdTextarea.value = pendingSelection.text;
-      state.sourceUrl = nextUrl;
-      state.sessionUrl = nextNorm;
-      state.pageTitle = pendingSelection.pageTitle || '';
-      state.companyManual = false;
-      state.jobTitleManual = false;
-      updateJobDisplay();
-      await persistActiveSession();
       showToast('Loaded highlighted job description.', 'success');
       return true;
     }
@@ -2021,76 +2063,76 @@ async function extractTabFields(tabId) {
   return results?.[0]?.result || null;
 }
 
-async function startNewJobSession(extracted, tab, { forceReset = true } = {}) {
-  if (forceReset) {
-    await resetSession();
-  }
-  const rawUrl = extracted?.url || tab?.url || '';
-  state.sourceUrl = rawUrl;
-  state.sessionUrl = normalizeJobUrl(rawUrl);
-  state.pageTitle = extracted?.pageTitle || tab?.title || '';
-  els.companyInput.value = extracted?.company || '';
-  els.jobTitleInput.value = extracted?.jobTitle || '';
-  els.jdTextarea.value = extracted?.jobDescription || '';
-  state.companyManual = false;
-  state.jobTitleManual = false;
-  updateJobDisplay();
-  renderActiveDraftStrip();
-  renderChatThread();
-  await persistActiveSession();
-  triggerServerWarmup();
+async function getActiveTab() {
+  const where = state.hostWindowId === null ? { currentWindow: true } : { windowId: state.hostWindowId };
+  const [tab] = await chrome.tabs.query({ active: true, ...where });
+  return tab;
 }
 
-async function extractFromActiveTab({ silent = false, forceReset = true } = {}) {
+async function showJobSession(extracted, tab, { saved, isCurrent = () => true, remember = true } = {}) {
+  const rawUrl = extracted?.url || tab?.url || '';
+  const jobUrl = remember ? normalizeJobUrl(rawUrl) : '';
+  const stored = saved === undefined ? await readJobSession(jobUrl).catch(() => null) : saved;
+  if (!isCurrent() || state.activeAbortController) return false;
+  const job = { sourceUrl: rawUrl, pageTitle: extracted?.pageTitle || tab?.title || '' };
+  if (jobUrl && state.jobSessionUrl === jobUrl) {
+    state.sourceUrl = job.sourceUrl;
+    state.pageTitle = job.pageTitle;
+    if (!state.companyManual && !state.lastResult && extracted?.company) els.companyInput.value = extracted.company;
+    if (!state.jobTitleManual && !state.lastResult && extracted?.jobTitle) els.jobTitleInput.value = extracted.jobTitle;
+    if (!state.jobDescriptionManual && extracted?.jobDescription) els.jdTextarea.value = extracted.jobDescription;
+    updateJobDisplay();
+    await persistActiveSession();
+  } else {
+    await replaceEditorSession({
+      company: extracted?.company || '',
+      jobTitle: extracted?.jobTitle || '',
+      jobDescription: extracted?.jobDescription || '',
+      ...stored,
+      ...job,
+      sessionUrl: jobUrl,
+      jobSessionUrl: jobUrl,
+    }, { keepOutgoing: !state.initializing });
+    if (!stored) triggerServerWarmup();
+  }
+  return true;
+}
+
+async function extractFromActiveTab() {
+  if (state.activeAbortController) {
+    showToast('The current resume request is still running.', 'info');
+    return;
+  }
+  const seq = ++state.navCheckSeq;
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = await getActiveTab();
     if (!tab?.id || !isTrackableWebUrl(tab.url)) {
-      if (!silent) {
-        showToast('Switch to a job posting tab first, then click Refresh.', 'info');
-      }
+      showToast('Switch to a job posting tab first, then click Refresh.', 'info');
       updateJobDisplay();
       return;
     }
 
     const extracted = await extractTabFields(tab.id);
     if (!extracted) {
-      if (!silent) showToast('Could not extract job details from this page.', 'error');
+      showToast('Could not extract job details from this page.', 'error');
       return;
     }
 
-    const nextNorm = normalizeJobUrl(extracted.url || tab.url);
-    const sameJob = Boolean(nextNorm && state.sessionUrl && nextNorm === state.sessionUrl);
+    const fresh = await chrome.tabs.get(tab.id).catch(() => null);
+    const isCurrent = () => seq === state.navCheckSeq && fresh?.active &&
+      normalizeJobUrl(fresh.url) === normalizeJobUrl(extracted.url || tab.url);
+    if (!await showJobSession(extracted, tab, { isCurrent })) return;
 
-    if (forceReset || !sameJob) {
-      await startNewJobSession(extracted, tab, { forceReset: true });
-    } else {
-      state.sourceUrl = extracted.url || tab.url;
-      state.pageTitle = extracted.pageTitle || tab.title || '';
-      if (!els.jdTextarea.value.trim() && extracted.jobDescription) {
-        els.jdTextarea.value = extracted.jobDescription;
-      }
-      updateJobDisplay();
-      await persistActiveSession();
-    }
-
-    if (!silent) {
-      const label =
-        extracted.company && extracted.jobTitle
-          ? `${extracted.company} · ${extracted.jobTitle}`
-          : extracted.jobTitle || extracted.company || 'Company/title will auto-detect on generate';
-      showToast(
-        `New session: ${label} (${extracted.jobDescription.length.toLocaleString()} chars)`,
-        'success',
-      );
-    }
+    showToast('Job details refreshed.', 'success');
   } catch (err) {
-    if (!silent) showToast(`Could not read tab: ${err.message}`, 'error');
+    showToast(`Could not read tab: ${err.message}`, 'error');
   }
 }
 
-async function checkTabForNewJobPage(tabId, { allowRetry = false } = {}) {
-  if (state.browsingResumes) return;
-  const myCheckSeq = ++state.navCheckSeq;
+async function checkTabForNewJobPage(tabId, seq, { allowRetry = false } = {}) {
+  const isCurrent = () => seq === state.navCheckSeq && !state.browsingResumes &&
+    !state.initializing && !state.activeAbortController;
+  if (!isCurrent()) return;
   try {
     const tab = await chrome.tabs.get(tabId);
     if (!tab?.active) return;
@@ -2098,29 +2140,28 @@ async function checkTabForNewJobPage(tabId, { allowRetry = false } = {}) {
     if (!isTrackableWebUrl(tab.url)) return;
 
     const nextNorm = normalizeJobUrl(tab.url);
-    if (!nextNorm || nextNorm === state.sessionUrl || nextNorm === state.archiveTabUrl) return;
+    if (!nextNorm || nextNorm === state.jobSessionUrl || nextNorm === state.archiveTabUrl) return;
 
-    const extracted = await extractTabFields(tabId);
-    if (myCheckSeq !== state.navCheckSeq || !extracted) return;
+    const saved = await readJobSession(nextNorm).catch(() => null);
+    if (!isCurrent()) return;
+    const extracted = saved ? null : await extractTabFields(tabId);
 
     // Re-verify tab didn't navigate away while extract-jd.js ran
     const freshTab = await chrome.tabs.get(tabId).catch(() => null);
-    if (myCheckSeq !== state.navCheckSeq || !freshTab?.active) return;
+    if (!isCurrent() || !freshTab?.active || normalizeJobUrl(freshTab.url) !== nextNorm) return;
+    if (extracted?.url && normalizeJobUrl(extracted.url) !== nextNorm) return;
 
-    const freshNorm = normalizeJobUrl(extracted.url || freshTab.url);
-    if (!freshNorm || freshNorm === state.sessionUrl) return;
-
-    if (!extracted.isJobPage) {
-      if (extracted.pendingSpaLoad && allowRetry) {
+    if (!saved && !extracted?.isJobPage) {
+      if (extracted?.pendingSpaLoad && allowRetry) {
         clearTimeout(state.navRetryTimer);
         state.navRetryTimer = setTimeout(() => {
-          checkTabForNewJobPage(tabId, { allowRetry: false });
+          checkTabForNewJobPage(tabId, seq);
         }, 750);
       }
       return;
     }
 
-    await startNewJobSession(extracted, freshTab, { forceReset: true });
+    await showJobSession(extracted, freshTab, { saved, isCurrent });
   } catch {
     // Tab closed, restricted, or navigation mid-flight — ignore safely
   }
@@ -2130,9 +2171,15 @@ function scheduleAutoPageCheck(tabId, { delayMs = 200, allowRetry = false } = {}
   if (state.browsingResumes || typeof tabId !== 'number') return;
   clearTimeout(state.navDebounceTimer);
   clearTimeout(state.navRetryTimer);
+  const seq = ++state.navCheckSeq;
   state.navDebounceTimer = setTimeout(() => {
-    checkTabForNewJobPage(tabId, { allowRetry });
+    checkTabForNewJobPage(tabId, seq, { allowRetry });
   }, delayMs);
+}
+
+async function checkActiveJobTab() {
+  const tab = await getActiveTab().catch(() => null);
+  if (tab) scheduleAutoPageCheck(tab.id, { allowRetry: true });
 }
 
 function installClosedByFallback() {
@@ -2187,7 +2234,7 @@ function wireEvents() {
   });
 
   els.btnExtractTab.addEventListener('click', async () => {
-    await extractFromActiveTab({ silent: false, forceReset: true });
+    await extractFromActiveTab();
   });
 
   els.btnToggleJobEdit.addEventListener('click', () => {
@@ -2200,12 +2247,18 @@ function wireEvents() {
   els.companyInput.addEventListener('input', () => {
     state.companyManual = Boolean(els.companyInput.value.trim());
     updateJobDisplay();
+    void persistActiveSession();
   });
   els.jobTitleInput.addEventListener('input', () => {
     state.jobTitleManual = Boolean(els.jobTitleInput.value.trim());
     updateJobDisplay();
+    void persistActiveSession();
   });
-  els.jdTextarea.addEventListener('input', updateJobDisplay);
+  els.jdTextarea.addEventListener('input', () => {
+    state.jobDescriptionManual = true;
+    updateJobDisplay();
+    void persistActiveSession();
+  });
 
   els.btnGenerate.addEventListener('click', handleOneClickGenerate);
   els.btnOpenPreview.addEventListener('click', openPreviewFromGesture);
@@ -2222,6 +2275,7 @@ function wireEvents() {
   els.btnRestoreRevision.addEventListener('click', async () => {
     if (state.activeAbortController || !canRestoreViewingRevision()) return;
     const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+    const token = state.sessionToken;
     try {
       const res = await fetch(
         `${baseUrl}${draftRestorePath(state.lastResult, state.viewingVersion)}`,
@@ -2229,12 +2283,14 @@ function wireEvents() {
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const restored = await res.json();
+      if (state.sessionToken !== token) return;
       state.lastResult = restored;
       state.resumeId = restored.resumeId || '';
       state.viewingVersion = restored.activeVersion;
       renderActiveDraftStrip();
       if (state.inlineResumeOpen) void renderInlineResumePreview();
       await persistActiveSession();
+      if (state.sessionToken !== token) return;
       await publishPreviewSession({
         result: restored,
         viewingVersion: restored.activeVersion,
@@ -2243,7 +2299,7 @@ function wireEvents() {
       });
       showToast(`Restored v${restored.activeVersion} as active draft.`, 'success');
     } catch (err) {
-      showToast(`Restore failed: ${err.message}`, 'error');
+      if (state.sessionToken === token) showToast(`Restore failed: ${err.message}`, 'error');
     }
   });
 
@@ -2257,6 +2313,7 @@ function wireEvents() {
   });
 
   els.chatForm.addEventListener('submit', handleChatSubmit);
+  els.chatInput.addEventListener('input', () => { void persistActiveSession(); });
   els.btnStop.addEventListener('click', () => {
     state.activeAbortController?.abort();
   });
@@ -2487,7 +2544,7 @@ function wireEvents() {
     // Sync revision selection and restoration from the floating preview.
     if (areaName !== 'session' || !changes.previewSession?.newValue) return;
     const next = changes.previewSession.newValue;
-    if (!next.result) return;
+    if (!next.result || next.ownerWindowId !== state.hostWindowId || next.ownerSessionKey !== state.sessionKey) return;
     if (
       !state.lastResult ||
       state.lastResult.folderSlug !== next.result.folderSlug ||
@@ -2523,16 +2580,17 @@ function wireEvents() {
   });
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === 'CONTEXT_MENU_CAPTURED' && !state.browsingResumes) {
+    if (message?.type === 'CONTEXT_MENU_CAPTURED' && !state.browsingResumes &&
+        (message.windowId == null || message.windowId === state.hostWindowId)) {
       (async () => {
         const loaded = await consumePendingSelection();
-        if (!loaded) await extractFromActiveTab({ silent: false, forceReset: true });
+        if (!loaded && !message.hasSelection) await extractFromActiveTab();
       })();
     }
   });
 }
 
-async function restoreSavedSessionIntoState(savedSession) {
+function restoreSavedSessionIntoState(savedSession) {
   if (savedSession.sessionKey) {
     state.sessionKey = savedSession.sessionKey;
   }
@@ -2544,6 +2602,8 @@ async function restoreSavedSessionIntoState(savedSession) {
     savedSession.viewingVersion || savedSession.lastResult?.activeVersion || null;
   state.sessionUrl =
     savedSession.sessionUrl || normalizeJobUrl(savedSession.lastResult?.sourceUrl || '');
+  state.jobSessionUrl = savedSession.jobSessionUrl ?? (!state.archiveTabUrl && isTrackableWebUrl(state.sessionUrl)
+    ? normalizeJobUrl(state.sessionUrl) : '');
   state.sourceUrl =
     savedSession.sourceUrl || savedSession.lastResult?.sourceUrl || '';
   state.pageTitle = savedSession.pageTitle || '';
@@ -2552,10 +2612,12 @@ async function restoreSavedSessionIntoState(savedSession) {
   els.jobTitleInput.value =
     savedSession.jobTitle || savedSession.lastResult?.jobTitle || '';
   els.jdTextarea.value =
-    savedSession.jobDescription || savedSession.lastResult?.jobDescription || '';
+    savedSession.jobDescription ?? savedSession.lastResult?.jobDescription ?? '';
   state.messages = Array.isArray(savedSession.messages) ? savedSession.messages : [];
-  state.companyManual = false;
-  state.jobTitleManual = false;
+  els.chatInput.value = savedSession.composerText || '';
+  state.companyManual = savedSession.companyManual === true;
+  state.jobTitleManual = savedSession.jobTitleManual === true;
+  state.jobDescriptionManual = savedSession.jobDescriptionManual === true;
   updateJobDisplay();
   renderActiveDraftStrip();
   renderChatThread();
@@ -2563,101 +2625,67 @@ async function restoreSavedSessionIntoState(savedSession) {
   if (state.resumeId && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
 }
 
+async function initializeEditorSession(tab) {
+  const tabUrl = isTrackableWebUrl(tab?.url) ? normalizeJobUrl(tab.url) : '';
+  const [windowSession, jobSession, { previewSession }, { lastPreviewSession }] = await Promise.all([
+    readWindowSession(state.hostWindowId),
+    readJobSession(tabUrl),
+    chrome.storage.session.get('previewSession'),
+    chrome.storage.local.get('lastPreviewSession'),
+  ]);
+  const fallback = previewSession?.result ? previewSession : lastPreviewSession;
+  const fallbackUrl = normalizeJobUrl(fallback?.result?.sourceUrl);
+  const canUsePreview = fallback?.result && (fallback.ownerWindowId === state.hostWindowId ||
+    (tabUrl && fallbackUrl === tabUrl) || (fallback.ownerWindowId == null && !tabUrl));
+  const saved = windowSession || (canUsePreview ? {
+    lastResult: fallback.result,
+    sessionUrl: fallbackUrl,
+    viewingVersion: fallback.viewingVersion,
+  } : null);
+  if (saved?.archiveTabUrl && saved.archiveTabUrl === tabUrl) {
+    restoreSavedSessionIntoState(saved);
+    return;
+  }
+
+  if (jobSession) {
+    await showJobSession(null, tab, { saved: jobSession });
+    return;
+  }
+
+  const savedUrl = normalizeJobUrl(saved?.sessionUrl || saved?.lastResult?.sourceUrl);
+  const extracted = tabUrl && tab.id ? await extractTabFields(tab.id).catch(() => null) : null;
+  if (extracted?.isJobPage && normalizeJobUrl(extracted.url || tab.url) === tabUrl) {
+    if (saved && tabUrl !== savedUrl && saved.jobSessionUrl === undefined && !saved.archiveTabUrl && isTrackableWebUrl(savedUrl)) {
+      await writeSidebarSession(state.hostWindowId, { ...saved, jobSessionUrl: savedUrl }).catch(() => {});
+    }
+    await showJobSession(extracted, tab, { saved: tabUrl === savedUrl ? saved : null });
+  } else if (saved) {
+    restoreSavedSessionIntoState(saved);
+    await persistActiveSession();
+  } else if (extracted) {
+    await showJobSession(extracted, tab, { remember: false, saved: null });
+  }
+}
+
 async function init() {
-  wireEvents();
   await loadSettings();
   state.folder = isFolderPickerSupported() ? await getSavedFolder() : null;
   renderFolderState();
   renderChatThread();
   updateJobDisplay();
 
+  const win = await chrome.windows.getCurrent().catch(() => null);
+  const tab = await getActiveTab().catch(() => null);
+  state.hostWindowId = win?.id ?? tab?.windowId ?? null;
+  wireEvents();
+
+  const healthPromise = checkServerHealth().then(() => triggerServerWarmup());
   try {
-    const win = await chrome.windows.getCurrent();
-    if (typeof win?.id === 'number') state.hostWindowId = win.id;
-  } catch {
-    // ignore
-  }
-
-  // Run server health check & warmup in parallel so sidebar opens instantaneously
-  const healthPromise = (async () => {
-    await checkServerHealth();
-    triggerServerWarmup();
-  })();
-
-  const usedSelection = await consumePendingSelection();
-  if (usedSelection) {
-    await healthPromise;
-    return;
-  }
-
-  const [{ activeSidebarSession }, { previewSession }, { lastPreviewSession }] = await Promise.all([
-    chrome.storage.session.get('activeSidebarSession'),
-    chrome.storage.session.get('previewSession'),
-    chrome.storage.local.get('lastPreviewSession'),
-  ]);
-
-  const fallbackResult = previewSession?.result || lastPreviewSession?.result || null;
-  const savedSession =
-    activeSidebarSession ||
-    (fallbackResult
-      ? {
-          sessionUrl: normalizeJobUrl(fallbackResult.sourceUrl || ''),
-          sourceUrl: fallbackResult.sourceUrl || '',
-          lastResult: fallbackResult,
-          viewingVersion:
-            previewSession?.viewingVersion ||
-            lastPreviewSession?.viewingVersion ||
-            fallbackResult.activeVersion ||
-            1,
-          messages: [],
-        }
-      : null);
-
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && typeof tab.windowId === 'number' && state.hostWindowId === null) {
-    state.hostWindowId = tab.windowId;
-  }
-
-  if (!tab?.id || !isTrackableWebUrl(tab.url)) {
-    if (savedSession) await restoreSavedSessionIntoState(savedSession);
-    return;
-  }
-
-  if (savedSession?.resumeId && savedSession.archiveTabUrl === normalizeJobUrl(tab.url)) {
-    await restoreSavedSessionIntoState(savedSession);
-    return;
-  }
-
-  const extracted = await extractTabFields(tab.id).catch(() => null);
-  const tabNorm = normalizeJobUrl(extracted?.url || tab.url);
-  const savedNorm = normalizeJobUrl(savedSession?.sessionUrl || savedSession?.lastResult?.sourceUrl || '');
-
-  if (extracted?.isJobPage) {
-    if (savedSession && savedNorm && tabNorm === savedNorm) {
-      await restoreSavedSessionIntoState(savedSession);
-      if (!els.jdTextarea.value.trim() && extracted.jobDescription) {
-        els.jdTextarea.value = extracted.jobDescription;
-        updateJobDisplay();
-      }
-    } else {
-      // Entered a new job description page: clean previous session and start fresh
-      await startNewJobSession(extracted, tab, { forceReset: Boolean(savedSession) });
-    }
-    return;
-  }
-
-  if (savedSession) {
-    await restoreSavedSessionIntoState(savedSession);
-  } else if (extracted) {
-    // Fresh empty state on a non-standard page: populate fields without locking sessionUrl unless JD exists
-    await startNewJobSession(extracted, tab, { forceReset: false });
-    if (!extracted.jobDescription || extracted.jobDescription.length < 150) {
-      state.sessionUrl = '';
-    }
-  }
-
-  if (extracted?.pendingSpaLoad) {
-    scheduleAutoPageCheck(tab.id, { delayMs: 750, allowRetry: true });
+    await initializeEditorSession(tab);
+    await consumePendingSelection();
+  } finally {
+    state.initializing = false;
+    void checkActiveJobTab();
   }
   await healthPromise;
 }

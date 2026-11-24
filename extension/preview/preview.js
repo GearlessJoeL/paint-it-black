@@ -163,8 +163,7 @@ function renderRevisions() {
     if (btn.disabled) btn.title = 'This revision has no PDF.';
     btn.addEventListener('click', async () => {
       if (!state.session) return;
-      const nextSession = { ...state.session, viewingVersion: rev.version };
-      await chrome.storage.session.set({ previewSession: nextSession });
+      await updateOwnedPreviewSession(state.session, { viewingVersion: rev.version });
     });
     els.revisionBar.append(btn);
   }
@@ -176,6 +175,19 @@ function renderRevisions() {
     els.restoreText.textContent = `Viewing v${viewingVersion} (active is v${activeVersion})`;
     els.btnRestore.textContent = `Use v${viewingVersion} as Active`;
   }
+}
+
+async function updateOwnedPreviewSession(previous, update) {
+  return navigator.locks.request('paint-it-black-preview-session', async () => {
+    const { previewSession } = await chrome.storage.session.get('previewSession');
+    const current = previewSession || (await chrome.storage.local.get('lastPreviewSession')).lastPreviewSession;
+    if (!current?.result || current.ownerWindowId !== previous.ownerWindowId || current.ownerSessionKey !== previous.ownerSessionKey ||
+        current.result?.resumeId !== previous.result?.resumeId || current.result?.folderSlug !== previous.result?.folderSlug) return false;
+    const next = { ...current, ...update };
+    await chrome.storage.session.set({ previewSession: next });
+    await chrome.storage.local.set({ lastPreviewSession: next });
+    return true;
+  });
 }
 
 async function renderCanvas({ forceReload = false } = {}) {
@@ -378,8 +390,9 @@ function wireEvents() {
   });
 
   els.btnRestore.addEventListener('click', async () => {
-    const result = state.session?.result;
-    const version = state.session?.viewingVersion;
+    const session = state.session;
+    const result = session?.result;
+    const version = session?.viewingVersion;
     const revision = result?.revisions?.find((entry) => entry.version === version);
     if (!(result?.folderSlug || result?.resumeId) || result.readOnly || !revision || revision.hasPdf === false || revision.hasTex === false) return;
     try {
@@ -389,15 +402,12 @@ function wireEvents() {
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const restored = await res.json();
-      await chrome.storage.session.set({
-        previewSession: {
-          ...state.session,
-          result: restored,
-          viewingVersion: restored.activeVersion,
-          revisionNonce: Date.now(),
-        },
+      const published = await updateOwnedPreviewSession(session, {
+        result: restored,
+        viewingVersion: restored.activeVersion,
+        revisionNonce: Date.now(),
       });
-      announce(`Restored version ${restored.activeVersion} as active draft`);
+      if (published) announce(`Restored version ${restored.activeVersion} as active draft`);
     } catch (err) {
       announce(`Restore failed: ${err.message}`);
     }

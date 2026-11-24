@@ -87,6 +87,9 @@ If the setup tab opened before the installer finished, click **Reconnect**.
 
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
 Review the draft, ask for edits in the sidebar, and click **Save PDF** when it's ready.
+During the same Chrome session, returning to a job posting restores its chat, unsent
+message, and selected resume version. The sidebar finishes any running request before
+switching jobs.
 
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
 **Quick View** previews the PDF in the list. **Retrieve** opens the selected resume
