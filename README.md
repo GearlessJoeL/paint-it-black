@@ -112,6 +112,7 @@ flowchart TD
 
 ## Resources
 
+- [Changelog](CHANGELOG.md)
 - [Setup skill for AI agents](.agents/skills/paint-it-black-setup/SKILL.md)
 - [Fictional computer science resume sample](resume-sample/)
 

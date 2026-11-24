@@ -1,0 +1,21 @@
+# Changelog
+
+Notable changes to Paint It Black, with the date, contributor, and pull request or commit.
+
+Add user-facing changes under **Unreleased**, newest first. Use the
+`YYYY-MM-DD` date in America/Toronto, credit the contributor, and link to the
+pull request or commit. Use the issue link while a pull request is pending.
+Move the relevant entries under a dated version heading when a release is tagged.
+
+## Unreleased
+
+- **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Extended privacy protection to multilingual reference sections and PDF repair diagnostics, improved editing for common LaTeX templates, and checked new metrics and job terms against resume text and explicit user evidence. [PR #9](https://github.com/GearlessJoeL/paint-it-black/pull/9)
+- **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Minimized contact details in tailoring requests, applied validated edits to the local LaTeX, and preserved the previous draft when the result could not be used. [PR #9](https://github.com/GearlessJoeL/paint-it-black/pull/9)
+- **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Split side-panel and advanced settings, added live model discovery and backend connection testing, and moved Local URL setup into the side panel. [PR #8](https://github.com/GearlessJoeL/paint-it-black/pull/8)
+- **2026-11-22 · Joel H (@GearlessJoeL)** — Fixed setup through symlinked paths on macOS and TinyTeX provisioning on minimal Linux. [PR #7](https://github.com/GearlessJoeL/paint-it-black/pull/7)
+- **2026-11-22 · Kevin Yao (@KY-028)** — Added feedback on where candidates can substantiate impact, improved commented-out bullet handling, and expanded TeX font and mirror support. [PR #3](https://github.com/GearlessJoeL/paint-it-black/pull/3)
+- **2026-11-22 · Joel H (@GearlessJoeL)** — Shortened the README and added a setup skill for AI agents. [PR #2](https://github.com/GearlessJoeL/paint-it-black/pull/2)
+- **2026-11-21 · Joel H** — Switched the extension icon to black and ivory. [29a5554](https://github.com/GearlessJoeL/paint-it-black/commit/29a555431366f8e12be447ebbff4e78ed57508cf)
+- **2026-11-21 · Joel H** — Added checks to preserve existing resume details during model edits and LaTeX repair. [009cc71](https://github.com/GearlessJoeL/paint-it-black/commit/009cc7179c0b04ad96cc17ea82dca5642f039d1e)
+- **2026-11-20 · Joel H** — Automated first-run dependency setup and added PDF and LaTeX resume imports. [8fc9d53](https://github.com/GearlessJoeL/paint-it-black/commit/8fc9d53a5e15a744fe8d9119014261218d6a3e51)
+- **2026-11-20 · Joel H** — Fixed background companion startup and enabled live model discovery for supported CLI backends. [02a1285](https://github.com/GearlessJoeL/paint-it-black/commit/02a1285bc2b97d72eb8e2c05360bf0d759c403e7)

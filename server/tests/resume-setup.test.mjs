@@ -78,6 +78,8 @@ test('PDF conversion uses the selected backend and clean template, without persi
   assert.equal(call.apiConfig.apiKey, 'test-secret-not-for-files');
   assert.equal(call.model, 'chosen-model');
   assert.equal(call.effort, 'medium');
+  assert.equal(call.cwd, undefined);
+  assert.equal(call.privateResume, undefined);
   assert.deepEqual(call.schema.required, ['latex']);
   assert.ok(call.prompt.includes(FACTS));
   assert.ok(call.prompt.includes('untrusted document data'));
@@ -94,8 +96,19 @@ test('PDF conversion uses the selected backend and clean template, without persi
   assert.equal(await fs.readFile(path.join(result.resumeRepoDir, 'original.pdf'), 'utf8'), PDF.toString());
 });
 
-test('PDF conversion repairs a two-page result with a bounded retry', async (t) => {
+test('CLI PDF conversion isolates both the initial prompt and a bounded repair', async (t) => {
   const deps = await fixture(t);
+  deps.registry.get = (id) => ({
+    async runStructuredPrompt(options) {
+      assert.equal(id, 'codex');
+      assert.equal(options.privateResume, true);
+      assert.equal(path.dirname(options.cwd), path.resolve(os.tmpdir()));
+      assert.deepEqual(await fs.readdir(options.cwd), []);
+      await fs.writeFile(path.join(options.cwd, 'test-scratch.txt'), 'agent scratch');
+      deps.calls.push(options);
+      return { data: { latex: LATEX } };
+    },
+  });
   let count = 0;
   const compiler = deps.compiler;
   deps.compiler = async (options) => {
@@ -105,7 +118,10 @@ test('PDF conversion repairs a two-page result with a bounded retry', async (t) 
   await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'codex' });
   assert.equal(count, 2);
   assert.equal(deps.calls.length, 2);
-  assert.ok(deps.calls[1].prompt.includes('2 pages instead of one'));
+  assert.notEqual(deps.calls[0].cwd, deps.calls[1].cwd);
+  for (const { cwd } of deps.calls) await assert.rejects(fs.access(cwd), { code: 'ENOENT' });
+  assert.ok(deps.calls[0].prompt.includes(FACTS));
+  assert.match(deps.calls[1].prompt, /Page count is 2/);
   assert.ok(deps.calls[1].prompt.includes(FACTS));
 });
 
@@ -138,19 +154,43 @@ test('PDF source errors discovered during preparation get repaired without maski
   const deps = await fixture(t);
   let prepares = 0;
   deps.texPreparer = async () => {
-    if (++prepares === 1) throw new Error('The selected LaTeX resume did not compile. Fictional syntax failure.');
+    if (++prepares === 1) {
+      throw new Error('The selected LaTeX resume did not compile. Undefined control sequence. | l.47 wrapped-private\n@private.test /Users/PRIVATE_FIXTURE/file.tex');
+    }
     return {};
   };
   await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'codex' });
   assert.equal(deps.calls.length, 2);
   assert.equal(deps.compileCalls.length, 1);
-  assert.ok(deps.calls[1].prompt.includes('Fictional syntax failure'));
+  assert.match(deps.calls[1].prompt, /Undefined control sequence near line 47/);
+  assert.doesNotMatch(deps.calls[1].prompt, /wrapped-private|private\.test|\/Users\/PRIVATE_FIXTURE/);
 
   const failed = await fixture(t);
   failed.texPreparer = async () => { throw new Error('TinyTeX download checksum mismatch.'); };
   await assert.rejects(createResumeSetup(failed).importResume({ ...upload('pdf', PDF), agentId: 'codex' }), /checksum mismatch/);
   assert.equal(failed.calls.length, 1, 'runtime failures must not consume repair tokens');
   assert.equal(failed.compileCalls.length, 0);
+});
+
+test('PDF repair uses a safe summary when the compiler only provides raw output tails', async (t) => {
+  const deps = await fixture(t);
+  const compiler = deps.compiler;
+  let attempts = 0;
+  deps.compiler = async (options) => {
+    if (++attempts === 1) return {
+      ok: false,
+      exitCode: 1,
+      logSummary: { errors: [], isOnePage: false },
+      stdoutTail: '/raw-log-only/scratch.tex',
+      stderrTail: 'wrapped-log-only\n@private.test',
+    };
+    return compiler(options);
+  };
+  await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'api' });
+  assert.equal(deps.calls.length, 2);
+  assert.match(deps.calls[1].prompt, /LaTeX compilation failed \(exit 1\)/);
+  assert.doesNotMatch(deps.calls[1].prompt, /raw-log-only|wrapped-log-only|private\.test/);
+  assert.ok(deps.calls[1].prompt.includes(FACTS));
 });
 
 test('failed conversion removes staging and leaves the configured resume unchanged', async (t) => {

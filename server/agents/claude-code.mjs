@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { extractJsonObject } from './antigravity.mjs';
 import { discoverClaudeModels } from './claude-models.mjs';
+import { PRIVATE_CLAUDE_ARGS } from './private-resume.mjs';
 
 const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]|\r/g;
 const AUTH_ERROR_RE =
@@ -228,6 +229,7 @@ export class ClaudeCodeCliAdapter {
     cwd = os.tmpdir(),
     conversationId = '',
     signal,
+    privateResume = false,
     connectionTest = false,
     onEvent = () => {},
   }) {
@@ -243,18 +245,11 @@ export class ClaudeCodeCliAdapter {
       JSON.stringify(schema),
     ];
 
-    if (connectionTest) {
-      args.push(
-        '--no-session-persistence',
-        '--disable-slash-commands',
-        '--strict-mcp-config',
-        '--mcp-config', '{"mcpServers":{}}',
-        '--settings', '{"disableAllHooks":true}',
-      );
-    }
+    const isolated = privateResume || connectionTest;
+    if (isolated) args.push(...PRIVATE_CLAUDE_ARGS);
     if (model && model !== 'cli-default') args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    if (conversationId) args.push('--resume', conversationId);
+    if (!isolated && conversationId) args.push('--resume', conversationId);
 
     onEvent({ kind: 'status', text: `Running Claude Code (${model || 'default'})…` });
 

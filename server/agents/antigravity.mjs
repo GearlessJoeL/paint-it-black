@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PRIVATE_ANTIGRAVITY_ARGS } from './private-resume.mjs';
 
 const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]|\r/g;
 const AUTH_ERROR_RE =
@@ -996,6 +997,7 @@ export class AntigravityCliAdapter {
     cwd = os.tmpdir(),
     conversationId = '',
     signal,
+    privateResume = false,
     connectionTest = false,
     onEvent = () => {},
   }) {
@@ -1017,17 +1019,11 @@ export class AntigravityCliAdapter {
         '--print-timeout', connectionTest ? '45s' : '300s',
         '--json-schema', schemaPath,
       ];
-      if (connectionTest) {
-        const deny = ['read_file', 'write_file', 'read_url', 'execute_url', 'command', 'mcp']
-          .map((action) => `${action}(*)`);
-        args.push('--sandbox', '--settings', JSON.stringify({
-          toolPermission: 'strict',
-          permissions: { deny },
-        }));
-      }
+      const isolated = privateResume || connectionTest;
+      if (isolated) args.push(...PRIVATE_ANTIGRAVITY_ARGS);
       if (modelArg) args.push('--model', modelArg);
       if (effortArg) args.push('--effort', effortArg);
-      if (conversationId) args.push('--conversation', conversationId);
+      if (!isolated && conversationId) args.push('--conversation', conversationId);
       args.push(`--print=${prompt}`);
       return await this.#spawnAndCollect({ args, cwd, signal, onEvent });
     } finally {

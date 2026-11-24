@@ -1,14 +1,13 @@
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
 import { checkLatexToolchain, compileLatex } from './latex.mjs';
 import {
-  applyLatexSlots,
   extractCompatibleSlotUpdates,
   extractLatexSlots,
-  hasNewRedactionPlaceholders,
   sanitizeLatexCommands,
 } from './latex-slots.mjs';
 import {
@@ -25,10 +24,22 @@ import {
   selectMasterResume,
   shouldUseLatexSlots,
 } from './prompt-builder.mjs';
+import { applyAuthorizedResumeEdit, applyResumeEdits } from './resume-edits.mjs';
+import { createResumePrivacy } from './resume-privacy.mjs';
 import { buildOutputNames, resolveSafeTailoredDir } from './slug.mjs';
 
 function cleanLatexString(raw) {
   return sanitizeLatexCommands(raw);
+}
+
+function localEditResult(edit, intent) {
+  return {
+    data: {
+      intent,
+      reply: edit.changeSummary.join(' '),
+      changeSummary: edit.changeSummary,
+    },
+  };
 }
 
 function assertValidLatexSkeleton(tex) {
@@ -317,53 +328,38 @@ export class TailorService {
     };
   }
 
-  async warmup({ agentId = 'antigravity', model = '', effort = '' } = {}) {
-    const agent = this.registry.get(agentId);
-    if (!agent?.prewarm) return { ok: false };
-    return agent.prewarm({ schema: UNIFIED_OUTPUT_SCHEMA, model, effort });
+  async warmup() {
+    // Private resume turns use one-shot CLI processes in an isolated cwd.
+    return { ok: false };
   }
 
-  async reconnect({ agentId = 'antigravity', model = '', effort = '' } = {}) {
+  async reconnect() {
     this.registry.resetAll?.();
-    const health = await this.getHealth({ forceRefresh: true });
-    if (agentId === 'antigravity') {
-      this.warmup({ agentId, model, effort }).catch(() => {});
-    }
-    return health;
+    return this.getHealth({ forceRefresh: true });
   }
 
-  #resolveOutputLatex(baseTex, payload, { slotsOnly, emit, jobId }) {
-    const rawFull = cleanLatexString(payload?.tailoredLatex);
-    if (rawFull && !slotsOnly) {
-      assertValidLatexSkeleton(rawFull);
-      if (hasNewRedactionPlaceholders(baseTex, rawFull)) {
-        throw new Error('The model returned redacted resume details. No PDF was saved. Try regenerating from the master or using a different backend.');
-      }
-      return rawFull;
-    }
-
-    let updates = Array.isArray(payload?.slots) ? payload.slots : null;
-    if (slotsOnly && rawFull && !updates?.length) {
-      updates = extractCompatibleSlotUpdates(baseTex, rawFull);
-      if (!updates) {
-        throw new Error('The model changed the resume structure instead of editing its text. Try regenerating or choosing a different model.');
-      }
-    }
-    if (!updates) {
-      throw new Error('The model returned neither resume edits nor a complete LaTeX document. Try regenerating or choosing a different model.');
-    }
-
-    const baseSlots = new Map(extractLatexSlots(baseTex).slots.map((slot) => [slot.id, slot]));
-    const safeUpdates = updates.filter((update) => {
-      const before = baseSlots.get(String(update?.id || '').trim())?.content || '';
-      return !hasNewRedactionPlaceholders(before, cleanLatexString(update?.latex));
+  #resolveOutputLatex(baseTex, payload, { privacy, evidenceTex, jobDescription, userEvidence, emit, jobId }) {
+    const { latex, skippedIds, changes, usedFullFallback } = applyResumeEdits({
+      baseTex,
+      projectedTex: privacy.projectLatex(baseTex),
+      payload,
+      evidenceTex,
+      jobDescription,
+      userEvidence,
+      restorePrivateText: privacy.restoreText,
     });
-    const { latex, appliedCount } = applyLatexSlots(baseTex, safeUpdates);
-    if (updates.length > 0 && appliedCount === 0) {
-      throw new Error('The model returned no usable resume edits. Try regenerating from the master or choosing a different model.');
-    }
-    if (safeUpdates.length < updates.length) {
-      emit('agent', { jobId, kind: 'status', text: 'Kept the original text where the model returned redacted details.' });
+    if (skippedIds.length) {
+      const text = 'Kept the original wording where proposed edits could not be verified.';
+      const summary = [...changes, text];
+      payload.changeSummary = summary;
+      if (payload.reply) payload.reply = summary.join(' ');
+      if (Array.isArray(payload.fixNotes)) payload.fixNotes = summary;
+      emit('agent', { jobId, kind: 'status', text });
+    } else if (usedFullFallback) {
+      const summary = changes.length ? changes : ['The editable text is unchanged.'];
+      payload.changeSummary = summary;
+      if (payload.reply) payload.reply = summary.join(' ');
+      if (Array.isArray(payload.fixNotes)) payload.fixNotes = summary;
     }
 
     assertValidLatexSkeleton(latex);
@@ -386,13 +382,13 @@ export class TailorService {
     model = '',
     effort = '',
     apiConfig = {},
-    conversationId = '',
     signal,
     emit,
     jobId,
   }) {
     const onEvent = (ev) => emit('agent', { jobId, ...ev });
-    if (typeof agent.runUnifiedTurn === 'function') {
+    const unified = typeof agent.runUnifiedTurn === 'function';
+    if (unified && (agent.id === 'api' || typeof agent.runStructuredPrompt !== 'function')) {
       return agent.runUnifiedTurn({
         sessionKey,
         prompt,
@@ -404,17 +400,22 @@ export class TailorService {
         onEvent,
       });
     }
-    return agent.runStructuredPrompt({
-      prompt,
-      schema: fallbackSchema,
-      model,
-      effort,
-      apiConfig,
-      cwd: this.config.resumeRepoDir,
-      conversationId,
-      signal,
-      onEvent,
-    });
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-it-black-agent-'));
+    try {
+      return await agent.runStructuredPrompt({
+        prompt,
+        schema: unified ? UNIFIED_OUTPUT_SCHEMA : fallbackSchema,
+        model,
+        effort,
+        apiConfig,
+        cwd,
+        privateResume: true,
+        signal,
+        onEvent,
+      });
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   async listHistory(limit = 20) {
@@ -529,13 +530,15 @@ export class TailorService {
     targetDir,
     tailoredLatex,
     masterLatex,
-    slotsOnly,
+    jobDescription,
+    userEvidence,
+    privacy,
+    allowRepair = true,
     agent,
     sessionKey = '',
     model,
     effort,
     apiConfig = {},
-    conversationId,
     signal,
     emit,
   }, texFilename, texPath) {
@@ -553,7 +556,7 @@ export class TailorService {
     let attempts = 0;
 
     while (
-      attempts < this.config.maxRepairAttempts &&
+      allowRepair && attempts < this.config.maxRepairAttempts &&
       (!compileResult.ok || !compileResult.logSummary.isOnePage || compileResult.logSummary.hasSevereOverfull)
     ) {
       attempts += 1;
@@ -578,11 +581,12 @@ export class TailorService {
         agent.isSessionSeeded?.(sessionKey, { model: model || '', effort: effort || '', apiConfig }),
       );
       const repairPrompt = buildRepairPrompt({
+        privacy,
         masterLatex,
         previousLatex: currentTex,
         slots: currentSlots,
         compileResult,
-        preserveSlots: slotsOnly,
+        preserveSlots: true,
         sessionSeeded: isSeeded,
         unified: typeof agent.runUnifiedTurn === 'function',
       });
@@ -595,14 +599,16 @@ export class TailorService {
         model: model || '',
         effort: effort || '',
         apiConfig,
-        conversationId: conversationId || '',
         signal,
         emit,
         jobId,
       });
 
       currentTex = this.#resolveOutputLatex(currentTex, repairResult.data, {
-        slotsOnly: slotsOnly || (compileResult.ok && currentSlots.length > 0),
+        privacy,
+        evidenceTex: masterLatex,
+        jobDescription,
+        userEvidence,
         emit,
         jobId,
       });
@@ -627,6 +633,9 @@ export class TailorService {
         compileResult.stdoutTail.slice(-600) ||
         'Unknown LaTeX error';
       throw new Error(`LaTeX compilation failed after ${attempts} repair attempt(s): ${errorDetail}`);
+    }
+    if (!compileResult.logSummary.isOnePage) {
+      throw new Error('The resume does not fit on one page. No replacement was saved.');
     }
 
     return { tailoredLatex: currentTex, compileResult, attempts, repairNotes };
@@ -677,10 +686,12 @@ export class TailorService {
     ]);
 
     const masterSlots = extractLatexSlots(masterLatex).slots;
-    const slotsOnly = shouldUseLatexSlots(masterSlots, input.userPrompt);
-    const sessionKey = String(input.sessionKey || input.sourceUrl || '').trim() || jobId;
+    const privacy = createResumePrivacy(masterLatex);
+    const authorizedEdit = applyAuthorizedResumeEdit(masterLatex, input.userPrompt);
+    const sessionKey = jobId;
     const polishPasses = input.fastMode === false ? 2 : 1;
     const prompt = buildTailorPrompt({
+      privacy,
       skillDoc,
       masterFilename,
       masterLatex,
@@ -705,7 +716,7 @@ export class TailorService {
     });
 
     const apiConfig = this.#extractApiConfig(input);
-    const agentResult = await this.#invokeAgent({
+    const agentResult = authorizedEdit ? localEditResult(authorizedEdit, 'generate') : await this.#invokeAgent({
       agent,
       sessionKey,
       prompt,
@@ -718,7 +729,7 @@ export class TailorService {
       jobId,
     });
 
-    const payload = agentResult.data;
+    const payload = agentResult.data || {};
     // Prefer AI-extracted canonical company & job title from the JD unless the user explicitly typed overrides
     const companyName = String(
       (input.companyManual && input.companyName) ||
@@ -732,7 +743,9 @@ export class TailorService {
         input.jobTitle ||
         'Role',
     ).trim();
-    let tailoredLatex = this.#resolveOutputLatex(masterLatex, payload, { slotsOnly, emit, jobId });
+    let tailoredLatex = authorizedEdit?.latex || this.#resolveOutputLatex(masterLatex, payload, {
+      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: input.userPrompt, emit, jobId,
+    });
 
     const names = buildOutputNames(companyName, jobTitle);
     const { targetDir } = resolveSafeTailoredDir(resumeRepoDir, names.folderSlug);
@@ -764,13 +777,15 @@ export class TailorService {
       texPath,
       tailoredLatex,
       masterLatex,
-      slotsOnly,
+      jobDescription,
+      userEvidence: input.userPrompt,
+      privacy,
+      allowRepair: !authorizedEdit,
       agent,
       sessionKey,
       model: input.model || '',
       effort: input.effort || '',
       apiConfig,
-      conversationId: agentResult.conversationId || '',
       signal,
       emit,
     });
@@ -952,13 +967,16 @@ export class TailorService {
           : `Regenerating fresh from ${masterFilename} with your feedback`,
     });
 
-    const sessionKey = String(input.sessionKey || folderSlug).trim();
+    const sessionKey = jobId;
     const polishPasses = input.fastMode === false ? 2 : 1;
-    const activeSlots = extractLatexSlots(mode === 'iterate' ? currentLatex : masterLatex).slots;
-    const slotsOnly = shouldUseLatexSlots(activeSlots, feedback);
+    const baseTex = mode === 'iterate' ? currentLatex : masterLatex;
+    const activeSlots = extractLatexSlots(baseTex).slots;
+    const privacy = createResumePrivacy(masterLatex, currentLatex);
+    const authorizedEdit = applyAuthorizedResumeEdit(baseTex, feedback);
     const prompt =
       mode === 'iterate'
         ? buildFeedbackPrompt({
+            privacy,
             skillDoc,
             masterFilename,
             masterLatex,
@@ -971,6 +989,7 @@ export class TailorService {
             polishPasses,
           })
         : buildTailorPrompt({
+            privacy,
             skillDoc,
             masterFilename,
             masterLatex,
@@ -992,7 +1011,7 @@ export class TailorService {
     });
 
     const apiConfig = this.#extractApiConfig(input);
-    const agentResult = await this.#invokeAgent({
+    const agentResult = authorizedEdit ? localEditResult(authorizedEdit, 'edit') : await this.#invokeAgent({
       agent,
       sessionKey,
       prompt,
@@ -1005,8 +1024,10 @@ export class TailorService {
       jobId,
     });
 
-    const payload = agentResult.data;
-    let tailoredLatex = this.#resolveOutputLatex(mode === 'iterate' ? currentLatex : masterLatex, payload, { slotsOnly, emit, jobId });
+    const payload = agentResult.data || {};
+    let tailoredLatex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTex, payload, {
+      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: feedback, emit, jobId,
+    });
 
     emit('stage', {
       jobId,
@@ -1021,13 +1042,15 @@ export class TailorService {
       texPath,
       tailoredLatex,
       masterLatex,
-      slotsOnly,
+      jobDescription,
+      userEvidence: feedback,
+      privacy,
+      allowRepair: !authorizedEdit,
       agent,
       sessionKey,
       model: input.model || '',
       effort: input.effort || '',
       apiConfig,
-      conversationId: agentResult.conversationId || '',
       signal,
       emit,
     });
@@ -1190,9 +1213,11 @@ export class TailorService {
       message: `Thinking with ${agent.label}…`,
     });
 
-    const sessionKey = String(input.sessionKey || folderSlug || sourceUrl || '').trim() || jobId;
+    const sessionKey = jobId;
     const baseTexForSlots = hasDraft ? currentLatex : masterLatex;
     const activeSlots = extractLatexSlots(baseTexForSlots).slots;
+    const privacy = createResumePrivacy(masterLatex, currentLatex);
+    const authorizedEdit = applyAuthorizedResumeEdit(baseTexForSlots, userMessage);
     const apiConfig = this.#extractApiConfig(input);
     const sessionSeeded = Boolean(
       agent.isSessionSeeded?.(sessionKey, { model: input.model || '', effort: input.effort || '', apiConfig }),
@@ -1200,6 +1225,7 @@ export class TailorService {
     const polishPasses = input.fastMode === false ? 2 : 1;
 
     const prompt = buildChatPrompt({
+      privacy,
       skillDoc,
       masterFilename,
       masterLatex,
@@ -1219,7 +1245,7 @@ export class TailorService {
       sessionSeeded,
     });
 
-    const agentResult = await this.#invokeAgent({
+    const agentResult = authorizedEdit ? localEditResult(authorizedEdit, hasDraft ? 'edit' : 'generate') : await this.#invokeAgent({
       agent,
       sessionKey,
       prompt,
@@ -1234,21 +1260,22 @@ export class TailorService {
 
     const payload = agentResult.data || {};
     const intent = ['qa', 'edit', 'generate'].includes(payload.intent) ? payload.intent : 'qa';
-    const reply = String(payload.reply || '').trim() || 'Done.';
     const rawFullTex = cleanLatexString(payload.tailoredLatex || '');
     const hasSlotEdits = Array.isArray(payload.slots) && payload.slots.length > 0;
 
-    // Pure Q&A path (or graceful fallback if agent chose qa / returned neither LaTeX nor slot edits)
-    if (intent === 'qa' || (!rawFullTex && !hasSlotEdits)) {
+    if (!authorizedEdit && intent === 'qa') {
       const chatPayload = {
         jobId,
         intent: 'qa',
-        reply,
+        reply: String(payload.reply || '').trim() || 'Done.',
         usage: agentResult.usage || null,
       };
       emit('stage', { jobId, step: 'done', progress: 100, message: 'Answered' });
       emit('chat', chatPayload);
       return chatPayload;
+    }
+    if (!authorizedEdit && !rawFullTex && !hasSlotEdits) {
+      throw new Error('The model returned no usable resume edit. No replacement was saved.');
     }
 
     // Modification or Generation path -> resolve LaTeX, compile 1-page PDF + auto-repair + archive
@@ -1258,7 +1285,10 @@ export class TailorService {
         !extractCompatibleSlotUpdates(masterLatex, currentLatex)) {
       throw new Error('The draft structure differs from the master. Use Regenerate Fresh to tailor from the master.');
     }
-    const rawTex = this.#resolveOutputLatex(baseTexForCompile, payload, { slotsOnly, emit, jobId });
+    const rawTex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
+      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: userMessage, emit, jobId,
+    });
+    const reply = String(payload.reply || '').trim() || 'Done.';
 
     const isFreshGenerate = intent === 'generate' || !hasDraft;
     const companyName = String(
@@ -1327,13 +1357,15 @@ export class TailorService {
       texPath,
       tailoredLatex: rawTex,
       masterLatex,
-      slotsOnly,
+      jobDescription,
+      userEvidence: userMessage,
+      privacy,
+      allowRepair: !authorizedEdit,
       agent,
       sessionKey,
       model: input.model || '',
       effort: input.effort || '',
       apiConfig,
-      conversationId: agentResult.conversationId || '',
       signal,
       emit,
     });

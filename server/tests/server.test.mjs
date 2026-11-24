@@ -14,6 +14,8 @@ Backend engineer experienced in Go, Kubernetes, and distributed systems.
 Go, Python, Kubernetes, gRPC, PostgreSQL, Linux
 \\end{document}
 `;
+const BASE_SUMMARY = 'Backend engineer experienced in Go, Kubernetes, and distributed systems.';
+const TAILORED_SUMMARY = 'Backend engineer building distributed systems with Go and Kubernetes.';
 
 function parseSseStream(rawText) {
   const events = [];
@@ -44,7 +46,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
   // Mock agent:
   // Call 1 (initial tailor): intentionally overflows to 2 pages
   // Call 2 (auto-repair): returns clean 1-page LaTeX (becomes v1)
-  // Call 3 (feedback regenerate): modifies Highlights heading text cleanly (becomes v2)
+  // Call 3 (feedback regenerate): modifies the editable summary (becomes v2)
   let callCount = 0;
   const mockAgent = {
     id: 'antigravity',
@@ -66,7 +68,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
       onEvent?.({ kind: 'thought', text: `Mock agent pass ${callCount}` });
 
       if (callCount === 1) {
-        const twoPageLatex = masterTex.replace('\\end{document}', '\\newpage\nOverflow test line.\n\\end{document}');
+        const longSummary = (BASE_SUMMARY + ' ').repeat(145).trim();
         return {
           conversationId: 'conv-test-1',
           usage: { total_tokens: 1234 },
@@ -82,7 +84,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
               keyResponsibilities: ['Build developer tooling and backend APIs'],
               domainKeywords: ['Developer Infrastructure', 'Observability'],
             },
-            tailoredLatex: twoPageLatex,
+            slots: [{ id: 'INTRO', latex: longSummary }],
             matchedKeywords: ['Go', 'Kubernetes', 'gRPC', 'REST APIs'],
             missingKeywords: ['Ruby'],
             changeSummary: ['Emphasized Go/Kubernetes developer infrastructure work'],
@@ -96,7 +98,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
           conversationId: 'conv-test-1',
           usage: { total_tokens: 456 },
           data: {
-            tailoredLatex: masterTex,
+            slots: [{ id: 'INTRO', latex: BASE_SUMMARY }],
             fixNotes: ['Removed overflow so resume fits strictly on 1 page'],
           },
         };
@@ -104,18 +106,14 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
 
       if (callCount === 3) {
         // Feedback regenerate pass returns updated 1-page LaTeX
-        const revisedTex = masterTex.replace(
-          'Highlights of Qualifications',
-          'Summary of Qualifications',
-        );
         return {
           conversationId: 'conv-test-2',
           usage: { total_tokens: 789 },
           data: {
-            tailoredLatex: revisedTex,
-            matchedKeywords: ['Go', 'Kubernetes', 'gRPC', 'REST APIs', 'Bazel'],
+            slots: [{ id: 'INTRO', latex: TAILORED_SUMMARY }],
+            matchedKeywords: ['Go', 'Kubernetes', 'gRPC', 'REST APIs'],
             missingKeywords: ['Ruby'],
-            changeSummary: ['Applied review feedback: renamed Highlights heading and tightened bullets'],
+            changeSummary: ['Tightened the qualifications summary'],
           },
         };
       }
@@ -272,7 +270,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
       },
       body: JSON.stringify({
         folderSlug: result.folderSlug,
-        feedback: 'Rename Highlights to Summary and emphasize Bazel.',
+        feedback: 'Make the qualifications summary more concise.',
         mode: 'iterate',
       }),
     });
@@ -282,6 +280,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
     assert.ok(regenDone, 'Expected done event on regenerate');
     assert.equal(regenDone.data.activeVersion, 2);
     assert.equal(regenDone.data.revisions.length, 2);
+    assert.ok((await fs.readFile(result.texPath, 'utf8')).includes(TAILORED_SUMMARY));
 
     // 8. Verify details & historical v1 PDF endpoint work
     const detailsRes = await fetch(`${baseUrl}/api/tailored/${result.folderSlug}/details`);
@@ -332,7 +331,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
         Origin: 'chrome-extension://testextensionid',
       },
       body: JSON.stringify({
-        message: 'Rename Technical Skills to Core Technical Skills',
+        message: 'Rename the Technical Skills section to Core Technical Skills',
         folderSlug: result.folderSlug,
       }),
     });
