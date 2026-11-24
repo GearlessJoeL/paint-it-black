@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractLatexSlots } from '../latex-slots.mjs';
 import { applyAuthorizedResumeEdit, applyResumeEdits } from '../resume-edits.mjs';
+import { createResumePrivacy } from '../resume-privacy.mjs';
 
 const RESUME = String.raw`
 \documentclass{article}
@@ -120,4 +121,90 @@ test('explicit local corrections are scoped to the named field or structural edi
     RESUME.replace('613-555-0195', '613-555-0153'));
   assert.throws(() => applyAuthorizedResumeEdit(RESUME, 'Change my name from Coordinadora de voluntariado to Marta Sample'), /contact header/);
   assert.equal(applyAuthorizedResumeEdit(RESUME, 'Write a tailored summary'), null);
+});
+
+test('explicit user facts authorize only the named target and imperatives do not authorize claims', () => {
+  const update = { id: 'B1', latex: 'Coordiné 14 turnos de voluntariado con Salesforce.' };
+  const input = {
+    baseTex: RESUME,
+    jobDescription: 'Previous use of Salesforce is required.',
+    payload: { slots: [update], missingKeywords: ['Salesforce'] },
+  };
+  assert.equal(applyResumeEdits({ ...input, userEvidence: 'In bullet 1, I coordinated 14 shifts using Salesforce.' }).appliedCount, 1);
+  for (const userEvidence of ['Add Salesforce and 14 shifts.', 'In bullet 2, I coordinated 14 shifts using Salesforce.',
+    'In bullet 1, I did not use Salesforce or coordinate 14 shifts.']) {
+    assert.throws(() => applyResumeEdits({ ...input, userEvidence }), /no usable resume edits/);
+  }
+});
+
+test('unit-aware claims preserve range equivalence without treating counts as multipliers', () => {
+  const baseTex = RESUME.replace('Coordiné 8 turnos de voluntariado.', 'Cut processing time from 12 to 8 minutes for 2 services.');
+  const edit = (latex) => applyResumeEdits({
+    baseTex, payload: { slots: [{ id: 'B1', latex }] },
+  });
+  assert.equal(edit('Cut processing time from 12 minutes to 8 minutes for 2 services.').appliedCount, 1);
+  assert.throws(() => edit('Made processing 2x faster, from 12 minutes to 8 minutes.'), /no usable resume edits/);
+  assert.throws(() => edit('Cut processing time from 12 minutes to 8ms for 2 services.'), /no usable resume edits/);
+});
+
+test('an unverified title-cased job requirement is rejected even in lowercase output', () => {
+  const result = applyResumeEdits({
+    baseTex: RESUME,
+    jobDescription: 'Candidates must have Kubernetes or Docker experience.',
+    payload: {
+      slots: [
+        { id: 'B1', latex: 'Coordiné 8 turnos de voluntariado con kubernetes.' },
+        { id: 'B2', latex: 'Documenté horas de formación cada semana.' },
+      ],
+      matchedKeywords: ['Kubernetes'],
+    },
+  });
+  assert.deepEqual(result.skippedIds, ['B1']);
+  assert.equal(result.changes.length, 1);
+  assert.match(result.changes[0], /Experiencia laboral/);
+});
+
+test('private inline markers round-trip only within their original editable field', () => {
+  const baseTex = RESUME.replace('Registré horas de formación cada semana.', 'Registré las horas de Marta Example.');
+  const privacy = createResumePrivacy(baseTex);
+  const projectedTex = privacy.projectLatex(baseTex);
+  const token = extractLatexSlots(projectedTex).slots.find(({ id }) => id === 'B2').content.match(/PBPRIVATE\d+END/)[0];
+  const options = { baseTex, projectedTex, restorePrivateText: privacy.restoreText };
+  const result = applyResumeEdits({
+    ...options, payload: { slots: [{ id: 'B2', latex: `Documenté las horas de ${token}.` }] },
+  });
+  assert.equal(result.latex, baseTex.replace('Registré las horas', 'Documenté las horas'));
+  const full = projectedTex.replace('Registré las horas', 'Documenté las horas');
+  assert.equal(applyResumeEdits({ ...options, payload: { tailoredLatex: full } }).latex, result.latex);
+  for (const slot of [{ id: 'B1', latex: `Coordiné turnos para ${token}.` },
+    { id: 'B2', latex: `Documenté las horas de ${token} y ${token}.` }]) {
+    assert.throws(() => applyResumeEdits({ ...options, payload: { slots: [slot] } }), /no usable resume edits/);
+  }
+});
+
+test('private link targets are restored for an accepted wording change', () => {
+  const bullet = String.raw`Registré \href{https://www.linkedin.com/in/marta-example}{un resumen semanal}.`;
+  const baseTex = RESUME.replace('Registré horas de formación cada semana.', bullet);
+  const privacy = createResumePrivacy(baseTex);
+  const projectedTex = privacy.projectLatex(baseTex);
+  const projected = extractLatexSlots(projectedTex).slots.find(({ id }) => id === 'B2').content;
+  assert.match(projected, /PBPRIVATE\d+END/);
+  const result = applyResumeEdits({
+    baseTex, projectedTex, restorePrivateText: privacy.restoreText,
+    payload: { slots: [{ id: 'B2', latex: projected.replace('Registré', 'Documenté') }] },
+  });
+  assert.equal(result.latex, baseTex.replace('Registré', 'Documenté'));
+});
+
+test('ordinal edits skip skills list items and preserve their layout', () => {
+  const skills = String.raw`
+\section{Skills}
+\begin{itemize}
+\item Team communication.
+\item Workshop planning.
+\end{itemize}
+`;
+  const source = RESUME.replace('\\section{Experiencia laboral}', skills + '\\section{Experiencia laboral}');
+  const result = applyAuthorizedResumeEdit(source, 'Remove the first bullet');
+  assert.equal(result.latex, source.replace('\\item Coordiné 8 turnos de voluntariado.', ''));
 });

@@ -1,9 +1,10 @@
 import { stripLatexComments } from './latex-comments.mjs';
+import { isReferenceSectionTitle } from './resume-privacy.mjs';
 
 const QUALIFICATION_SECTION_RE =
   /^(?:education|academic background|publications?|awards?|honors?|honours?|certifications?|licenses?|qualifications?|formation|etudes|diplomes|certificats?|publicaciones?|educacion|formacion(?: academica)?|certificaciones?|学历|教育|教育经历|证书|資格|学歴)$/u;
 const SKILLS_SECTION_RE =
-  /^(?:(?:(?:technical|core|professional|relevant) )?skills|competencies|competences(?: techniques)?|habilidades(?: tecnicas)?|competencias|技能|專業技能|专业技能|スキル)$/u;
+  /^(?:(?:(?:technical|core|professional|relevant) )?skills(?: (?:and|&) tools)?|tools (?:and|&) skills|competencies|competences(?: techniques| et outils)?|habilidades(?: tecnicas| y herramientas)?|competencias|技能(?:与工具)?|專業技能|专业技能|スキル)$/u;
 const SUMMARY_SECTION_RE =
   /^(?:summary|(?:professional |career )profile|professional summary|profile summary|summary of qualifications|highlights of qualifications|objective|career objective|profil|resume professionnel|perfil|resumen profesional|个人简介|個人簡介|职业概述|概要)$/u;
 const EDITABLE_BULLET_SECTIONS = [
@@ -99,15 +100,46 @@ export function hasBalancedLatexBraces(text) {
 }
 
 function normalizedSectionTitle(title) {
-  return title.normalize('NFKD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return title
+    .replace(/\\(?:textbf|textit|emph|textsc|textnormal|MakeUppercase|MakeLowercase)\b/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/\\&/g, '&')
+    .replace(/\s*\(\d{4}(?:\s*(?:--?|[–—])\s*\d{4})?\)\s*$/, '')
+    .normalize('NFKD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function linkTargets(text) {
+  const targets = [];
+  const commands = /(?<!\\)\\(href|url)(?![A-Za-z@_])/g;
+  for (const match of text.matchAll(commands)) {
+    const targetStart = match.index + match[0].length + text.slice(match.index + match[0].length).match(/^\s*/)[0].length;
+    const targetEnd = findMatchingBrace(text, targetStart);
+    if (targetEnd < 0) return null;
+    const target = text.slice(targetStart + 1, targetEnd).trim();
+    const address = target.replace(/\\([%&#_$])/g, '$1');
+    if (!/^(?:https?:\/\/[^\s\\{}]+|mailto:[^\s\\{}]+|PBPRIVATE\d+END)$/i.test(address)) return null;
+    if (match[1] === 'href') {
+      const labelStart = targetEnd + 1 + text.slice(targetEnd + 1).match(/^\s*/)[0].length;
+      if (findMatchingBrace(text, labelStart) < 0) return null;
+    }
+    targets.push(match[1] + ':' + target);
+  }
+  return targets;
+}
+
+function preservesLinkTargets(before, after) {
+  const original = linkTargets(before);
+  const proposed = linkTargets(after);
+  return original && proposed && original.length === proposed.length && original.every((link, index) => link === proposed[index]);
 }
 
 export function isInlineResumeLatex(text) {
   if (/\^\^|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text) || stripLatexComments(text) !== text) return false;
   for (const [, command] of text.matchAll(/\\([A-Za-z@_]+|.)/gs)) {
+    if (command === 'href' || command === 'url') continue;
     if (!INLINE_LATEX_COMMAND_RE.test(command) && !/^[%&#_$}{~\- \\,.!:`'"^=]$/.test(command)) return false;
   }
-  return hasBalancedLatexBraces(text);
+  return hasBalancedLatexBraces(text) && Boolean(linkTargets(text));
 }
 
 export function resumeDocumentRange(tex, visible = stripLatexComments(tex, { maskLiterals: true })) {
@@ -120,24 +152,42 @@ export function resumeDocumentRange(tex, visible = stripLatexComments(tex, { mas
 export function resumeSections(tex, visible = stripLatexComments(tex, { maskLiterals: true })) {
   const sections = [];
   const document = resumeDocumentRange(tex, visible);
-  const re = /\\section\*?\s*(?:\[[^\]\n]*]\s*)?\{/g;
+  const re = /(?<!\\)\\(?:section\*?\s*(?:\[[^\]\n]*]\s*)?|begin\s*\{\s*(rSection|resumeSection)\s*\}\s*)\{/g;
   re.lastIndex = document.start;
   let match;
   while ((match = re.exec(visible)) !== null && match.index < document.end) {
     const braceStart = match.index + match[0].length - 1;
     const braceEnd = findMatchingBrace(visible, braceStart);
     if (braceEnd === -1 || braceEnd >= document.end) continue;
+    let scopeEnd = document.end;
+    if (match[1]) {
+      const bounds = /(?<!\\)\\(begin|end)\s*\{\s*(rSection|resumeSection)\s*\}/g;
+      bounds.lastIndex = braceEnd + 1;
+      let depth = 1;
+      scopeEnd = braceEnd + 1; // An unmatched wrapper has no editable body.
+      for (let bound; (bound = bounds.exec(visible)) && bound.index < document.end;) {
+        if (bound[2] !== match[1]) continue;
+        depth += bound[1] === 'begin' ? 1 : -1;
+        if (depth === 0) {
+          scopeEnd = bound.index;
+          break;
+        }
+      }
+    }
     sections.push({
       title: visible.slice(braceStart + 1, braceEnd).trim(),
       titleStart: braceStart + 1,
       titleEnd: braceEnd,
       headerStart: match.index,
       bodyStart: braceEnd + 1,
+      scopeEnd,
     });
     re.lastIndex = braceEnd + 1;
   }
   for (let i = 0; i < sections.length; i += 1) {
-    sections[i].bodyEnd = sections[i + 1]?.headerStart ?? document.end;
+    const section = sections[i];
+    const enclosing = sections.slice(0, i).filter(({ bodyStart, scopeEnd }) => bodyStart <= section.headerStart && scopeEnd > section.headerStart);
+    section.bodyEnd = Math.min(section.scopeEnd, sections[i + 1]?.headerStart ?? document.end, ...enclosing.map(({ scopeEnd }) => scopeEnd));
   }
   return sections;
 }
@@ -147,7 +197,7 @@ export function resumeSections(tex, visible = stripLatexComments(tex, { maskLite
 export function extractLockedQualifications(tex = '') {
   const visible = stripLatexComments(tex, { maskLiterals: true });
   return resumeSections(tex, visible)
-    .filter(({ title }) => QUALIFICATION_SECTION_RE.test(normalizedSectionTitle(title)))
+    .filter(({ title }) => !isReferenceSectionTitle(title) && QUALIFICATION_SECTION_RE.test(normalizedSectionTitle(title)))
     .map(({ headerStart, bodyEnd }) => visible.slice(headerStart, bodyEnd).trim())
     .join('\n\n')
     .slice(0, 4_000);
@@ -186,17 +236,26 @@ function trimmedRange(text, start, end) {
 function plainListItems(body, offset) {
   const items = [];
   const lists = [];
-  const tokens = /\\(?:begin\s*\{([\w*]+)\}|end\s*\{([\w*]+)\}|item\b(\s*\[[^\]\n]*])?)/g;
+  const tokens = /(?<!\\)\\(?:begin\s*\{([\w*]+)\}|end\s*\{([\w*]+)\}|(?:(?:small|footnotesize|scriptsize)\s*\{\s*\\)?item\b(\s*\[[^\]\n]*])?)/g;
   let match;
   let pending;
   const close = (end) => {
     if (!pending) return;
     const range = trimmedRange(body, pending.start, end);
-    const content = body.slice(range.start, range.end);
+    const groupEnd = findMatchingBrace(body, range.start);
+    const braced = groupEnd >= 0 && groupEnd < range.end && /^\s*}*\s*$/.test(body.slice(groupEnd + 1, range.end));
+    const start = braced ? range.start + 1 : range.start;
+    const contentEnd = braced ? groupEnd : range.end;
+    const content = body.slice(start, contentEnd).trim();
     // In custom templates the first item can be a role heading before a
-    // nested list. Keep date lines and anything structural out of the patch.
-    if (content && !/\\hfill|\b(?:19|20)\d\d\b/.test(content) && isInlineResumeLatex(content)) {
-      items.push({ start: offset + range.start, end: offset + range.end, itemStart: offset + pending.itemStart, itemEnd: offset + range.end });
+    // nested list. Protect date-only and formatted heading lines while still
+    // allowing narrative achievements that mention a year.
+    if (content && !isDatedHeading(content) && isInlineResumeLatex(content)) {
+      items.push({
+        start: offset + start, end: offset + contentEnd,
+        itemStart: offset + pending.itemStart, itemEnd: offset + (braced ? groupEnd + 1 : range.end),
+        braced,
+      });
     }
     pending = null;
   };
@@ -211,17 +270,44 @@ function plainListItems(body, offset) {
       lists.pop();
     } else if (['itemize', 'enumerate'].includes(lists.at(-1))) {
       close(match.index);
-      if (!label) pending = { start: tokens.lastIndex, itemStart: match.index };
+      if (!label) pending = { start: tokens.lastIndex, itemStart: match.index + match[0].indexOf('\\item') };
     }
   }
   return items;
+}
+
+function isDatedHeading(content) {
+  const year = '(?:19|20)\\d{2}(?:[./-]\\d{1,2})?';
+  const range = '\\s*(?:--?|[–—])\\s*(?:' + year + '|present|current|now)';
+  const dates = year + '(?:' + range + ')?';
+  const dateLine = new RegExp('^\\(?\\s*' + dates + '\\s*\\)?$', 'i');
+  const parenthesizedRange = new RegExp('\\(\\s*' + year + range + '\\s*\\)\\s*$', 'i');
+  if (dateLine.test(content) || parenthesizedRange.test(content) || /\\hfill\b/.test(content)) return true;
+  return /^\\(?:textbf|textsc|textit|emph)\s*\{/.test(content) &&
+    (new RegExp('(?:^|[\\s(])' + dates + '\\)?\\s*$', 'i').test(content) || /\\\\/.test(content));
+}
+
+export function visibleResumeBulletStarts(tex) {
+  const visible = stripLatexComments(tex, { maskLiterals: true });
+  const { start, end } = resumeDocumentRange(tex, visible);
+  const skills = resumeSections(tex, visible).filter(({ title }) => SKILLS_SECTION_RE.test(normalizedSectionTitle(title)));
+  const commands = /\\(?:[A-Za-z@_]+|.)/gs;
+  commands.lastIndex = start;
+  const bullets = [];
+  for (let match; (match = commands.exec(visible)) && match.index < end;) {
+    if (match[0] !== '\\item' && match[0] !== '\\resumeItem') continue;
+    if (skills.some(({ bodyStart, bodyEnd }) => match.index >= bodyStart && match.index < bodyEnd)) continue;
+    if (match[0] === '\\item' && /^\s*\[\s*\]/.test(visible.slice(commands.lastIndex))) continue;
+    bullets.push(match.index);
+  }
+  return bullets;
 }
 
 /**
  * Parse a LaTeX master/draft into deterministic editable slots:
  * - `INTRO` for a plain summary in a recognized section.
  * - `B1..Bn` for \resumeItem or uncomplicated \item bullets in editable sections.
- * - `SKILLS` for an editable skills section body.
+ * - `SKILLS`, `SKILLS2`, ... for editable skills items or section bodies.
  */
 export function extractLatexSlots(tex) {
   const source = String(tex || '');
@@ -232,8 +318,14 @@ export function extractLatexSlots(tex) {
   const sections = resumeSections(source, visible);
 
   let bulletCounter = 0;
+  let skillsCounter = 0;
+  const appendSkills = (slot) => {
+    skillsCounter += 1;
+    slots.push({ id: skillsCounter === 1 ? 'SKILLS' : 'SKILLS' + skillsCounter, kind: 'skills', ...slot });
+  };
 
   for (const sec of sections) {
+    if (isReferenceSectionTitle(sec.title)) continue;
     const title = normalizedSectionTitle(sec.title);
     const skills = SKILLS_SECTION_RE.test(title);
     const summary = SUMMARY_SECTION_RE.test(title);
@@ -242,18 +334,15 @@ export function extractLatexSlots(tex) {
     const body = visible.slice(sec.bodyStart, sec.bodyEnd);
     const items = plainListItems(body, sec.bodyStart);
 
-    if (skills && !slots.some(({ id }) => id === 'SKILLS')) {
-      // Match `\item{...}` inside `\small{\item{...}}` or `\item{...}` directly
-      const itemMatch = body.match(/\\item\s*\{/);
-      if (itemMatch && itemMatch.index !== undefined) {
+    if (skills) {
+      // Support direct braced skill items in template-specific list wrappers.
+      for (const itemMatch of body.matchAll(/(?<!\\)\\item\s*\{/g)) {
+        const itemStart = sec.bodyStart + itemMatch.index;
+        if (items.some((item) => item.itemStart === itemStart)) continue;
         const openAbs = sec.bodyStart + itemMatch.index + itemMatch[0].length - 1;
         const closeAbs = findMatchingBrace(visible, openAbs);
         if (closeAbs !== -1 && closeAbs <= sec.bodyEnd) {
-          const content = source.slice(openAbs + 1, closeAbs).trim();
-          if (content && isInlineResumeLatex(content)) {
-            slots.push({ id: 'SKILLS', label: sec.title, kind: 'skills', start: openAbs + 1, end: closeAbs, content, bracedSkills: true });
-            continue;
-          }
+          items.push({ start: openAbs + 1, end: closeAbs, itemStart, itemEnd: closeAbs + 1, braced: true });
         }
       }
     }
@@ -267,18 +356,21 @@ export function extractLatexSlots(tex) {
       items.push({ start: openAbs + 1, end: closeAbs, itemStart: sec.bodyStart + m.index, itemEnd: closeAbs + 1 });
       itemRe.lastIndex = closeAbs - sec.bodyStart + 1;
     }
-    const sectionSlot = summary ? { id: 'INTRO', kind: 'intro' } : skills ? { id: 'SKILLS', kind: 'skills' } : null;
-    if (!items.length && sectionSlot && !slots.some(({ id }) => id === sectionSlot.id)) {
+    if (!items.length && (skills || (summary && !slots.some(({ id }) => id === 'INTRO')))) {
       const range = trimmedRange(visible, sec.bodyStart, sec.bodyEnd);
       const content = source.slice(range.start, range.end);
-      if (content && isInlineResumeLatex(content)) slots.push({ ...sectionSlot, label: sec.title, content, ...range });
+      if (content && isInlineResumeLatex(content)) {
+        const slot = { label: sec.title, content, ...range };
+        if (skills) appendSkills(slot);
+        else slots.push({ id: 'INTRO', kind: 'intro', ...slot });
+      }
     }
     for (const item of items.sort((a, b) => a.start - b.start)) {
       const content = source.slice(item.start, item.end).trim();
       if (!content || !isInlineResumeLatex(content)) continue;
       if (skills) {
-        if (!slots.some(({ id }) => id === 'SKILLS')) slots.push({ id: 'SKILLS', kind: 'skills', label: sec.title, content, ...item });
-        break;
+        appendSkills({ label: sec.title, content, ...item, bracedSkills: item.braced });
+        continue;
       }
       bulletCounter += 1;
       const subLabel = findPrecedingSubheadingLabel(body, item.itemStart - sec.bodyStart);
@@ -338,7 +430,8 @@ export function applyLatexSlots(baseTex, slotUpdates = []) {
       cleaned.includes('\\documentclass') ||
       cleaned.includes('\\begin{document}') ||
       cleaned.includes('\\end{document}') ||
-      !isInlineResumeLatex(cleaned)
+      !isInlineResumeLatex(cleaned) ||
+      !preservesLinkTargets(target.content, cleaned)
     ) {
       skippedIds.push(id);
       continue;

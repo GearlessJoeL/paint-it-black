@@ -328,41 +328,38 @@ export class TailorService {
     };
   }
 
-  async warmup({ agentId = 'antigravity', model = '', effort = '' } = {}) {
-    const agent = this.registry.get(agentId);
-    if (!agent?.prewarm) return { ok: false };
-    return agent.prewarm({ schema: UNIFIED_OUTPUT_SCHEMA, model, effort });
+  async warmup() {
+    // Private resume turns use one-shot CLI processes in an isolated cwd.
+    return { ok: false };
   }
 
-  async reconnect({ agentId = 'antigravity', model = '', effort = '' } = {}) {
+  async reconnect() {
     this.registry.resetAll?.();
-    const health = await this.getHealth({ forceRefresh: true });
-    if (agentId === 'antigravity') {
-      this.warmup({ agentId, model, effort }).catch(() => {});
-    }
-    return health;
+    return this.getHealth({ forceRefresh: true });
   }
 
-  #resolveOutputLatex(baseTex, payload, { privacy, evidenceTex, jobDescription, emit, jobId }) {
-    const { latex, skippedIds, appliedCount, usedFullFallback } = applyResumeEdits({
+  #resolveOutputLatex(baseTex, payload, { privacy, evidenceTex, jobDescription, userEvidence, emit, jobId }) {
+    const { latex, skippedIds, changes, usedFullFallback } = applyResumeEdits({
       baseTex,
       projectedTex: privacy.projectLatex(baseTex),
       payload,
       evidenceTex,
       jobDescription,
+      userEvidence,
+      restorePrivateText: privacy.restoreText,
     });
     if (skippedIds.length) {
       const text = 'Kept the original wording where proposed edits could not be verified.';
-      const reply = appliedCount ? `Updated the editable text. ${text}` : text;
-      payload.changeSummary = [reply];
-      if (payload.reply) payload.reply = reply;
-      if (Array.isArray(payload.fixNotes)) payload.fixNotes = [reply];
+      const summary = [...changes, text];
+      payload.changeSummary = summary;
+      if (payload.reply) payload.reply = summary.join(' ');
+      if (Array.isArray(payload.fixNotes)) payload.fixNotes = summary;
       emit('agent', { jobId, kind: 'status', text });
     } else if (usedFullFallback) {
-      const reply = appliedCount ? 'Updated the editable text and preserved the original structure.' : 'The editable text is unchanged.';
-      payload.changeSummary = [reply];
-      if (payload.reply) payload.reply = reply;
-      if (Array.isArray(payload.fixNotes)) payload.fixNotes = [reply];
+      const summary = changes.length ? changes : ['The editable text is unchanged.'];
+      payload.changeSummary = summary;
+      if (payload.reply) payload.reply = summary.join(' ');
+      if (Array.isArray(payload.fixNotes)) payload.fixNotes = summary;
     }
 
     assertValidLatexSkeleton(latex);
@@ -534,6 +531,7 @@ export class TailorService {
     tailoredLatex,
     masterLatex,
     jobDescription,
+    userEvidence,
     privacy,
     allowRepair = true,
     agent,
@@ -610,6 +608,7 @@ export class TailorService {
         privacy,
         evidenceTex: masterLatex,
         jobDescription,
+        userEvidence,
         emit,
         jobId,
       });
@@ -745,7 +744,7 @@ export class TailorService {
         'Role',
     ).trim();
     let tailoredLatex = authorizedEdit?.latex || this.#resolveOutputLatex(masterLatex, payload, {
-      privacy, evidenceTex: masterLatex, jobDescription, emit, jobId,
+      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: input.userPrompt, emit, jobId,
     });
 
     const names = buildOutputNames(companyName, jobTitle);
@@ -779,6 +778,7 @@ export class TailorService {
       tailoredLatex,
       masterLatex,
       jobDescription,
+      userEvidence: input.userPrompt,
       privacy,
       allowRepair: !authorizedEdit,
       agent,
@@ -1026,7 +1026,7 @@ export class TailorService {
 
     const payload = agentResult.data || {};
     let tailoredLatex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTex, payload, {
-      privacy, evidenceTex: masterLatex, jobDescription, emit, jobId,
+      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: feedback, emit, jobId,
     });
 
     emit('stage', {
@@ -1043,6 +1043,7 @@ export class TailorService {
       tailoredLatex,
       masterLatex,
       jobDescription,
+      userEvidence: feedback,
       privacy,
       allowRepair: !authorizedEdit,
       agent,
@@ -1285,7 +1286,7 @@ export class TailorService {
       throw new Error('The draft structure differs from the master. Use Regenerate Fresh to tailor from the master.');
     }
     const rawTex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
-      privacy, evidenceTex: masterLatex, jobDescription, emit, jobId,
+      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: userMessage, emit, jobId,
     });
     const reply = String(payload.reply || '').trim() || 'Done.';
 
@@ -1357,6 +1358,7 @@ export class TailorService {
       tailoredLatex: rawTex,
       masterLatex,
       jobDescription,
+      userEvidence: userMessage,
       privacy,
       allowRepair: !authorizedEdit,
       agent,

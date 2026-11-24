@@ -3,7 +3,7 @@ import test from 'node:test';
 import { stripLatexComments } from '../latex-comments.mjs';
 import { extractLatexSlots } from '../latex-slots.mjs';
 import { buildChatPrompt, buildFeedbackPrompt, buildRepairPrompt, buildTailorPrompt } from '../prompt-builder.mjs';
-import { createResumePrivacy } from '../resume-privacy.mjs';
+import { createResumePrivacy, isReferenceSectionTitle } from '../resume-privacy.mjs';
 
 const MASTER = String.raw`\documentclass{article}`;
 const MASTER_BODY = [
@@ -112,4 +112,101 @@ test('all prompt builders project documents and redact other inputs, including s
   assert.match(prompts[0], /Warehouse operations coordinator/);
   assert.match(prompts[2], /12% accuracy result/);
   assert.match(prompts[7], /Page count is 2/);
+});
+
+test('localized and decorated reference headings stay out of document and slot prompts', () => {
+  const source = [
+    String.raw`\begin{document}`,
+    String.raw`\section[Short heading]{\textbf{推荐人}}`,
+    'SENSITIVE_REFERENCE_ZH manager@example.test',
+    String.raw`\subsection{Former manager}`,
+    'SENSITIVE_NESTED_REFERENCE',
+    String.raw`\begin{rSection}{Referencias profesionales}`,
+    'SENSITIVE_REFERENCE_ES',
+    String.raw`\end{rSection}`,
+    String.raw`\section{R\'ef\'erences}`,
+    'SENSITIVE_REFERENCE_FR',
+    String.raw`\section{Experience}`,
+    String.raw`\resumeItem{Managed inventory and restocking.}`,
+    String.raw`\end{document}`,
+  ].join('\n');
+  for (const title of ['推荐人', 'Références', 'Referencias profesionales', 'References (available on request):', '推荐人 / References']) {
+    assert.equal(isReferenceSectionTitle(title), true);
+  }
+  assert.equal(isReferenceSectionTitle('Reference data systems'), false);
+  const privacy = createResumePrivacy(source);
+  const projection = privacy.projectLatex(source);
+  assert.doesNotMatch(projection, /SENSITIVE_/);
+  assert.match(projection, /\\end\{rSection\}/);
+  assert.match(projection, /Managed inventory and restocking/);
+  const prompt = buildTailorPrompt({
+    masterLatex: source, masterFilename: 'resume.tex', privacy,
+    slots: [
+      { id: 'B1', label: 'Références · Former manager', content: 'SENSITIVE_REFERENCE_FR' },
+      { id: 'B2', label: 'Experience', content: 'Managed inventory and restocking.' },
+    ],
+  });
+  assert.doesNotMatch(prompt, /SENSITIVE_/);
+  assert.match(prompt, /Managed inventory and restocking/);
+});
+
+test('pipe-separated and last-name-first candidate headings protect plain-text mentions', () => {
+  for (const name of ['Jane Doe | SWE', 'Doe, Jane']) {
+    const source = [
+      String.raw`\begin{document}`,
+      name,
+      String.raw`\section{Work Experience}`,
+      String.raw`\resumeItem{Organized a training workshop.}`,
+      String.raw`\end{document}`,
+    ].join('\n');
+    const privacy = createResumePrivacy(source);
+    const question = 'Jane Doe organized a workshop with the training team.';
+    const projected = privacy.sanitizeText(question);
+    assert.doesNotMatch(projected, /Jane Doe/);
+    assert.equal(privacy.restoreText(projected), question);
+    assert.equal(privacy.restoreText('PBPRIVATEHEADEREND PBPRIVATE9000END'), 'PBPRIVATEHEADEREND PBPRIVATE9000END');
+    if (name.includes(',')) assert.doesNotMatch(privacy.sanitizeText('Doe,Jane also ran a workshop.'), /Doe,Jane/);
+
+    const prompt = buildChatPrompt({ masterLatex: source, masterFilename: 'resume.tex', userMessage: 'Continue with the job.', history: [{ role: 'user', text: question }] });
+    assert.doesNotMatch(prompt, /Jane Doe/);
+    assert.match(prompt, /organized a workshop/);
+  }
+});
+
+test('repair forwards only recognized diagnostic categories and safe numeric metadata', () => {
+  const prompt = buildRepairPrompt({
+    masterLatex: TEMPLATE,
+    previousLatex: TEMPLATE,
+    compileResult: {
+      ok: false, exitCode: 1, stdoutTail: '/Users/SECRET_LOCAL_ACCOUNT/private.tex',
+      logSummary: {
+        errors: [
+          '! Undefined control sequence. | l.45 wrapped-secret\n@private.test /Users/SECRET_LOCAL_ACCOUNT/notes.tex',
+          '! Unrecognized diagnostic SECRET_ERROR_DETAIL.',
+        ],
+        pageCount: 2,
+        hasSevereOverfull: true,
+        overfullHbox: [{ pt: 13.5, line: '51--54', raw: 'SECRET_BOX_DETAIL' }],
+        overfullVbox: [{ pt: 9, line: 'SECRET_BOX_LINE', raw: 'SECRET_VERTICAL_DETAIL' }],
+      },
+    },
+  });
+  assert.doesNotMatch(prompt, /SECRET_|wrapped-secret|private\.test|\/Users\//);
+  assert.match(prompt, /Undefined control sequence near line 45/);
+  assert.match(prompt, /Compiler error\./);
+  assert.match(prompt, /Page count is 2/);
+  assert.match(prompt, /Overfull horizontal box by 13\.5 pt at lines 51--54/);
+  assert.match(prompt, /Overfull vertical box by 9 pt\./);
+});
+
+test('remote chat and feedback prompts constrain structural requests to existing editable text', () => {
+  const options = {
+    masterLatex: TEMPLATE, currentLatex: TEMPLATE, masterFilename: 'resume.tex', hasDraft: true,
+    userMessage: 'Add a new bullet.', feedback: 'Move the first employment entry.',
+  };
+  for (const prompt of [buildChatPrompt(options), buildChatPrompt({ ...options, sessionSeeded: true }), buildFeedbackPrompt(options)]) {
+    assert.match(prompt, /supported structural changes and protected-field corrections locally/);
+    assert.match(prompt, /structural request that cannot be applied/);
+    assert.doesNotMatch(prompt, /add\/remove sections|all requested changes|do NOT refuse|Include any new experience/);
+  }
 });

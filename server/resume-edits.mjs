@@ -8,8 +8,10 @@ import {
   resumeDocumentRange,
   resumeSections,
   sanitizeLatexCommands,
+  visibleResumeBulletStarts,
 } from './latex-slots.mjs';
 import { stripLatexComments } from './latex-comments.mjs';
+import { privateValueTokens } from './resume-privacy.mjs';
 
 function plainWords(text) {
   return String(text ?? '').normalize('NFKC').toLowerCase()
@@ -23,28 +25,87 @@ function phrase(text) {
 }
 
 function numericClaims(text) {
-  const claims = new Set();
-  const numbers = /(?<![\p{L}\p{N}])([$€£¥])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?)(?:\s*(%|percent\b|seconds?\b|secs?\b|minutes?\b|mins?\b|hours?\b|hrs?\b|days?\b|weeks?\b|months?\b|years?\b))?/gu;
-  for (const [, currency, raw, suffix] of plainWords(text).matchAll(numbers)) {
+  const visible = plainWords(String(text ?? '').replace(/\\times\b/g, '×'));
+  const numbers = /(?<![\p{L}\p{N}.,])([$€£¥])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?)(?:(?:\s*(%|×|x\b|percent\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|minutes?\b|mins?\b|hours?\b|hrs?\b|days?\b|weeks?\b|months?\b|years?\b))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/gu;
+  const units = {
+    percent: '%', x: '×', milliseconds: 'ms', millisecond: 'ms',
+    seconds: 'second', secs: 'second', sec: 'second',
+    minutes: 'minute', mins: 'minute', min: 'minute',
+    hours: 'hour', hrs: 'hour', hr: 'hour',
+    days: 'day', weeks: 'week', months: 'month', years: 'year',
+  };
+  const quantities = [...visible.matchAll(numbers)].map((match) => {
+    const [, currency = '', raw, unit, attached] = match;
     const amount = raw.replace(/,(?=\d{3}(?:[,.]|$))/g, '').replace(',', '.');
-    const unit = suffix?.replace(/^percent$/, '%').replace(/^secs?$/, 'second').replace(/^mins?$/, 'minute')
-      .replace(/^hrs?$/, 'hour').replace(/s$/, '') || '';
-    claims.add((currency || '') + Number(amount) + unit);
-  }
-  return claims;
+    const suffix = unit || attached || '';
+    return {
+      value: currency + Number(amount),
+      unit: units[suffix] || suffix,
+      start: match.index,
+      end: match.index + match[0].length,
+    };
+  });
+  return new Set(quantities.map((quantity, index) => {
+    const next = quantities[index + 1];
+    const range = next && /^(?:\s+(?:to|and)\s+|\s*[-–—至到]+\s*)$/u.test(visible.slice(quantity.end, next.start));
+    return quantity.value + (quantity.unit || (range ? next.unit : ''));
+  }));
 }
 
 function technicalTerms(text) {
   return Array.from(String(text ?? '').normalize('NFKC')
-    .replace(/\\[A-Za-z@]+/g, ' ').matchAll(/\.[A-Za-z]{2,}|[A-Za-z][A-Za-z0-9]*(?:\+\+|#)?/g), ([term]) => term);
+    .replace(/\\[A-Za-z@]+/g, ' ').replace(/\\#/g, '#')
+    .matchAll(/\.[A-Za-z]{2,}|[A-Za-z][A-Za-z0-9]*(?:\+\+|#)?/g), ([term]) => term);
 }
 
 function highSignalTerm(term) {
   return /^\.|(?:\+\+|#)$|[a-z][A-Z]|^[A-Z][A-Z\d]{1,5}s?$/.test(term);
 }
 
+function jobRequirementTerms(description) {
+  const terms = new Set(technicalTerms(description).filter(highSignalTerm).map((term) => term.toLowerCase()));
+  // Standalone title-cased names inside a requirement sentence or list.
+  // Skip sentence openings and multiword title phrases to avoid treating
+  // ordinary résumé prose as a named requirement.
+  const text = String(description ?? '');
+  for (const match of text.matchAll(/\b[A-Z][a-z]{3,}\b/g)) {
+    const before = text.slice(0, match.index).trimEnd();
+    const after = text.slice(match.index + match[0].length);
+    if (!before || /[.!?]$/.test(before) ||
+        /\b[A-Z][a-z]+\s+$/.test(text.slice(0, match.index)) ||
+        /^\s+[A-Z][a-z]+\b/.test(after)) continue;
+    terms.add(match[0].toLowerCase());
+  }
+  return terms;
+}
+
+function userStatements(value) {
+  return String(value ?? '').split(/(?<=[.!?。！？])\s+|[\r\n。！？]+/)
+    .map((statement) => statement.trim())
+    .filter((statement) => {
+      if (/[?？]$|\b(?:no|not|never|didn't|might have|could have)\b|没有|沒有|从未|從未|可能/iu.test(statement)) return false;
+      return /^(?:(?:at|in|for)\s+[^,]+,\s*)?(?:i|we)\s+(?:built|used|managed|led|worked|reduced|improved|increased|cut|trained|completed|earned|coordinated|created|maintained|processed|handled|served|supported|delivered|organized|wrote|tested|saved|implemented|designed|developed|deployed|have used)\b/i.test(statement) ||
+        /^(?:在[^，,]+[，,]\s*)?我(?:曾经|曾|已经)?(?:使用|负责|協調|协调|管理|完成|建立|培训|培訓|处理|處理|缩短|縮短|减少|減少|提高|带领|帶領|开发|開發)/u.test(statement);
+    });
+}
+
+function scopedUserStatements(statements, slot, bullets) {
+  const context = slot?.kind === 'bullet' ? statements.filter((statement) => {
+    const ordinal = statement.match(/\b(?:bullet\s+|B)(\d+)\b/i);
+    if (ordinal) return slot.id === `B${ordinal[1]}`;
+    const mentioned = bullets.filter(({ label }) => label.split(' · ').slice(1).some((part) =>
+      part.length > 2 && phrase(statement).includes(phrase(part))));
+    const labels = new Set(mentioned.map(({ label }) => label));
+    if (labels.size) return labels.size === 1 && labels.has(slot.label);
+    return bullets.length === 1 || (slot.label.includes(' · ') && bullets.every(({ label }) => label === slot.label));
+  }) : statements;
+  // Scope text identifies a target. Its numbers are not accomplishment metrics.
+  return context.map((statement) => statement.replace(/^(?:at|in|for)\s+[^,]+,\s*/i, '').replace(/^在[^，,]+[，,]\s*/u, ''));
+}
+
 export function applyResumeEdits({
   baseTex, projectedTex = baseTex, payload, evidenceTex = baseTex, userEvidence = '', jobDescription = '',
+  restorePrivateText = (text) => text,
 }) {
   const base = extractLatexSlots(baseTex).slots;
   const projected = extractLatexSlots(projectedTex).slots;
@@ -54,6 +115,9 @@ export function applyResumeEdits({
   }
 
   const byId = new Map(base.map((slot) => [slot.id, slot]));
+  const projectedById = new Map(projected.map((slot) => [slot.id, slot]));
+  const bullets = base.filter(({ kind }) => kind === 'bullet');
+  const statements = userStatements(userEvidence);
   const originalSlots = extractLatexSlots(evidenceTex).slots;
   const evidence = new Map(originalSlots.map((slot) => [slot.id, slot]));
   const full = sanitizeLatexCommands(payload?.tailoredLatex);
@@ -70,7 +134,7 @@ export function applyResumeEdits({
   const missing = (Array.isArray(payload?.missingKeywords) ? payload.missingKeywords : [])
     .filter((entry) => typeof entry === 'string').slice(0, 40)
     .map(phrase).filter((entry) => entry.length > 2);
-  const jobTerms = new Set(technicalTerms(jobDescription).filter(highSignalTerm).map((term) => term.toLowerCase()));
+  const jobTerms = jobRequirementTerms(jobDescription);
   const candidateEvidence = [
     ...base.map(({ content }) => content), ...originalSlots.map(({ content }) => content),
     extractLockedQualifications(evidenceTex),
@@ -80,12 +144,20 @@ export function applyResumeEdits({
   for (const item of updates) {
     const id = String(item?.id || '').trim();
     const before = byId.get(id);
-    const proposed = sanitizeLatexCommands(item?.latex);
+    const draft = sanitizeLatexCommands(item?.latex);
+    const expectedTokens = privateValueTokens(projectedById.get(id)?.content);
+    const suppliedTokens = privateValueTokens(draft);
+    if (expectedTokens.length !== suppliedTokens.length ||
+        expectedTokens.some((token, index) => token !== suppliedTokens[index])) {
+      skippedIds.add(id);
+      continue;
+    }
+    const proposed = restorePrivateText(draft);
     const source = evidence.get(id);
     const support = [
       before?.content || '',
       source?.label === before?.label ? source?.content || '' : '',
-      userEvidence,
+      ...scopedUserStatements(statements, before, bullets),
     ];
     if (before?.kind === 'intro' || before?.kind === 'skills') support.push(...candidateEvidence);
     const supportedNumbers = new Set(support.flatMap((text) => [...numericClaims(text)]));
@@ -93,7 +165,7 @@ export function applyResumeEdits({
     const proposedWords = phrase(proposed);
     const unsupportedGap = missing.some((term) => proposedWords.includes(term) && !support.some((text) => phrase(text).includes(term)));
     const supportedTerms = new Set(support.flatMap(technicalTerms).map((term) => term.toLowerCase()));
-    const unsupportedJobTerm = technicalTerms(proposed).filter(highSignalTerm).some((term) => {
+    const unsupportedJobTerm = technicalTerms(proposed).some((term) => {
       const normalized = term.toLowerCase();
       return jobTerms.has(normalized) && !supportedTerms.has(normalized);
     });
@@ -109,7 +181,18 @@ export function applyResumeEdits({
   if (updates.length && !result.appliedCount) {
     throw new Error('The model returned no usable resume edits. Protected, redacted, or unsupported details were skipped.');
   }
-  return { ...result, usedFullFallback, skippedIds: [...new Set([...skippedIds, ...result.skippedIds])] };
+  const changes = extractLatexSlots(result.latex).slots.flatMap(({ id, kind, label, content }) => {
+    const original = byId.get(id);
+    if (!original || original.content === content) return [];
+    if (kind === 'skills') return ['Updated the skills section.'];
+    if (kind === 'intro') return ['Updated the resume summary.'];
+    return [`Updated a bullet in ${label.split(' · ').slice(0, 2).join(' · ')}.`];
+  });
+  return {
+    ...result, usedFullFallback,
+    changes: [...new Set(changes)],
+    skippedIds: [...new Set([...skippedIds, ...result.skippedIds])],
+  };
 }
 
 function escapeLatexText(value) {
@@ -143,17 +226,7 @@ function renameSection(baseTex, { from, to }) {
 const ORDINAL = ['first', 'second', 'third', 'fourth', 'fifth'];
 
 function removeBullet(baseTex, ordinal) {
-  const visible = stripLatexComments(baseTex, { maskLiterals: true });
-  const { start, end } = resumeDocumentRange(baseTex, visible);
-  // Count the original visible bullets, including protected bullets, so
-  // "first" cannot inadvertently remove the first eligible but different item.
-  const commands = /\\([A-Za-z@_]+|.)/gs;
-  commands.lastIndex = start;
-  const bullets = [];
-  let match;
-  while ((match = commands.exec(visible)) && match.index < end) {
-    if (match[1] === 'item' || match[1] === 'resumeItem') bullets.push(match.index);
-  }
+  const bullets = visibleResumeBulletStarts(baseTex);
   const index = ordinal === 'last' ? bullets.at(-1) : bullets[ORDINAL.indexOf(ordinal)];
   const target = extractLatexSlots(baseTex).slots.find(({ kind, itemStart }) => kind === 'bullet' && itemStart === index);
   if (!target) throw new Error('The requested bullet is unavailable or belongs to a protected section.');

@@ -124,6 +124,7 @@ test('Direct API requests protect personal data through generation, feedback, an
     { intent: 'edit', slots: [{ id: 'B1', latex: overflowingBullet }] },
     { intent: 'edit', slots: [{ id: 'B1', latex: repairedBullet }] },
     { intent: 'edit', tailoredLatex: 'Invalid LaTeX returned by the model.' },
+    { intent: 'edit', slots: [{ id: 'B3', latex: 'Used NetSuite to document 14 volunteer handoffs.' }] },
   ]);
   const { service, masterPath } = await makeFixture(t, new DirectApiAdapter({ env: {} }));
   const input = {
@@ -133,6 +134,7 @@ test('Direct API requests protect personal data through generation, feedback, an
 
   const first = await service.runTailorJob(input);
   assert.equal(first.pageCount, 1);
+  assert.match(first.changeSummary.join(' '), /Updated a bullet.*Experience/s);
   assert.doesNotMatch(first.changeSummary.join(' '), /NetSuite|changed contact/);
   const draftTex = await fs.readFile(first.texPath, 'utf8');
   assert.equal(draftTex.trim(), MASTER.replace(FIRST_BULLET, revisedBullet).trim());
@@ -163,6 +165,14 @@ test('Direct API requests protect personal data through generation, feedback, an
   }
   assert.match(JSON.stringify(api.requests[0].body.messages), /Volunteer Coordinator/);
   assert.match(JSON.stringify(api.requests[2].body.messages), /page count is [2-9]|must be (?:strictly )?1 page/i);
+
+  const confirmed = await service.runRegenerateJob({
+    ...input, folderSlug: first.folderSlug,
+    feedback: 'In bullet 3, I used NetSuite to document 14 volunteer handoffs.',
+  });
+  const confirmedTex = await fs.readFile(confirmed.texPath, 'utf8');
+  assert.match(confirmedTex, /Used NetSuite to document 14 volunteer handoffs\./);
+  assert.equal(await fs.readFile(masterPath, 'utf8'), MASTER);
 });
 
 test('structured CLI receives a minimized chat prompt and explicit contact corrections stay local', async (t) => {
@@ -216,4 +226,15 @@ if (args[0] === 'mcp') {
   assert.equal((await fs.readFile(updated.texPath, 'utf8')).trim(), expected.replace(EMAIL, correctedEmail).trim());
   assert.ok(!(await assertProtectedPdf(updated.pdfPath, correctedEmail)).includes(EMAIL));
   assert.equal(await fs.readFile(masterPath, 'utf8'), MASTER);
+});
+
+test('warmup and reconnect keep private CLI processing on demand', async (t) => {
+  const { service } = await makeFixture(t, {
+    id: 'antigravity',
+    label: 'Fixture CLI',
+    async checkStatus() { return { id: 'antigravity', installed: true }; },
+    async prewarm() { assert.fail('Private resume operations must not launch a persistent warm worker.'); },
+  });
+  assert.deepEqual(await service.warmup(), { ok: false });
+  assert.ok((await service.reconnect()).agents.some(({ id }) => id === 'antigravity'));
 });

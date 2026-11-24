@@ -1,5 +1,5 @@
 import { extractLatexSlots, extractLockedQualifications } from './latex-slots.mjs';
-import { createResumePrivacy } from './resume-privacy.mjs';
+import { createResumePrivacy, isReferenceSectionTitle } from './resume-privacy.mjs';
 
 const PARTTIME_KEYWORDS = [
   'barista',
@@ -180,7 +180,7 @@ export const CHAT_OUTPUT_SCHEMA = {
     tailoredLatex: {
       type: 'string',
       description:
-        "Use ONLY when no slot list applies or structural layout outside slots must change. Leave \"\" for 'qa' or when returning `slots`.",
+        "Use only as the complete projected-document representation of wording edits within existing editable fields. Leave \"\" for 'qa' or when returning `slots`.",
     },
     matchedKeywords: { type: 'array', items: { type: 'string' } },
     missingKeywords: { type: 'array', items: { type: 'string' } },
@@ -264,9 +264,13 @@ function buildCompanyTitleRequirements({ masterFilename, companyHint, jobTitleHi
   ];
 }
 
+function isReferenceSlot({ label }) {
+  return isReferenceSectionTitle(String(label ?? '').split(/\s+·\s+/, 1)[0]);
+}
+
 export function formatSlotsForPrompt(slots = [], privacy = createResumePrivacy()) {
   return slots
-    .filter(({ label }) => !/^(?:(?:professional\s+)?references?|referees)(?:$|\s+·)/i.test(label))
+    .filter((slot) => !isReferenceSlot(slot))
     .map(({ id, label, content }) => `[${id}] (${privacy.sanitizeLatexFragment(label)})\n${privacy.sanitizeLatexFragment(content)}`)
     .join('\n\n');
 }
@@ -287,6 +291,7 @@ function lockedQualificationsContext(masterLatex, privacy) {
 
 const PRIVATE_MARKER_RULE = '- Private markers represent details kept locally. Preserve markers in the supplied structure and do not add them to new content or summaries.';
 const FULL_EDIT_RULE = '- If using tailoredLatex, return the supplied document structure with only wording changes inside existing editable fields. Leave section headings, entries, protected values, and template commands as supplied.';
+const LOCAL_STRUCTURE_RULE = '- Rewrite wording in existing editable fields only. The companion handles supported structural changes and protected-field corrections locally. For a structural request that cannot be applied, explain the limitation without proposing or claiming a document change.';
 
 const STRUCTURAL_ACTION_RE =
   /\b(remove|delete|drop|hide|omit|cut|strip|eliminate|add|insert|include|create|append|prepend|put|move|reorder|swap|rename|replace|change|edit|update|modify|adjust|tighten|reduce|increase|expand|shrink)\b/i;
@@ -295,10 +300,8 @@ const STRUCTURAL_TARGET_RE =
   /\b(sections?|publications?|education|projects?|work\s+experience|experience\s+(?:item|entry|role|section)|awards?|honors?|honours?|certifications?|references?|coursework|volunteer|leadership|summary\s+section|objective|header|contact\s+info|new\s+item|new\s+entry|new\s+role|new\s+job|new\s+experience|new\s+project|new\s+bullet|an?\s+(?:item|entry|role|job|position|internship|project|bullet)\b|(?:first|second|third|last|one)\s+(?:item|entry|role|job|project|bullet|section)|subheading|heading|title|job\s+title|company\s+name|employer|dates?|location|gpa|degree|school|university|email|phone|github|linkedin|margins?|spacing|font\s*size|layout|preamble|latex)\b/i;
 
 /**
- * Detect whether a user instruction requires editing the full LaTeX document
- * (e.g. removing/adding/reordering sections like Publications, adding/removing a
- * Work Experience or Project entry, adding/deleting bullets, or editing titles/dates/layout)
- * rather than only rewriting existing bullet text slots.
+ * Detect structural or layout instructions when choosing projected document
+ * context. Matching this condition does not authorize remote structural edits.
  */
 export function needsFullLatexEdit(instruction = '') {
   const text = String(instruction || '').trim();
@@ -341,6 +344,7 @@ export function buildTailorPrompt({
     '- Do NOT call any file, shell, or web tools. Everything needed is inline below.',
     '- Return ONLY raw JSON conforming strictly to the JSON Schema (NO markdown fences).',
     PRIVATE_MARKER_RULE,
+    LOCAL_STRUCTURE_RULE,
     ...(unified ? ['- Set `intent: "generate"` and write a brief tailored summary in `reply`.'] : []),
     '- NEVER invent skills, tools, metrics, employers, titles, or dates absent from the master resume UNLESS explicitly provided/confirmed by the user below. Put missing JD requirements ONLY in `missingKeywords`.',
     ...GENERATION_RULES,
@@ -385,10 +389,56 @@ export function buildTailorPrompt({
 
 
   if (trimmedCustom) {
-    sections.push('\n=== USER CUSTOM INSTRUCTIONS (HIGH PRIORITY) ===\n' + trimmedCustom);
+    sections.push('\n=== USER CUSTOM INSTRUCTIONS ===\n' + trimmedCustom);
   }
 
   return privacy.sanitizeText(sections.join('\n'));
+}
+
+const COMPILER_ERROR_CATEGORIES = [
+  [/undefined control sequence/i, 'Undefined control sequence'],
+  [/file .* not found/i, 'Missing file or package'],
+  [/missing \$ inserted/i, 'Unbalanced math delimiter'],
+  [/extra },|too many }|missing }|runaway argument|file ended while scanning/i, 'Unbalanced braces or incomplete argument'],
+  [/misplaced alignment tab|extra alignment tab/i, 'Invalid alignment'],
+  [/missing \\item/i, 'Malformed list item'],
+  [/illegal unit of measure|missing number, treated as zero/i, 'Invalid dimension'],
+  [/unicode character .*not set up|inputenc error/i, 'Unsupported character'],
+];
+
+function safeCompilerError(error) {
+  // TeX error context can contain arbitrary source lines or local file paths.
+  // Classify the error locally and forward only a fixed label and line number.
+  const diagnostic = String(error ?? '');
+  const heading = diagnostic.split(/\r?\n|\s+\|\s+/, 1)[0];
+  const category = COMPILER_ERROR_CATEGORIES.find(([pattern]) => pattern.test(heading))?.[1] || 'Compiler error';
+  const line = /(?:^|[\n|]\s*)l\.(\d{1,6})\b/.exec(diagnostic)?.[1];
+  return category + (line ? ' near line ' + line : '') + '.';
+}
+
+export function summarizeCompileDiagnostics(compileResult) {
+  const summary = compileResult.logSummary || {};
+  const issues = [];
+  if (!compileResult.ok) {
+    const exit = Number.isSafeInteger(compileResult.exitCode) ? ` (exit ${compileResult.exitCode})` : '';
+    issues.push(`LaTeX compilation failed${exit}.`);
+    for (const error of (summary.errors || []).slice(0, 5)) issues.push(safeCompilerError(error));
+  }
+  if (Number.isSafeInteger(summary.pageCount) && summary.pageCount > 1) {
+    issues.push(
+      `Page count is ${summary.pageCount} (MUST be strictly 1 page). Tighten verbose bullets cleanly without dropping roles, education, or factual metrics.`,
+    );
+  }
+  if (summary.hasSevereOverfull) {
+    for (const [axis, boxes] of [['horizontal', summary.overfullHbox], ['vertical', summary.overfullVbox]]) {
+      for (const box of (boxes || []).slice(0, 5)) {
+        const width = Number.isFinite(box.pt) && box.pt >= 0 ? ` by ${box.pt} pt` : '';
+        const line = /^\d{1,6}(?:--?\d{1,6})?$/.test(box.line || '') ? ` at lines ${box.line}` : '';
+        issues.push(`Overfull ${axis} box${width}${line}.`);
+      }
+    }
+  }
+  return issues.join('\n\n');
 }
 
 export function buildRepairPrompt({
@@ -401,40 +451,18 @@ export function buildRepairPrompt({
   unified = false,
   privacy = createResumePrivacy(masterLatex, previousLatex),
 }) {
-  const issues = [];
-  if (!compileResult.ok) {
-    issues.push(
-      `LaTeX compilation failed (exit ${compileResult.exitCode}):\n` +
-        privacy.sanitizeLatexFragment(compileResult.logSummary.errors.length
-          ? compileResult.logSummary.errors.join('\n')
-          : compileResult.stdoutTail.slice(-1000)),
-    );
-  }
-  if (compileResult.logSummary.pageCount && compileResult.logSummary.pageCount !== 1) {
-    issues.push(
-      `Page count is ${compileResult.logSummary.pageCount} (MUST be strictly 1 page). Tighten verbose bullets cleanly without dropping roles, education, or factual metrics.`,
-    );
-  }
-  if (compileResult.logSummary.hasSevereOverfull) {
-    issues.push(
-      `Severe Overfull warnings:\n${compileResult.logSummary.overfullHbox
-        .slice(0, 5)
-        .map((w) => `- ${privacy.sanitizeLatexFragment(w.raw)}`)
-        .join('\n')}`,
-    );
-  }
-
   const useSlots = slots.length > 0 && (preserveSlots || compileResult.ok);
   const sections = [
     'Fix the LaTeX/layout issues below so the resume compiles cleanly to strictly **1 page** with minimal overfull warnings.',
     '- Do NOT call tools; return ONLY raw JSON.',
     PRIVATE_MARKER_RULE,
+    LOCAL_STRUCTURE_RULE,
     ...(unified ? ['- Set `intent: "edit"` and briefly note fixes in `reply`.'] : []),
     '- Keep all facts, numbers, dates, and escapes valid (`\\%`, `\\&`, `\\$`, `\\_`).',
     ...(useSlots
       ? ['- Return ONLY updated slots in `slots` (leave `tailoredLatex: ""`).']
-      : ['- Return complete fixed LaTeX in `tailoredLatex` (and `slots: []`).']),
-    '\n=== ISSUES TO FIX ===\n' + issues.join('\n\n'),
+      : [FULL_EDIT_RULE, '- Return complete fixed LaTeX in `tailoredLatex` (and `slots: []`).']),
+    '\n=== ISSUES TO FIX ===\n' + summarizeCompileDiagnostics(compileResult),
   ];
 
   if (useSlots) {
@@ -470,7 +498,8 @@ export function buildFeedbackPrompt({
     'Revise the tailored resume from user feedback while keeping strictly 1 page and zero unrequested fabrication.',
     '- Do NOT call tools; return ONLY raw JSON.',
     PRIVATE_MARKER_RULE,
-    '- Include any new experience, role, project, or details explicitly provided by the user.',
+    LOCAL_STRUCTURE_RULE,
+    '- Incorporate explicitly supplied facts only where they belong in an existing editable field.',
     `- Apply ${polishPasses} writing critique pass(es) on changed lines (CAR, <=~35 words, no buzzwords, valid LaTeX single backslashes).`,
     '- After revising, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak, or [] when sufficient. Do not infer that the user lacks an accomplishment; these are areas to ask them to confirm.',
     ...(useSlots
@@ -483,6 +512,7 @@ export function buildFeedbackPrompt({
   if (useSlots) {
     sections.push('\n=== CURRENT DRAFT SLOTS ===\n' + formatSlotsForPrompt(slots, privacy));
     const facts = extractLatexSlots(masterLatex).slots
+      .filter((slot) => !isReferenceSlot(slot))
       .map(({ label, content }) => `- (${privacy.sanitizeLatexFragment(label)}) ${privacy.sanitizeLatexFragment(content)}`)
       .join('\n');
     if (facts) sections.push('\n=== MASTER FACTS (REFERENCE ONLY) ===\n' + facts);
@@ -532,13 +562,14 @@ export function buildChatPrompt({
     const deltaSections = [
       'Continue this resume session:',
       PRIVATE_MARKER_RULE,
+      LOCAL_STRUCTURE_RULE,
       '- Choose `intent`: `"qa"` (questions/advice/cover letter/outreach — no PDF edit, set `slots: []`, `tailoredLatex: ""`), `"edit"` (modify current draft), or `"generate"` (rebuild from scratch or when no draft exists yet).',
       '- NEVER invent facts/skills absent from master UNLESS explicitly provided or confirmed by the user in this conversation (e.g. a new role, project, or details the user asked you to add).',
       ...(useSlots
         ? ['- For edits, return ONLY changed `[id]` slots in `slots` (leave `tailoredLatex: ""`). Keep strictly 1 page and single LaTeX backslashes.']
         : [
             FULL_EDIT_RULE,
-            '- When the user is asking to apply changes, set `intent: "' + (hasDraft ? 'edit' : 'generate') + '"` (do NOT refuse or tell them to edit manually!), return the COMPLETE valid 1-page LaTeX document (`\\documentclass` to `\\end{document}`) in `tailoredLatex`, and set `slots: []`. Preserve all untouched preamble, macros, and contact header.',
+            '- If applying supported wording edits using the full projected document, return it in `tailoredLatex` and set `slots: []`.',
           ]),
       'FOR `"generate"`:',
       ...GENERATION_RULES,
@@ -565,19 +596,20 @@ export function buildChatPrompt({
     'INTENT ROUTING (CHOOSE ONE `intent`):',
     '1. `"qa"` — Questions, gap analysis, cover letter, outreach DM, interview prep (no PDF edit). Set `slots: []`, `tailoredLatex: ""`, full answer in `reply`.',
     hasDraft
-      ? '2. `"edit"` — Modify, shorten, add/remove sections or entries, reorder, or fix the current draft (keep 1 page; summarize changes in `reply`).'
-      : '2. `"generate"` — No draft exists yet; generate a 1-page tailored resume from master with all requested changes (summarize in `reply`).',
+      ? '2. `"edit"` — Revise wording in the current draft’s editable fields (keep 1 page and summarize changes in `reply`).'
+      : '2. `"generate"` — No draft exists yet; tailor the master’s existing editable fields for a 1-page resume (summarize in `reply`).',
     ...(hasDraft ? ['3. `"generate"` — Only if user asks to start fresh or switch master resume.'] : []),
     '',
     'RULES:',
     '- No external tool calls; return ONLY raw JSON matching schema.',
     PRIVATE_MARKER_RULE,
+    LOCAL_STRUCTURE_RULE,
     '- Never fabricate facts/metrics/skills missing from master UNLESS explicitly provided or confirmed by the user in this conversation.',
     ...(useSlots
       ? ['- For `"edit"`/`"generate"`, prefer compact `slots: [{id, latex}]` (leave `tailoredLatex: ""`) with single LaTeX backslashes.']
       : [
           FULL_EDIT_RULE,
-          '- For `"edit"`/`"generate"`, output the COMPLETE valid 1-page LaTeX document (`\\documentclass` to `\\end{document}`) in `tailoredLatex` and set `slots: []`. Preserve all untouched preamble, macros, and contact header.',
+          '- If applying supported wording edits using the full projected document, return it in `tailoredLatex` and set `slots: []`.',
         ]),
     `- ${polishPasses} writing critique pass(es) (CAR, <=~35 words/bullet, no buzzwords, valid escapes).`,
     ...buildCompanyTitleRequirements({

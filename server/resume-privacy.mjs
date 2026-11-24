@@ -11,6 +11,19 @@ const CONTACT_URL = /(?:https?:\/\/|www\.)[^\s{}<>\\|]+|(?:[\p{L}\p{N}-]+\.)+[\p
 const STREET_ADDRESS = /\b\d{1,6}\s+(?:[\p{L}\p{N}.'’-]+\s+){1,5}(?:street|st\.?|avenue|ave\.?|road|rd\.?|drive|dr\.?|lane|ln\.?|boulevard|blvd\.?|court|ct\.?|way)\b/giu;
 const HEADER_MARKER = 'PBPRIVATEHEADEREND';
 const REFERENCES_MARKER = 'PBPRIVATEREFERENCESEND';
+const PRIVATE_VALUE_TOKEN = /(?<![\p{L}\p{N}])PBPRIVATE\d+END(?![\p{L}\p{N}])/gu;
+const REFERENCE_TITLES = new Set([
+  'referees', 'referenzen', 'referenze', 'referenties', 'рекомендации', 'рекомендатели', '추천인', '추천서',
+]);
+const REFERENCE_TITLE_VARIANTS = [
+  /^(?:professional\s+)?references?(?:\s+(?:contacts?|available on request|professionnelles?))?$/,
+  /^referencias?(?:\s+(?:profesionales?|profissionais?|laborales?|de trabajo))?$/,
+  /^(?:职业|職業)?(?:推荐人|推薦人|推荐信|推薦信|参考人|參考人|证明人|證明人|推薦者|照会先|推薦状)$/,
+];
+
+export function privateValueTokens(value) {
+  return String(value ?? '').match(PRIVATE_VALUE_TOKEN) || [];
+}
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
@@ -72,7 +85,9 @@ function headerRange(source) {
     // A contact line before the next section identifies this as a header.
     const following = body.slice(firstHeading.index + firstHeading[0].length);
     const next = HEADER_END.exec(following);
-    if (next) {
+    const declaration = /^\s*(?:\[[^\]\n]*]\s*)?\{/.exec(following);
+    const title = declaration ? groupAt(following, declaration[0].length - 1) : null;
+    if (next && title && !isReferenceSectionTitle(title.value)) {
       const firstBlock = following.slice(0, next.index);
       const hasContact = [...firstBlock.matchAll(EMAIL)].length > 0 || [...firstBlock.matchAll(PHONE)].length > 0;
       if (hasContact && !/\\(?:item|resumeItem)\b/.test(firstBlock)) {
@@ -102,32 +117,71 @@ function plainLatexText(value) {
     .trim();
 }
 
-function privateReferenceSections(source) {
-  const structure = stripLatexComments(source, { maskLiterals: true });
-  const headings = [...structure.matchAll(/\\section\*?\s*\{([^{}]+)\}/g)];
-  const docEnd = structure.search(/\\end\s*\{\s*document\s*\}/);
-  return headings.flatMap((match, index) => {
-    if (!/^(?:(?:professional\s+)?references?|referees)$/i.test(plainLatexText(match[1]))) return [];
-    return [{
-      start: match.index + match[0].length,
-      end: headings[index + 1]?.index ?? (docEnd < 0 ? source.length : docEnd),
-      replacement: '\n' + REFERENCES_MARKER + '\n',
-    }];
+export function isReferenceSectionTitle(value) {
+  const title = plainLatexText(String(value ?? '').replace(/\\['"\x60^~=.]\s*(?:\{(\p{L})\}|(\p{L}))/gu, '$1$2'))
+    .normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFC').toLowerCase();
+  return title.split(/[\/|]/).some((part) => {
+    const heading = part.trim().replace(/:+$/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    return REFERENCE_TITLES.has(heading) || REFERENCE_TITLE_VARIANTS.some((pattern) => pattern.test(heading));
   });
 }
 
-function headerName(value) {
+function privateReferenceSections(source) {
+  const structure = stripLatexComments(source, { maskLiterals: true });
+  const document = /\\begin\s*\{\s*document\s*\}/.exec(structure);
+  const documentStart = document ? document.index + document[0].length : 0;
+  const tail = structure.slice(documentStart);
+  const end = tail.search(/\\end\s*\{\s*document\s*\}/);
+  const documentEnd = end < 0 ? source.length : documentStart + end;
+  const commands = /\\(chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*(?:\[[^\]\n]*]\s*)?\{|\\begin\s*\{\s*(rSection|resumeSection)\s*\}\s*\{/g;
+  const levels = ['chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
+  const sections = [];
+  commands.lastIndex = documentStart;
+  for (let match; (match = commands.exec(structure)) && match.index < documentEnd;) {
+    const title = groupAt(structure, commands.lastIndex - 1);
+    if (!title || title.end >= documentEnd) continue;
+    sections.push({
+      start: match.index, title, level: match[2] ? 1 : levels.indexOf(match[1]), environment: match[2],
+    });
+    commands.lastIndex = title.end + 1;
+  }
+  const references = [];
+  for (const [index, section] of sections.entries()) {
+    if (!isReferenceSectionTitle(section.title.value)) continue;
+    const start = section.title.end + 1;
+    const next = sections.slice(index + 1).find(({ level }) => level <= section.level);
+    const limit = section.environment ? documentEnd : next?.start ?? documentEnd;
+    // Keep the closing LaTeX environment in the projection.
+    const closing = section.environment
+      ? new RegExp('\\\\end\\s*\\{\\s*' + section.environment + '\\s*\\}')
+      : /\\end\s*\{\s*(?:rSection|resumeSection)\s*\}/;
+    const envEnd = closing.exec(structure.slice(start, limit));
+    references.push({
+      start, end: envEnd ? start + envEnd.index : limit,
+      replacement: '\n' + REFERENCES_MARKER + '\n',
+    });
+  }
+  return references;
+}
+
+function headerNames(value) {
+  const nameWords = /^[\p{L}\p{M}.'’\-]+(?: [\p{L}\p{M}.'’\-]+){0,4}$/u;
   for (const line of value.split(/\n|\\\\|\\par\b/)) {
-    const text = plainLatexText(line);
+    const text = plainLatexText(line.replace(/\\textbar\b/g, '|'));
     if (!text || /^(?:résumé|resume|cv|curriculum vitae|contact(?: details)?|personal details)$/i.test(text)) continue;
-    const name = text.replace(/\s+-\s+.*$/, '');
+    const name = text.split(/[|｜]|\s+[–—-]\s+/u, 1)[0].replace(/\$+\s*$/, '').trim();
+    const parts = name.split(/[,，]/u).map((part) => part.trim());
+    if (parts.length === 2 && parts.every((part) => nameWords.test(part))) {
+      const [family, given] = parts;
+      return [name, family + ',' + given, family + ', ' + given, given + ' ' + family];
+    }
     // Most named headers are two to five words. A non-Latin, unspaced name
     // is also usable when it is the first visible text in the header.
-    if (/^[\p{L}\p{M}.'’\-]+(?: [\p{L}\p{M}.'’\-]+){1,4}$/u.test(name) ||
-        /^[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]{2,8}$/u.test(name)) return name;
+    if ((nameWords.test(name) && name.includes(' ')) ||
+        /^[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]{2,8}$/u.test(name)) return [name];
     break;
   }
-  return '';
+  return [];
 }
 
 /**
@@ -163,7 +217,7 @@ export function createResumePrivacy(...latexSources) {
     const fields = contactValues(clean);
     documents.push({ source, clean, header, fields });
     if (header) {
-      rememberName(headerName(header.value));
+      for (const name of headerNames(header.value)) rememberName(name);
       const plain = plainLatexText(header.value);
       for (const pattern of [EMAIL, PHONE, PROFILE, CONTACT_URL, STREET_ADDRESS]) {
         for (const match of plain.matchAll(pattern)) remember(match[0].replace(/[.,;]+$/, ''));
@@ -172,7 +226,8 @@ export function createResumePrivacy(...latexSources) {
     for (const { kind, value, fullName } of fields) {
       if (kind === 'firstname' || kind === 'lastname' || kind === 'givenname' || kind === 'familyname' || kind === 'surname') continue;
       remember(plainLatexText(fullName || value));
-      if (kind === 'author' || kind === 'name') rememberName(plainLatexText(fullName || headerName(value)));
+      if (fullName) rememberName(plainLatexText(fullName));
+      else if (kind === 'author' || kind === 'name') for (const name of headerNames(value)) rememberName(name);
     }
     const given = fields.find(({ kind }) => kind === 'firstname' || kind === 'givenname');
     const family = fields.find(({ kind }) => kind === 'lastname' || kind === 'familyname');
@@ -223,6 +278,12 @@ export function createResumePrivacy(...latexSources) {
       if (projections.has(source)) return projections.get(source);
       const clean = stripLatexComments(source);
       return projectDoc({ clean, header: headerRange(clean), fields: contactValues(clean) });
+    },
+    // The caller validates which scalar tokens may appear in each editable
+    // slot before doing a local restoration. Structural markers stay opaque.
+    restoreText(value) {
+      const byToken = new Map([...values].map(([original, token]) => [token, original]));
+      return String(value ?? '').replace(PRIVATE_VALUE_TOKEN, (token) => byToken.get(token) ?? token);
     },
   };
 }
