@@ -1016,7 +1016,7 @@ export class AntigravityCliAdapter {
       const args = [
         '--output-format', 'stream-json',
         '--disable-slash-commands',
-        '--print-timeout', connectionTest ? '45s' : '300s',
+        '--print-timeout', connectionTest ? '75s' : '300s',
         '--json-schema', schemaPath,
       ];
       const isolated = privateResume || connectionTest;

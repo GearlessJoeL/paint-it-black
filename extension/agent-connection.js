@@ -1,7 +1,8 @@
 import { normalizeServerUrl } from './settings-store.js';
 
 export async function testAgentConnection({ serverUrl, signal, ...selection }) {
-  const timeout = AbortSignal.timeout(55_000);
+  const slowReasoning = selection.agentId === 'antigravity' && /^(xhigh|max)$/i.test(selection.effort);
+  const timeout = AbortSignal.timeout(slowReasoning ? 85_000 : 55_000);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response;
   let result;

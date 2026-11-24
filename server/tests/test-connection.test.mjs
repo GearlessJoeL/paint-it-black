@@ -205,6 +205,7 @@ if (args[0] === 'models') {
   const args = JSON.parse(await fs.readFile(invocation, 'utf8'));
   const options = JSON.parse(args[args.indexOf('--settings') + 1]);
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-hydrogen-xhigh');
+  assert.equal(args[args.indexOf('--print-timeout') + 1], '75s');
   assert.ok(args.includes('--sandbox'));
   assert.ok(args.includes('--disable-slash-commands'));
   assert.equal(options.toolPermission, 'strict');

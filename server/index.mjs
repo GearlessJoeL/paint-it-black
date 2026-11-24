@@ -170,7 +170,9 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         }
         const disconnected = new AbortController();
         res.once('close', () => disconnected.abort());
-        const timeout = AbortSignal.timeout(45_000);
+        const slowReasoning = body?.agentId === 'antigravity' &&
+          typeof body.effort === 'string' && /^(xhigh|max)$/i.test(body.effort);
+        const timeout = AbortSignal.timeout(slowReasoning ? 75_000 : 45_000);
         const signal = AbortSignal.any([disconnected.signal, timeout]);
         const onTimeout = () => {
           if (!res.destroyed && !res.writableEnded) {
