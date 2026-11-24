@@ -9,6 +9,7 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Replaced resume Trash with confirmed permanent deletion and added restart guidance when the running companion predates Resumes. [3ff4158](https://github.com/GearlessJoeL/paint-it-black/commit/3ff41585a7b846a0b12b296b3a72bfda61c16463)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Added a searchable side-panel library for imported and tailored resumes, with inline preview, versioned exports, and recoverable local Trash. [5ae3585](https://github.com/GearlessJoeL/paint-it-black/commit/5ae3585945b41cf279c79e0c909c586ab6a27f15)
 - **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Extended privacy protection to multilingual reference sections and PDF repair diagnostics, improved editing for common LaTeX templates, and checked new metrics and job terms against resume text and explicit user evidence. [PR #9](https://github.com/GearlessJoeL/paint-it-black/pull/9)
 - **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Minimized contact details in tailoring requests, applied validated edits to the local LaTeX, and preserved the previous draft when the result could not be used. [PR #9](https://github.com/GearlessJoeL/paint-it-black/pull/9)
