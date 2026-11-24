@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net';
 import { extractJsonObject } from './antigravity.mjs';
 
 const SESSION_IDLE_TTL_MS = 10 * 60_000;
@@ -36,16 +37,9 @@ export const API_PROVIDER_DEFAULTS = {
   local: {
     label: 'Local URL (Ollama / LM Studio / vLLM)',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'qwen2.5:14b',
     requiresKey: false,
     envVar: 'LOCAL_API_KEY',
-    models: [
-      { id: 'qwen2.5:14b', label: 'qwen2.5:14b (Ollama)' },
-      { id: 'qwen2.5:7b', label: 'qwen2.5:7b (Ollama fast)' },
-      { id: 'llama3.1:8b', label: 'llama3.1:8b (Ollama)' },
-      { id: 'gemma3:12b', label: 'gemma3:12b (Ollama)' },
-      { id: 'mistral:7b', label: 'mistral:7b (Ollama)' },
-    ],
+    models: [],
   },
   anthropic: {
     label: 'Anthropic (Claude)',
@@ -77,6 +71,26 @@ function isLocalBaseUrl(url) {
   return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|host\.docker\.internal|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[^/]+\.local)(:\d+)?(\/|$)/i.test(
     String(url || '').trim(),
   );
+}
+
+function normalizeLocalBaseUrl(value) {
+  let url;
+  try { url = new URL(value); } catch { /* Use the error below. */ }
+  if (!url || !['http:', 'https:'].includes(url.protocol) ||
+      url.username || url.password || url.href.includes('?') || url.href.includes('#')) {
+    throw new Error('Enter an HTTP or HTTPS model server URL without credentials, a query, or a fragment.');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '') || '/v1';
+  return url.href;
+}
+
+function isPrivateModelHost(hostname) {
+  if (hostname === 'localhost' || hostname === '[::1]' || hostname === '0.0.0.0') return true;
+  if (/^\[f[cd][0-9a-f]{2}:/i.test(hostname)) return true;
+  if (!isIPv4(hostname)) return false;
+  const [first, second] = hostname.split('.').map(Number);
+  return first === 127 || first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
 }
 
 function normalizeProvider(raw) {
@@ -126,11 +140,12 @@ export class DirectApiAdapter {
 
     const envBaseUrl = provider === 'local' ? this.env.LOCAL_API_BASE_URL || this.env.API_BASE_URL : this.env.API_BASE_URL;
     const apiKey = String(apiConfig.apiKey || envKey || '').trim();
-    const baseUrl = String(apiConfig.baseUrl || this.apiDefaults.baseUrl || envBaseUrl || defaults.baseUrl)
+    const chosenUrl = String(apiConfig.baseUrl || this.apiDefaults.baseUrl || envBaseUrl || defaults.baseUrl)
       .trim()
       .replace(/\/+$/, '');
+    const baseUrl = provider === 'local' ? normalizeLocalBaseUrl(chosenUrl) : chosenUrl;
     const resolvedModel =
-      String(model && model !== 'cli-default' ? model : apiConfig.model || this.env.API_MODEL || defaults.defaultModel).trim();
+      String(model && model !== 'cli-default' ? model : apiConfig.model || this.env.API_MODEL || defaults.defaultModel || '').trim();
 
     return { provider, apiKey, baseUrl, model: resolvedModel };
   }
@@ -141,7 +156,6 @@ export class DirectApiAdapter {
     const allModels = [
       ...API_PROVIDER_DEFAULTS.openai.models,
       ...API_PROVIDER_DEFAULTS.openrouter.models,
-      ...API_PROVIDER_DEFAULTS.local.models,
       ...API_PROVIDER_DEFAULTS.anthropic.models,
       ...API_PROVIDER_DEFAULTS.gemini.models,
     ];
@@ -162,6 +176,53 @@ export class DirectApiAdapter {
     };
   }
 
+  async discoverLocalModels({ baseUrl, apiKey, signal } = {}) {
+    const cfg = this.#resolveConfig({ apiConfig: { provider: 'local', baseUrl: baseUrl?.trim(), apiKey } });
+    if (baseUrl?.trim() && !apiKey?.trim() && cfg.apiKey) {
+      let configuredOrigin;
+      try {
+        const configured = this.#resolveConfig({ apiConfig: { provider: 'local' } });
+        configuredOrigin = new URL(configured.baseUrl).origin;
+      } catch { /* An invalid configured URL must not receive the environment key. */ }
+      if (new URL(cfg.baseUrl).origin !== configuredOrigin) cfg.apiKey = '';
+    }
+    return this.#listLocalModels({ ...cfg, signal });
+  }
+
+  async #listLocalModels({ baseUrl, apiKey, signal }) {
+    if (!isPrivateModelHost(new URL(baseUrl).hostname)) {
+      throw new Error('Model discovery requires localhost or a private IP address.');
+    }
+    const endpoint = `${baseUrl.replace(/\/chat\/completions$/i, '')}/models`;
+    const headers = { Accept: 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const timeout = AbortSignal.timeout(4000);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let models;
+    try {
+      const response = await fetch(endpoint, { headers, redirect: 'error', signal: requestSignal });
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 401 || response.status === 403) {
+          throw new Error('The model server rejected the API key. Check the key in settings.');
+        }
+        throw new Error(`The model server could not list models (HTTP ${response.status}). Check the URL and port.`);
+      }
+      models = await response.json();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (timeout.aborted) throw new Error('The model server took too long to respond. Check the URL and port.');
+      if (error instanceof SyntaxError) throw new Error('The model server returned an invalid model list.');
+      if (error instanceof TypeError) throw new Error('Could not reach the model server. Check that it is running and confirm the URL and port.');
+      throw error;
+    }
+    if (!Array.isArray(models?.data)) throw new Error('The model server returned an invalid model list.');
+    const ids = new Set(models.data.flatMap((model) => (
+      typeof model?.id === 'string' && model.id.trim() ? [model.id.trim()] : []
+    )));
+    return Array.from(ids, (id) => ({ id, label: id }));
+  }
+
   #getSessionKey(sessionKey, cfg) {
     if (!sessionKey) return '';
     return `${sessionKey}::${cfg.provider}::${cfg.baseUrl}::${cfg.model}`;
@@ -180,7 +241,7 @@ export class DirectApiAdapter {
     return entry.messages.length > 0;
   }
 
-  async #callOpenAi({ provider, baseUrl, apiKey, model, effort, messages, signal }) {
+  async #callOpenAi({ provider, baseUrl, apiKey, model, effort, messages, signal, redirect }) {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     if (provider === 'openrouter') {
@@ -203,6 +264,7 @@ export class DirectApiAdapter {
       headers,
       body: JSON.stringify(body),
       signal,
+      redirect,
     });
 
     // Some OpenAI-compatible servers reject response_format; retry once cleanly without it
@@ -215,6 +277,7 @@ export class DirectApiAdapter {
           headers,
           body: JSON.stringify(body),
           signal,
+          redirect,
         });
       } else {
         throw new Error(`OpenAI API error (HTTP 400): ${errText.slice(0, 400)}`);
@@ -240,7 +303,7 @@ export class DirectApiAdapter {
     return { rawText, usage: json.usage || null };
   }
 
-  async #callAnthropic({ baseUrl, apiKey, model, messages, signal }) {
+  async #callAnthropic({ baseUrl, apiKey, model, messages, signal, redirect }) {
     const endpoint = /\/v1\/messages$/i.test(baseUrl) ? baseUrl : `${baseUrl}/v1/messages`;
     const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
     const chatMessages = messages
@@ -261,6 +324,7 @@ export class DirectApiAdapter {
         messages: chatMessages,
       }),
       signal,
+      redirect,
     });
 
     if (res.status === 401 || res.status === 403) {
@@ -282,7 +346,7 @@ export class DirectApiAdapter {
     return { rawText, usage: json.usage || null };
   }
 
-  async #callGemini({ baseUrl, apiKey, model, messages, signal }) {
+  async #callGemini({ baseUrl, apiKey, model, messages, signal, redirect }) {
     const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
     const contents = messages
       .filter((m) => m.role !== 'system')
@@ -305,6 +369,7 @@ export class DirectApiAdapter {
         },
       }),
       signal,
+      redirect,
     });
 
     if (res.status === 401 || res.status === 403) {
@@ -332,8 +397,34 @@ export class DirectApiAdapter {
     apiConfig = {},
     signal,
     onEvent = () => {},
+    connectionTest = false,
   }) {
     const cfg = this.#resolveConfig({ model, apiConfig });
+    if (connectionTest) {
+      const url = new URL(cfg.baseUrl);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        throw new Error('Invalid API endpoint');
+      }
+      if (apiConfig.baseUrl && !apiConfig.apiKey && cfg.apiKey) {
+        const { baseUrl } = this.#resolveConfig({ model, apiConfig: { ...apiConfig, baseUrl: '' } });
+        if (url.origin !== new URL(baseUrl).origin) cfg.apiKey = '';
+      }
+    }
+    if (cfg.provider === 'local' && !cfg.model) {
+      let models;
+      try {
+        models = await this.#listLocalModels({ ...cfg, signal });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        throw new Error(`${error.message} Enter a model ID in settings to use this endpoint.`);
+      }
+      if (models.length !== 1) {
+        throw new Error(models.length
+          ? 'Choose a model in settings. The model server offers multiple models.'
+          : 'The model server reported no models. Load a model or enter its ID in settings.');
+      }
+      cfg.model = models[0].id;
+    }
 
     const requiresKey = API_PROVIDER_DEFAULTS[cfg.provider]?.requiresKey !== false;
     if (requiresKey && !cfg.apiKey && !isLocalBaseUrl(cfg.baseUrl)) {
@@ -352,9 +443,9 @@ export class DirectApiAdapter {
       session = null;
     }
 
-    const systemPrompt =
-      'You are a precise LaTeX resume tailoring assistant. Always return ONLY a single valid raw JSON object matching this exact JSON Schema (no markdown fences, no extra prose):\n' +
-      JSON.stringify(schema);
+    const systemPrompt = connectionTest
+      ? 'Return a single JSON object that matches this schema:\n' + JSON.stringify(schema)
+      : 'You are a precise LaTeX resume tailoring assistant. Always return ONLY a single valid raw JSON object matching this exact JSON Schema (no markdown fences, no extra prose):\n' + JSON.stringify(schema);
 
     const turnMessages = session
       ? [...session.messages, { role: 'user', content: String(prompt || '') }]
@@ -365,13 +456,14 @@ export class DirectApiAdapter {
 
     onEvent({ kind: 'status', text: `Calling ${API_PROVIDER_DEFAULTS[cfg.provider].label} (${cfg.model})…` });
 
+    const request = { ...cfg, messages: turnMessages, signal, redirect: connectionTest ? 'error' : undefined };
     let result;
     if (cfg.provider === 'anthropic') {
-      result = await this.#callAnthropic({ ...cfg, messages: turnMessages, signal });
+      result = await this.#callAnthropic(request);
     } else if (cfg.provider === 'gemini') {
-      result = await this.#callGemini({ ...cfg, messages: turnMessages, signal });
+      result = await this.#callGemini(request);
     } else {
-      result = await this.#callOpenAi({ ...cfg, effort, messages: turnMessages, signal });
+      result = await this.#callOpenAi({ ...request, effort });
     }
 
     const data = extractJsonObject(result.rawText);
@@ -403,8 +495,10 @@ export class DirectApiAdapter {
     };
   }
 
-  async runStructuredPrompt({ prompt, schema, model = '', effort = '', apiConfig = {}, signal, onEvent = () => {} }) {
-    return this.runUnifiedTurn({ sessionKey: '', prompt, schema, model, effort, apiConfig, signal, onEvent });
+  async runStructuredPrompt({
+    prompt, schema, model = '', effort = '', apiConfig = {}, signal, onEvent = () => {}, connectionTest = false,
+  }) {
+    return this.runUnifiedTurn({ sessionKey: '', prompt, schema, model, effort, apiConfig, signal, onEvent, connectionTest });
   }
 
   dispose() {

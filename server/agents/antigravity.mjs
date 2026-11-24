@@ -998,31 +998,33 @@ export class AntigravityCliAdapter {
     conversationId = '',
     signal,
     privateResume = false,
+    connectionTest = false,
     onEvent = () => {},
   }) {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-tailor-agy-'));
     const schemaPath = path.join(tmpDir, 'schema.json');
     await fs.writeFile(schemaPath, JSON.stringify(schema, null, 2), 'utf8');
 
-    const { modelArg, effortArg } = model || effort ? this.resolveModelAndEffort({ model, effort }) : { modelArg: '', effortArg: '' };
-
-    const args = [
-      '--output-format',
-      'stream-json',
-      '--disable-slash-commands',
-      '--print-timeout',
-      '300s',
-      '--json-schema',
-      schemaPath,
-    ];
-
-    if (privateResume) args.push(...PRIVATE_ANTIGRAVITY_ARGS);
-    if (modelArg) args.push('--model', modelArg);
-    if (effortArg) args.push('--effort', effortArg);
-    if (conversationId) args.push('--conversation', conversationId);
-    args.push(`--print=${prompt}`);
-
     try {
+      if (connectionTest) {
+        await this.checkStatus().catch(() => null);
+        signal?.throwIfAborted();
+      }
+      const { modelArg, effortArg } = connectionTest || model || effort
+        ? this.resolveModelAndEffort({ model, effort })
+        : { modelArg: '', effortArg: '' };
+      const args = [
+        '--output-format', 'stream-json',
+        '--disable-slash-commands',
+        '--print-timeout', connectionTest ? '45s' : '300s',
+        '--json-schema', schemaPath,
+      ];
+      const isolated = privateResume || connectionTest;
+      if (isolated) args.push(...PRIVATE_ANTIGRAVITY_ARGS);
+      if (modelArg) args.push('--model', modelArg);
+      if (effortArg) args.push('--effort', effortArg);
+      if (!isolated && conversationId) args.push('--conversation', conversationId);
+      args.push(`--print=${prompt}`);
       return await this.#spawnAndCollect({ args, cwd, signal, onEvent });
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

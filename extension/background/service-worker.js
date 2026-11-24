@@ -1,21 +1,9 @@
+import { saveSettings } from '../settings-store.js';
+
 const CONTEXT_MENU_ID = 'tailor-resume-for-job';
 const CLEAR_BADGE_ALARM = 'clear-action-badge';
 const NATIVE_LAUNCHER_HOST = 'com.local.resume_tailor.launcher';
 const PREVIEW_WINDOW_KEY = 'previewWindowId';
-
-const DEFAULT_SETTINGS = {
-  serverUrl: 'http://127.0.0.1:8787',
-  agentId: 'antigravity',
-  model: '',
-  customModel: '',
-  effort: 'low',
-  apiProvider: 'openai',
-  apiKey: '',
-  apiBaseUrl: '',
-  masterResume: 'auto',
-  autoSaveAs: true,
-  fastMode: true,
-};
 
 async function configureSidePanelBehavior() {
   try {
@@ -44,7 +32,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'install') {
     const existing = await chrome.storage.local.get('settings');
     if (!existing.settings) {
-      await chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
+      await saveSettings((current) => current);
     }
     await chrome.tabs.create({ url: chrome.runtime.getURL('setup/setup.html') });
   }

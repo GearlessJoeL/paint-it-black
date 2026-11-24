@@ -230,6 +230,7 @@ export class ClaudeCodeCliAdapter {
     conversationId = '',
     signal,
     privateResume = false,
+    connectionTest = false,
     onEvent = () => {},
   }) {
     const args = [
@@ -244,10 +245,11 @@ export class ClaudeCodeCliAdapter {
       JSON.stringify(schema),
     ];
 
-    if (privateResume) args.push(...PRIVATE_CLAUDE_ARGS);
+    const isolated = privateResume || connectionTest;
+    if (isolated) args.push(...PRIVATE_CLAUDE_ARGS);
     if (model && model !== 'cli-default') args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    if (conversationId) args.push('--resume', conversationId);
+    if (!isolated && conversationId) args.push('--resume', conversationId);
 
     onEvent({ kind: 'status', text: `Running Claude Code (${model || 'default'})…` });
 

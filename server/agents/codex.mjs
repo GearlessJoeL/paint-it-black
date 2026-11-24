@@ -206,9 +206,10 @@ export class CodexCliAdapter {
     cwd = os.tmpdir(),
     signal,
     privateResume = false,
+    connectionTest = false,
     onEvent = () => {},
   }) {
-    const privateArgs = privateResume
+    const privateArgs = privateResume || connectionTest
       ? await privateCodexArgs({ binaryPath: this.binaryPath, env: this.env, cwd, signal })
       : [];
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-tailor-codex-'));

@@ -195,8 +195,25 @@
           <option value="antigravity">Antigravity CLI (agy)</option>
           <option value="claude">Claude Code CLI (claude)</option>
           <option value="codex">Codex CLI (codex)</option>
-          <option value="api">Direct API / Local URL</option>
+          <option value="api">Direct API</option>
+          <option value="local">Local URL</option>
         </select>
+      </div>
+      <div id="local-api-fields" class="local-api-fields" hidden>
+        <div class="field">
+          <label for="local-api-base-url">Local model server URL</label>
+          <input type="url" id="local-api-base-url" placeholder="http://127.0.0.1:11434/v1"
+            autocomplete="off" autocapitalize="none" spellcheck="false"
+            aria-describedby="local-api-url-hint" disabled>
+          <p id="local-api-url-hint" class="field-hint">Include the server port. Leave blank for Ollama on its default port.</p>
+        </div>
+        <div class="field">
+          <label for="local-api-key">Local API key (optional)</label>
+          <input type="password" id="local-api-key" autocomplete="off" spellcheck="false" disabled>
+        </div>
+        <div>
+          <button type="button" id="btn-refresh-local-models" class="btn btn-secondary btn-sm">Load models</button>
+        </div>
       </div>
       <div id="cli-model-field" class="field">
         <label for="model-select">Model</label>
@@ -206,58 +223,23 @@
         <p id="model-discovery-hint" class="field-hint" hidden></p>
       </div>
 
-      <div id="api-settings-group" class="api-settings-group" hidden>
-        <div class="field">
-          <label for="api-provider-select">API provider</label>
-          <select id="api-provider-select" name="apiProvider">
-            <option value="openai">OpenAI</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="local">Local URL (Ollama / LM Studio / vLLM)</option>
-            <option value="anthropic">Anthropic (Claude)</option>
-            <option value="gemini">Google Gemini API</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="api-model-input">Model</label>
+      <div id="api-model-field" class="field" hidden>
+        <label for="api-model-select">Model</label>
+        <select id="api-model-select" aria-describedby="api-model-hint"></select>
+        <div id="api-model-manual" class="model-manual" hidden>
           <input
             type="text"
             id="api-model-input"
-            name="customModel"
-            list="api-model-suggestions"
             aria-describedby="api-model-hint"
-            placeholder="Use provider default"
+            placeholder="Enter a model ID"
             autocomplete="off"
             autocorrect="off"
             autocapitalize="none"
             spellcheck="false"
           >
-          <datalist id="api-model-suggestions"></datalist>
-          <p id="api-model-hint" class="field-hint">Choose a suggestion or enter a model ID. Leave blank for the default.</p>
+          <button type="button" id="api-model-back" class="btn btn-secondary btn-sm">Choose from list</button>
         </div>
-        <div class="field">
-          <label for="api-key-input">API key</label>
-          <input
-            type="password"
-            id="api-key-input"
-            name="apiKey"
-            placeholder="sk-… (or leave blank to use server env var)"
-            autocomplete="off"
-            spellcheck="false"
-          >
-          <p id="api-key-hint" class="field-hint">Stored locally in Chrome; never written to resume archive files.</p>
-        </div>
-        <div class="field">
-          <label for="api-base-url-input" id="api-base-url-label">Base URL (optional)</label>
-          <input
-            type="url"
-            id="api-base-url-input"
-            name="apiBaseUrl"
-            placeholder="Default provider URL"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-          >
-        </div>
+        <p id="api-model-hint" class="field-hint" aria-live="polite"></p>
       </div>
 
       <div class="field">
@@ -271,6 +253,12 @@
         </select>
       </div>
 
+      <div class="connection-test">
+        <button type="button" id="btn-test-connection" class="btn btn-secondary btn-sm"
+          title="Send a short test prompt to the selected model">Test connection</button>
+        <p id="connection-test-status" class="field-hint" role="status"></p>
+      </div>
+
       <div class="folder-picker-row">
         <div class="folder-info">
           <span class="folder-label">Direct save folder</span>
@@ -282,33 +270,8 @@
         </div>
       </div>
 
-      <div class="checkbox-row">
-        <input type="checkbox" id="auto-save-as" name="autoSaveAs" checked>
-        <label for="auto-save-as">Pop up Save As window when generating a new PDF</label>
-      </div>
-
-      <div class="checkbox-row">
-        <input type="checkbox" id="setting-fast-mode" name="fastMode" checked>
-        <label for="setting-fast-mode">Fast mode (1 writing polish pass instead of 2)</label>
-      </div>
-
-      <div class="field">
-        <label for="setting-server-url">Companion Server URL</label>
-        <input
-          type="url"
-          id="setting-server-url"
-          name="serverUrl"
-          value="http://127.0.0.1:8787"
-          required
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-        >
-      </div>
-
-      <p class="dialog-repo-note">Resume archive: <code id="setting-repo-path">~/code/resume</code></p>
-
       <div class="dialog-footer">
+        <button type="button" id="btn-advanced-settings" class="btn btn-ghost btn-sm">Advanced settings</button>
         <button type="submit" value="cancel" formnovalidate class="btn btn-ghost btn-sm">Cancel</button>
         <button type="submit" value="save" class="btn btn-primary btn-sm">Save</button>
       </div>

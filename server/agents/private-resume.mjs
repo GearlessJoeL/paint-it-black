@@ -10,7 +10,7 @@ export async function privateCodexArgs({ binaryPath, env, cwd, signal }) {
   });
   const servers = JSON.parse(stdout);
   if (!Array.isArray(servers) || servers.some((server) => !/^[\w-]+$/.test(server?.name || ''))) {
-    throw new Error('Could not isolate the Codex resume request from configured integrations.');
+    throw new Error('Could not isolate the Codex request from configured integrations.');
   }
   return [
     '--ephemeral',
