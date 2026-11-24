@@ -9,6 +9,7 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Fixed Antigravity CLI connection testing on current releases and added troubleshooting instructions for common backend and companion failures. [bf70410](https://github.com/GearlessJoeL/paint-it-black/commit/bf70410df98c4aa409f8e50e604fd0c62ff0df69)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Opened retrieved resumes and selected historical versions in the side-panel editor. PDF-only archives open read-only, and saving a PDF is a separate action. [f326a9b](https://github.com/GearlessJoeL/paint-it-black/commit/f326a9b1cf4c37f1acfc1eca32fd4d16c16c9cd5)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Centered the Resumes heading, refined search, and grouped tailored resumes by company and position with Quick View, Retrieve, and Delete. [1229cfd](https://github.com/GearlessJoeL/paint-it-black/commit/1229cfd6b0e360e27beb11512c2e509bcb9d31e5)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Replaced resume Trash with confirmed permanent deletion and added restart guidance when the running companion predates Resumes. [3ff4158](https://github.com/GearlessJoeL/paint-it-black/commit/3ff41585a7b846a0b12b296b3a72bfda61c16463)
