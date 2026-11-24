@@ -6,6 +6,7 @@ import {
   requestFolderPermission,
   writePdfToFolder,
 } from './folder-store.js';
+import { wireExperienceLibrary } from './experience-library.js';
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-options.js';
 import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
@@ -2069,6 +2070,11 @@ async function handlePickFolder() {
 
 function wireEvents() {
   installClosedByFallback();
+  wireExperienceLibrary({
+    getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
+    getMaster: () => state.lastResult?.masterUsed || '',
+    composer: els.chatInput,
+  });
   els.btnOpenSetup.addEventListener('click', () => {
     chrome.tabs.create({ url: chrome.runtime.getURL('setup/setup.html') });
   });

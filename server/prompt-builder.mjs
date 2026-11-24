@@ -144,6 +144,7 @@ export const FEEDBACK_OUTPUT_SCHEMA = {
   additionalProperties: false,
   required: ['tailoredLatex', 'matchedKeywords', 'missingKeywords', 'changeSummary'],
   properties: {
+    intent: { type: 'string', enum: ['edit', 'qa'], description: 'Use qa when the request cannot be applied within existing editable text.' },
     slots: SLOT_ARRAY_SCHEMA,
     tailoredLatex: {
       type: 'string',
@@ -499,6 +500,7 @@ export function buildFeedbackPrompt({
     '- Do NOT call tools; return ONLY raw JSON.',
     PRIVATE_MARKER_RULE,
     LOCAL_STRUCTURE_RULE,
+    '- For an unsupported structural change, set `intent: "qa"`, leave both edit fields empty, and keep the draft unchanged.',
     '- Incorporate explicitly supplied facts only where they belong in an existing editable field.',
     `- Apply ${polishPasses} writing critique pass(es) on changed lines (CAR, <=~35 words, no buzzwords, valid LaTeX single backslashes).`,
     '- After revising, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak, or [] when sufficient. Do not infer that the user lacks an accomplishment; these are areas to ask them to confirm.',
