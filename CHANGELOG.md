@@ -9,6 +9,7 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Restored each job posting’s conversation, unsent text, and selected revision when returning to it in Chrome. A running resume request can finish before the sidebar switches jobs. [ebf9a7d](https://github.com/GearlessJoeL/paint-it-black/commit/ebf9a7dd73634ae947ccb5a206dddda871a89c13)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Used facts supplied in chat to update existing Highlights and Summary fields, and showed edit guidance when validation rejects a proposed change. [72bfebf](https://github.com/GearlessJoeL/paint-it-black/commit/72bfebffd5a6b1b37000aa6af12dc3af52ee636e)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Fixed Antigravity CLI connection testing on current releases, allowed more time for its highest reasoning levels, and added troubleshooting instructions for common backend and companion failures. [bf70410](https://github.com/GearlessJoeL/paint-it-black/commit/bf70410df98c4aa409f8e50e604fd0c62ff0df69) · [dd41814](https://github.com/GearlessJoeL/paint-it-black/commit/dd4181427e6b4e29cd8dbb6056daee6caa730868)
 - **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Opened retrieved resumes and selected historical versions in the side-panel editor. PDF-only archives open read-only, and saving a PDF is a separate action. [f326a9b](https://github.com/GearlessJoeL/paint-it-black/commit/f326a9b1cf4c37f1acfc1eca32fd4d16c16c9cd5)
