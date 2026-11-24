@@ -91,6 +91,10 @@ During the same Chrome session, returning to a job posting restores its chat, un
 message, and selected resume version. The sidebar finishes any running request before
 switching jobs.
 
+In chat, ask to rewrite a summary or bullet, add a separate bullet, or add skills.
+The sidebar shows which changes were applied and asks for clarification when it needs
+a source or target. Use **Save experience** when offered to reuse a verified fact on later jobs.
+
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
 **Quick View** previews the PDF in the list. **Retrieve** opens the selected resume
 in the main editor, where you can save a PDF when needed. **Delete** permanently

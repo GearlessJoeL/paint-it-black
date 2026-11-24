@@ -71,6 +71,7 @@ const state = {
   lastResult: null,
   viewingVersion: null,
   messages: [], // { role: 'user'|'assistant', text, intent?, result?, missingKeywords?, impactGaps? }
+  savingExperiences: new Set(),
   navDebounceTimer: null,
   navRetryTimer: null,
   navCheckSeq: 0,
@@ -483,12 +484,14 @@ async function publishPreviewSession({
   openWindow = false,
   focusWindow = false,
   sameWindowOnly = false,
+  previousSessionKey = '',
 } = {}) {
   const { sessionKey, sessionToken, hostWindowId } = state;
   const serverUrl = normalizeServerUrl(state.settings.serverUrl);
   const published = await navigator.locks.request('paint-it-black-preview-session', async () => {
     const existing = (await chrome.storage.session.get('previewSession')).previewSession || {};
     if (state.sessionToken !== sessionToken ||
+        (previousSessionKey && (existing.ownerWindowId !== hostWindowId || existing.ownerSessionKey !== previousSessionKey)) ||
         (sameWindowOnly && existing.ownerWindowId != null && existing.ownerWindowId !== hostWindowId)) return false;
     const nextSession = {
       serverUrl,
@@ -1329,6 +1332,121 @@ function renderEmptyWelcome() {
   els.chatMessages.replaceChildren(empty);
 }
 
+function appendSaveExperience(container, outcome) {
+  const token = outcome.saveExperience;
+  const feedback = document.createElement('p');
+  feedback.setAttribute('role', 'status');
+  if (outcome.experienceSaved) {
+    feedback.textContent = 'Experience saved.';
+    container.append(feedback);
+    return;
+  }
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-secondary btn-xs msg-save-experience';
+  button.textContent = 'Save experience';
+  button.disabled = state.savingExperiences.has(token);
+  button.addEventListener('click', async () => {
+    if (state.savingExperiences.has(token)) return;
+    const { sessionKey } = state;
+    state.savingExperiences.add(token);
+    button.disabled = true;
+    feedback.textContent = 'Saving experience…';
+    try {
+      const response = await fetch(`${normalizeServerUrl(state.settings.serverUrl)}/api/chat/experience`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'omit',
+        redirect: 'error',
+        body: JSON.stringify({ token, sessionKey }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 404 || response.status === 409) {
+        feedback.textContent = 'This experience can no longer be saved from this edit.';
+        return;
+      }
+      if (!response.ok || (await response.json()).ok !== true) throw new Error('Save failed');
+      outcome.experienceSaved = true;
+      button.remove();
+      feedback.textContent = 'Experience saved.';
+      if (sessionKey === state.sessionKey) await persistActiveSession();
+    } catch {
+      feedback.textContent = 'Could not save the experience. Try again.';
+    } finally {
+      state.savingExperiences.delete(token);
+      button.disabled = false;
+      if (sessionKey === state.sessionKey && !feedback.isConnected) renderChatThread();
+    }
+  });
+  container.append(button, feedback);
+}
+
+function appendEditOutcomes(container, msg) {
+  const outcomes = msg.editOutcomes;
+  if (!Array.isArray(outcomes) || !outcomes.length) return;
+  const canReply = msg === state.messages.at(-1);
+  const statusLabels = { applied: 'Applied', rejected: 'Not applied', needs_clarification: 'Needs clarification' };
+  const list = document.createElement('ul');
+  list.className = 'msg-edit-outcomes';
+  list.setAttribute('aria-label', 'Edit outcomes');
+
+  for (const outcome of outcomes) {
+    if (!outcome || !Object.hasOwn(statusLabels, outcome.status)) continue;
+    const row = document.createElement('li');
+    const heading = document.createElement('p');
+    heading.className = 'msg-edit-heading';
+    const badge = document.createElement('span');
+    badge.className = 'msg-edit-status';
+    badge.dataset.status = outcome.status;
+    badge.textContent = statusLabels[outcome.status];
+    if (msg.intent !== 'clarify' || outcome.status !== 'needs_clarification') heading.append(badge);
+    const target = document.createElement('strong');
+    target.textContent = typeof outcome.target === 'string' ? outcome.target : '';
+    if (target.textContent && !(msg.intent === 'clarify' && target.textContent === 'Resume')) heading.append(target);
+    if (heading.childElementCount) row.append(heading);
+
+    const appliedWording = outcome.status === 'applied' ? outcome.text : '';
+    for (const detail of new Set([outcome.message, outcome.question, appliedWording])) {
+      if (typeof detail !== 'string' || !detail.trim() || detail === msg.text) continue;
+      const paragraph = document.createElement('p');
+      paragraph.textContent = detail;
+      row.append(paragraph);
+    }
+
+    if (canReply && outcome.status === 'needs_clarification' && Array.isArray(outcome.choices)) {
+      const choices = document.createElement('div');
+      choices.className = 'msg-edit-choices';
+      for (const choice of outcome.choices) {
+        const reply = choice?.text;
+        if (typeof reply !== 'string' || !reply.trim()) continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-secondary btn-xs';
+        button.disabled = Boolean(state.activeAbortController || editorRestriction());
+        button.textContent = typeof choice?.label === 'string' ? choice.label : reply;
+        button.addEventListener('click', () => {
+          if (state.activeAbortController || editorRestriction()) return;
+          const draft = els.chatInput.value.trimEnd();
+          if (draft !== reply && !draft.endsWith(`\n${reply}`)) {
+            els.chatInput.value = draft ? `${draft}\n${reply}` : reply;
+          }
+          els.chatInput.focus();
+          els.chatInput.setSelectionRange(els.chatInput.value.length, els.chatInput.value.length);
+          els.chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        choices.append(button);
+      }
+      if (choices.childElementCount) row.append(choices);
+    }
+    if (msg.result && outcome.status === 'applied' && typeof outcome.saveExperience === 'string' && outcome.saveExperience) {
+      appendSaveExperience(row, outcome);
+    }
+    if (row.childElementCount) list.append(row);
+  }
+  if (list.childElementCount) container.append(list);
+}
+
 function createMessageElement(msg) {
   const wrap = document.createElement('article');
   wrap.className = msg.role === 'user' ? 'msg msg-user' : 'msg msg-assistant';
@@ -1348,6 +1466,7 @@ function createMessageElement(msg) {
     badge.className = 'msg-intent';
     badge.dataset.intent = msg.intent;
     if (msg.intent === 'qa') badge.textContent = 'Q&A';
+    else if (msg.intent === 'clarify') badge.textContent = 'Needs clarification';
     else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'generate') badge.textContent = `Generated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'error') {
@@ -1358,10 +1477,13 @@ function createMessageElement(msg) {
     wrap.append(header);
   }
 
-  const body = document.createElement('div');
-  body.className = 'msg-body';
-  renderFormattedText(body, msg.text);
-  wrap.append(body);
+  if (msg.text) {
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+    renderFormattedText(body, msg.text);
+    wrap.append(body);
+  }
+  appendEditOutcomes(wrap, msg);
 
   if (Array.isArray(msg.missingKeywords) && msg.missingKeywords.length > 0) {
     const gaps = document.createElement('p');
@@ -1396,8 +1518,7 @@ function createMessageElement(msg) {
       if (msg.retryAction.type === 'generate') {
         await handleOneClickGenerate();
       } else if (msg.retryAction.type === 'chat' && msg.retryAction.text) {
-        els.chatInput.value = msg.retryAction.text;
-        await handleChatSubmit(new Event('submit'));
+        await handleChatSubmit(new Event('submit'), msg.retryAction);
       }
     });
 
@@ -1498,7 +1619,11 @@ function setBusy(busy) {
   els.chatInput.readOnly = Boolean(restriction);
   els.btnStop.hidden = !busy;
   els.btnRestoreRevision.disabled = busy;
+  els.btnClearChat.disabled = busy;
   for (const button of els.revisionBar.querySelectorAll('button')) button.disabled = busy;
+  for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button')) {
+    button.disabled = busy || Boolean(restriction);
+  }
   els.editorContextNote.textContent = restriction;
   els.editorContextNote.hidden = !restriction;
 }
@@ -1704,20 +1829,22 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     if (streamError) {
       const err = new Error(streamError.message || 'Request failed');
       err.code = streamError.code;
+      err.editOutcomes = streamError.editOutcomes;
       throw err;
     }
 
     progressHandle.remove();
 
-    // Case 1: Q&A reply (no PDF modified)
+    // Answers and clarification requests leave the current draft in place.
     if (chatPayload) {
       if (notifyPopup && state.lastResult) {
         await publishPreviewSession({ status: 'ready', progress: 100, statusMessage: '' });
       }
       state.messages.push({
         role: 'assistant',
-        intent: 'qa',
-        text: chatPayload.reply,
+        intent: chatPayload.intent === 'clarify' ? 'clarify' : 'qa',
+        text: chatPayload.reply || '',
+        editOutcomes: chatPayload.editOutcomes,
       });
       renderChatThread();
       await persistActiveSession();
@@ -1761,13 +1888,14 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       donePayload.reply ||
       (donePayload.changeSummary?.length
         ? donePayload.changeSummary.map((c) => `- ${c}`).join('\n')
-        : `Generated \`${donePayload.pdfFilename}\` (${donePayload.pageCount ?? 1} page).`);
+        : donePayload.editOutcomes?.length ? '' : `Generated \`${donePayload.pdfFilename}\` (${donePayload.pageCount ?? 1} page).`);
 
     state.messages.push({
       role: 'assistant',
       intent,
       text: summaryText,
       result: donePayload,
+      editOutcomes: donePayload.editOutcomes,
       missingKeywords: donePayload.missingKeywords || [],
       impactGaps: donePayload.impactGaps || [],
     });
@@ -1803,6 +1931,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
         intent: 'error',
         text: err.message,
         errorCode: err.code,
+        editOutcomes: err.editOutcomes,
         ...(reconnect ? { reconnect, retryAction } : {}),
       });
       renderChatThread();
@@ -1859,32 +1988,43 @@ async function handleOneClickGenerate() {
   });
 }
 
-async function handleChatSubmit(event) {
+async function handleChatSubmit(event, retry = null) {
   event.preventDefault();
   if (state.activeAbortController || editorRestriction()) return;
 
-  const text = els.chatInput.value.trim();
+  const text = (retry?.text || els.chatInput.value).trim();
   if (!text) return;
+  const retryIndex = retry?.messageId
+    ? state.messages.findIndex(({ role, id }) => role === 'user' && id === retry.messageId) : -1;
+  const messageId = retryIndex >= 0 ? retry.messageId : crypto.randomUUID();
+  const baseVersion = retry?.baseVersion ?? (state.lastResult ? Number(activeDraftVersion(state.lastResult)) : undefined);
 
-  const priorHistory = state.messages
+  const priorHistory = (retryIndex >= 0 ? state.messages.slice(0, retryIndex) : state.messages)
     .filter((m) => m.intent !== 'error')
     .slice(-8)
-    .map((m) => ({ role: m.role, text: m.text }));
+    .map(({ role, text, id, editOutcomes }) => {
+      const questions = Array.isArray(editOutcomes)
+        ? editOutcomes.map((outcome) => outcome?.question || outcome?.message).join('\n') : '';
+      return { role, text: text || questions, ...(role === 'user' && id ? { id } : {}) };
+    });
 
-  els.chatInput.value = '';
-  state.messages.push({ role: 'user', text });
+  if (!retry) els.chatInput.value = '';
+  if (retryIndex < 0) state.messages.push({ id: messageId, role: 'user', text });
   renderChatThread();
 
   await streamEndpoint({
     endpoint: '/api/chat',
     initialStatus: `Thinking with ${getActiveAgentDisplayName()}…`,
     notifyPopup: Boolean(draftViewAssets(state.lastResult, state.viewingVersion).pdf),
-    retryAction: { type: 'chat', text },
+    retryAction: { type: 'chat', text, messageId, baseVersion },
     requestBody: {
+      editProtocol: 1,
       sessionKey: state.sessionKey,
+      messageId,
       message: text,
       history: priorHistory,
       folderSlug: state.lastResult?.folderSlug || '',
+      ...(Number.isSafeInteger(baseVersion) && baseVersion > 0 ? { baseVersion } : {}),
       companyName: els.companyInput.value.trim(),
       jobTitle: els.jobTitleInput.value.trim(),
       companyManual: state.companyManual,
@@ -2328,9 +2468,15 @@ function wireEvents() {
   });
 
   els.btnClearChat.addEventListener('click', async () => {
+    if (state.activeAbortController) return;
+    const previousSessionKey = state.sessionKey;
+    state.sessionKey = crypto.randomUUID();
     state.messages = [];
     renderChatThread();
-    await persistActiveSession();
+    await Promise.all([
+      persistActiveSession(),
+      state.lastResult && publishPreviewSession({ previousSessionKey }).catch(() => {}),
+    ]);
   });
 
   const readQuickSettings = () => {

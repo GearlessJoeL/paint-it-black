@@ -192,6 +192,80 @@ export const CHAT_OUTPUT_SCHEMA = {
 
 export const UNIFIED_OUTPUT_SCHEMA = CHAT_OUTPUT_SCHEMA;
 
+const EDIT_FACT_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['sourceId', 'quote', 'claim'],
+  properties: { sourceId: { type: 'string' }, quote: { type: 'string' }, claim: { type: 'string' } },
+};
+const DERIVED_METRIC_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['operation', 'sourceId', 'quote', 'from', 'to', 'unit'],
+  properties: {
+    operation: { type: 'string', enum: ['percent_decrease', 'percent_increase'] },
+    sourceId: { type: 'string' },
+    quote: { type: 'string' },
+    from: { type: 'number' },
+    to: { type: 'number' },
+    unit: { type: 'string' },
+  },
+};
+
+export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
+  ...CHAT_OUTPUT_SCHEMA,
+  required: ['intent', 'reply', 'baseRevision', 'operations', 'choices'],
+  properties: {
+    ...CHAT_OUTPUT_SCHEMA.properties,
+    intent: { type: 'string', enum: ['qa', 'clarify', 'edit', 'generate'] },
+    baseRevision: { type: 'string', description: 'Copy the current document revision from the prompt.' },
+    operations: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false, required: ['operation', 'targetId', 'text', 'facts', 'derivedMetric'],
+        properties: {
+          operation: { type: 'string', enum: ['rewrite_bullet', 'append_bullet', 'add_skills'] },
+          targetId: { type: 'string' },
+          text: { type: 'string' },
+          facts: { type: 'array', items: EDIT_FACT_SCHEMA },
+          derivedMetric: { anyOf: [DERIVED_METRIC_SCHEMA, { type: 'null' }] },
+        },
+      },
+    },
+    choices: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false, required: ['label', 'text'],
+        properties: { label: { type: 'string' }, text: { type: 'string' } },
+      },
+    },
+  },
+};
+
+export function buildStructuredChatPrompt({
+  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history,
+}) {
+  const current = context.sources.filter(({ kind }) => kind === 'user').at(-1);
+  const writingGuidance = condenseSkillDoc(skillDoc);
+  return privacy.sanitizeText([
+    'Interpret the user’s resume request. Return only JSON matching the schema. Use no external tools.',
+    'Respond in the user’s language. Preserve the document’s language in resume edits.',
+    'For questions or advice return intent qa. For an ambiguous edit or unclear prior reference return intent clarify with a focused question and optional choices that the user can send.',
+    'For edits return intent edit, baseRevision, and operations. Keep tailoredLatex empty and slots empty.',
+    'The local companion validates and applies every operation. Match an offered target ID and its operation. Use rewrite_bullet for existing bullet or summary paragraph wording. To add a separate bullet, use append_bullet and retain the existing bullets. For add_skills, provide only the new skill names as a comma-separated list.',
+    'Use plain resume text with no LaTeX or Markdown. For each factual clause or skill in text, include its exact output wording as claim, and quote a verbatim, self-contained span from one listed sourceId. A role, technology, duration and result in one claim must be supported by the same source and refer to the same work. Keep wording close enough to each source to preserve the fact.',
+    'The latest user request is the final user source. Resolve “add that” and similar references using the earlier listed user sources from this job. An assistant reply or the job posting is context only. Ask the user if two sources or targets could match, or if the experience could be hypothetical or negated.',
+    'Keep unrelated content and the existing layout. Do not change dates, employer names, links, or protected details. Do not turn exact quantities into ranges. For a percentage derived from a stated before and after value, use derivedMetric with the quoted values from the same source, same unit and direction. Use “about” for the rounded result; otherwise set derivedMetric to null.',
+    'Use intent generate only for an explicit request to tailor or regenerate from the master. For that specific intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
+    `Job: ${companyName || ''} · ${jobTitle || ''}`,
+    `Existing draft: ${hasDraft ? 'yes' : 'no'}`,
+    `Job description (context only):\n${String(jobDescription || '').slice(0, 12000)}`,
+    ...(writingGuidance ? [`Resume writing preferences (style only, subject to the edit rules above):\n${writingGuidance}`] : []),
+    `Master slots for explicit generation only (${masterFilename}):\n${formatSlotsForPrompt(extractLatexSlots(masterLatex).slots, privacy)}`,
+    `Assistant conversation context (not factual evidence): ${JSON.stringify((Array.isArray(history) ? history : [])
+      .filter((turn) => turn?.role === 'assistant' && typeof turn.text === 'string').slice(-4)
+      .map((turn) => turn.text.slice(0, 800)))}`,
+    `Targets and candidate evidence:\n${JSON.stringify(context)}`,
+    `Current request source: ${current?.id || ''}`,
+  ].join('\n\n'));
+}
+
 export function selectMasterResume({ requestedMaster, jobTitle = '', jobDescription = '', availableMasters = [] }) {
   const filenames = availableMasters.map((m) => m.filename);
   if (requestedMaster && requestedMaster !== 'auto' && filenames.includes(requestedMaster)) {

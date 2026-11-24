@@ -716,6 +716,11 @@
       color: var(--success-fg);
     }
 
+    &[data-intent="clarify"] {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+    }
+
     &[data-intent="error"] {
       background-color: var(--danger-bg);
       color: var(--danger-fg);
@@ -762,6 +767,56 @@
     margin-block-start: 4px;
     padding-block-start: 8px;
     border-block-start: 1px solid var(--border-color);
+  }
+
+  .msg-edit-outcomes {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    > li {
+      display: grid;
+      gap: 4px;
+      padding-block: 7px;
+      border-block-start: 1px solid var(--border-color);
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .msg-edit-heading,
+  .msg-edit-choices {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+  }
+
+  .msg-edit-status {
+    border-radius: var(--radius-xs);
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 600;
+
+    &[data-status="applied"] {
+      background-color: var(--success-bg);
+      color: var(--success-fg);
+    }
+
+    &[data-status="rejected"],
+    &[data-status="needs_clarification"] {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+    }
+  }
+
+  .msg-edit-choices button {
+    max-inline-size: 100%;
+    text-align: start;
+  }
+
+  .msg-save-experience {
+    justify-self: start;
   }
 
   .msg-progress {

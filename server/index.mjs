@@ -3,11 +3,13 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { URL, pathToFileURL } from 'node:url';
-import { buildToolEnv, loadConfig } from './config.mjs';
+import { buildToolEnv, listMasterResumes, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
+import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
 import { createResumeLibraryRoutes } from './resume-library-routes.mjs';
+import { saveChatExperience } from './structured-edit-experiences.mjs';
 import { ConnectionTestError, testAgentConnection } from './test-connection.mjs';
 
 function isAllowedOrigin(origin) {
@@ -71,10 +73,36 @@ function writeSseEvent(res, eventName, data) {
   res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+async function readExperienceMaster(config, requested, { editing = false } = {}) {
+  const masters = config.resumeConfigured ? listMasterResumes(config.resumeRepoDir) : [];
+  const preferred = requested ?? config.resumeMasterFilename;
+  const master = preferred == null ? masters[0] : masters.find(({ filename }) => filename === preferred);
+  if (!master) {
+    if (editing) throw new ExperienceLibraryError('The selected resume changed. Reload the experience library and try again.', 409);
+    if (requested !== null) throw new ExperienceLibraryError('The selected master resume was not found.', 404);
+    return {};
+  }
+  try {
+    return { masterPath: master.path, masterTex: await fs.readFile(master.path, 'utf8') };
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      throw new ExperienceLibraryError('The selected resume changed. Reload the experience library and try again.', 409);
+    }
+    throw new ExperienceLibraryError('Could not read the selected master resume.', 500);
+  }
+}
+
+function requireExperienceJson(req) {
+  if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type'] || '')) {
+    throw new ExperienceLibraryError('The experience request must use application/json.', 415);
+  }
+}
+
 export function createCompanionServer({ config: customConfig, registry: customRegistry } = {}) {
   const config = loadConfig(customConfig);
   const env = buildToolEnv(config);
   const registry = customRegistry || createDefaultRegistry({ config, env });
+  const experienceLibrary = new ExperienceLibrary({ dataDir: config.dataDir });
   const service = new TailorService({ config, registry });
   const resumeSetup = createResumeSetup({ config, registry });
   const libraryRoutes = createResumeLibraryRoutes({ config, registry, service, resumeSetup, sendJson, readJsonBody });
@@ -136,6 +164,31 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         const forceRefresh = url.searchParams.get('refresh') === '1';
         const health = await service.getHealth({ forceRefresh });
         sendJson(res, 200, health);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/experiences') {
+        const { masterPath, masterTex } = await readExperienceMaster(config, url.searchParams.get('master'));
+        sendJson(res, 200, await experienceLibrary.review(masterPath, masterTex));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/experiences') {
+        requireExperienceJson(req);
+        const body = await readJsonBody(req, 16 * 1024);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            typeof body.master !== 'string' || typeof body.revision !== 'string') {
+          throw new ExperienceLibraryError('Select a master and load its current experience library before editing.');
+        }
+        const { masterPath, masterTex } = await readExperienceMaster(config, body.master, { editing: true });
+        sendJson(res, 200, await experienceLibrary.mutate(masterPath, masterTex, body));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/experience') {
+        requireExperienceJson(req);
+        const body = await readJsonBody(req, 2 * 1024);
+        sendJson(res, 200, await saveChatExperience(registry, body));
         return;
       }
 

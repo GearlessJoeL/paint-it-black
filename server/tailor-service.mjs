@@ -13,6 +13,7 @@ import {
 import {
   CHAT_OUTPUT_SCHEMA,
   FEEDBACK_OUTPUT_SCHEMA,
+  STRUCTURED_CHAT_OUTPUT_SCHEMA,
   REPAIR_OUTPUT_SCHEMA,
   TAILOR_OUTPUT_SCHEMA,
   UNIFIED_OUTPUT_SCHEMA,
@@ -20,12 +21,23 @@ import {
   buildFeedbackPrompt,
   buildJobMarkdown,
   buildRepairPrompt,
+  buildStructuredChatPrompt,
   buildTailorPrompt,
   selectMasterResume,
   shouldUseLatexSlots,
 } from './prompt-builder.mjs';
 import { ResumeEditRejected, applyAuthorizedResumeEdit, applyResumeEdits } from './resume-edits.mjs';
 import { createResumePrivacy } from './resume-privacy.mjs';
+import {
+  carryChatEvidence,
+  chatEvidenceScope,
+  clarificationOutcome,
+  offerSavedExperiences,
+  prepareStructuredEdit,
+  rejectUncommittedEdits,
+  rememberChatMessage,
+  resolveStructuredEdit,
+} from './structured-edit-plan.mjs';
 import {
   archivePdfFilename,
   localPathStat,
@@ -47,6 +59,51 @@ function localEditResult(edit, intent) {
       changeSummary: edit.changeSummary,
     },
   };
+}
+
+function revisionConflict() {
+  return Object.assign(new Error('The active resume changed. Reopen the draft and try the edit again.'), {
+    code: 'RESUME_VERSION_CONFLICT',
+  });
+}
+
+// Stage the archive files and replace metadata last. Recover from a failed rename
+// without changing the active draft or leaving a partially published set of files.
+async function publishArchiveFiles(files, checkBase) {
+  const suffix = `.${crypto.randomUUID()}.tmp`;
+  const staged = Array.from(files, ([filename, input]) => ({
+    filename, input, next: filename + suffix, backup: filename + '.bak' + suffix,
+  }));
+  const installed = [];
+  try {
+    for (const entry of staged) {
+      const existing = await localPathStat(entry.filename);
+      if (existing && !existing.isFile()) throw new Error('Resume archive contains an unsafe file path.');
+      entry.hadOriginal = Boolean(existing);
+      if (existing) await fs.copyFile(entry.filename, entry.backup, fsSync.constants.COPYFILE_EXCL);
+      if (entry.input.source) {
+        await fs.copyFile(entry.input.source, entry.next, fsSync.constants.COPYFILE_EXCL);
+      } else {
+        await fs.writeFile(entry.next, entry.input.text, { flag: 'wx', mode: 0o600 });
+      }
+    }
+    await checkBase();
+    for (const entry of staged) {
+      await fs.rename(entry.next, entry.filename);
+      installed.push(entry);
+    }
+  } catch (error) {
+    const rollback = await Promise.allSettled(installed.map((entry) => entry.hadOriginal
+      ? fs.rename(entry.backup, entry.filename)
+      : fs.rm(entry.filename, { force: true })));
+    for (const [index, result] of rollback.entries()) {
+      if (result.status === 'rejected') installed[index].retainBackup = true;
+    }
+    throw error;
+  } finally {
+    await Promise.allSettled(staged.flatMap(({ next, backup, retainBackup }) =>
+      (retainBackup ? [next] : [next, backup]).map((file) => fs.rm(file, { force: true }))));
+  }
 }
 
 function assertValidLatexSkeleton(tex) {
@@ -169,6 +226,7 @@ export class TailorService {
       matchedKeywords: Array.isArray(meta.matchedKeywords) ? meta.matchedKeywords : [],
       missingKeywords: Array.isArray(meta.missingKeywords) ? meta.missingKeywords : [],
       changeSummary: Array.isArray(meta.changeSummary) ? meta.changeSummary : [],
+      ...(Array.isArray(meta.editOutcomes) && { editOutcomes: meta.editOutcomes }),
     };
 
     const created = [];
@@ -186,6 +244,7 @@ export class TailorService {
     return {
       version: nextVersion,
       revisions: [...existing, { ...snapshotMeta, pdfUrl: `/api/tailored/${folderSlug}/revisions/${nextVersion}/pdf` }],
+      rollback: () => Promise.allSettled([revMetaPath, revTexPath, revPdfPath].map((file) => fs.rm(file, { force: true }))),
     };
   }
 
@@ -248,6 +307,7 @@ export class TailorService {
       matchedKeywords: revMeta.matchedKeywords || existingMeta.matchedKeywords || [],
       missingKeywords: revMeta.missingKeywords || existingMeta.missingKeywords || [],
       changeSummary: revMeta.changeSummary || existingMeta.changeSummary || [],
+      editOutcomes: revMeta.editOutcomes || [],
       activeVersion: verNum,
       updatedAt: new Date().toISOString(),
       downloadUrl: `/api/tailored/${folderSlug}/pdf`,
@@ -302,6 +362,7 @@ export class TailorService {
       matchedKeywords: meta?.matchedKeywords || [],
       missingKeywords: meta?.missingKeywords || [],
       changeSummary: meta?.changeSummary || [],
+      editOutcomes: meta?.editOutcomes || [],
       activeVersion,
       revisions,
       jobDescription,
@@ -391,6 +452,7 @@ export class TailorService {
     sessionKey = '',
     prompt,
     fallbackSchema,
+    schemaOverride,
     model = '',
     effort = '',
     apiConfig = {},
@@ -404,7 +466,7 @@ export class TailorService {
       return agent.runUnifiedTurn({
         sessionKey,
         prompt,
-        schema: UNIFIED_OUTPUT_SCHEMA,
+        schema: schemaOverride || UNIFIED_OUTPUT_SCHEMA,
         model,
         effort,
         apiConfig,
@@ -416,7 +478,7 @@ export class TailorService {
     try {
       return await agent.runStructuredPrompt({
         prompt,
-        schema: unified ? UNIFIED_OUTPUT_SCHEMA : fallbackSchema,
+        schema: schemaOverride || (unified ? UNIFIED_OUTPUT_SCHEMA : fallbackSchema),
         model,
         effort,
         apiConfig,
@@ -491,19 +553,25 @@ export class TailorService {
 
   async #compileWithAutoRepair(options) {
     const { targetDir, texPath } = options;
-    // Compile alongside the archive so relative LaTeX assets still resolve, but
-    // leave the current draft in place until its replacement compiles.
-    const buildName = `resume-build-${crypto.randomBytes(8).toString('hex')}`;
-    const texFilename = `${buildName}.tex`;
-    const buildTexPath = path.join(targetDir, texFilename);
-    try {
-      const result = await this.#compileDraft(options, texFilename, buildTexPath);
+    return this.#withCompiledDraft(options, async (result, buildTexPath) => {
       const pdfPath = path.join(targetDir, 'resume.pdf');
       const logPath = path.join(targetDir, 'resume.log');
       await fs.rename(buildTexPath, texPath);
       await fs.rename(result.compileResult.pdfPath, pdfPath);
       await fs.rename(result.compileResult.logPath, logPath).catch(() => {});
       return { ...result, compileResult: { ...result.compileResult, pdfPath, logPath } };
+    });
+  }
+
+  async #withCompiledDraft(options, publish) {
+    const { targetDir } = options;
+    // Compile alongside the archive so relative LaTeX assets still resolve, but
+    // leave the current draft in place until its replacement compiles.
+    const buildName = `resume-build-${crypto.randomBytes(8).toString('hex')}`;
+    const texFilename = `${buildName}.tex`;
+    const buildTexPath = path.join(targetDir, texFilename);
+    try {
+      return await publish(await this.#compileDraft(options, texFilename, buildTexPath), buildTexPath);
     } finally {
       const files = await fs.readdir(targetDir).catch(() => []);
       await Promise.all(files.filter((name) => name.startsWith(`${buildName}.`))
@@ -621,7 +689,7 @@ export class TailorService {
       throw new Error(`LaTeX compilation failed after ${attempts} repair attempt(s): ${errorDetail}`);
     }
     if (!compileResult.logSummary.isOnePage) {
-      throw new Error('The resume does not fit on one page. No replacement was saved.');
+      throw Object.assign(new Error('The resume does not fit on one page. No replacement was saved.'), { code: 'RESUME_PAGE_OVERFLOW' });
     }
 
     return { tailoredLatex: currentTex, compileResult, attempts, repairNotes };
@@ -1150,7 +1218,9 @@ export class TailorService {
       throw new Error(`No master .tex resumes found in ${resumeRepoDir}.`);
     }
 
+    const structured = input.editProtocol === 1;
     let folderSlug = String(input.folderSlug || '').trim();
+    const requestedDraft = folderSlug;
     let existingMeta = {};
     let currentLatex = '';
     let existingJobMd = '';
@@ -1168,6 +1238,10 @@ export class TailorService {
         folderSlug = '';
       }
     }
+
+    const baseVersion = hasDraft ? existingMeta.activeVersion || (await this.listRevisions(folderSlug)).at(-1)?.version || 1 : 0;
+    if (structured && (requestedDraft && !hasDraft || hasDraft && input.baseVersion !== baseVersion ||
+        !hasDraft && input.baseVersion != null && input.baseVersion !== 0)) throw revisionConflict();
 
     const jobDescription =
       String(input.jobDescription || '').trim() || extractJdFromJobMd(existingJobMd);
@@ -1200,13 +1274,25 @@ export class TailorService {
     const activeSlots = extractLatexSlots(baseTexForSlots).slots;
     const privacy = createResumePrivacy(masterLatex, currentLatex);
     const authorizedEdit = applyAuthorizedResumeEdit(baseTexForSlots, userMessage);
+    const scopeFields = {
+      workspace: resumeRepoDir, master: masterFilename, sourceUrl, jobDescription, sessionKey: input.sessionKey,
+    };
+    const evidenceScope = structured ? chatEvidenceScope({ ...scopeFields, folderSlug }) : null;
+    const userTurns = structured ? rememberChatMessage(this.registry, evidenceScope, { messageId: input.messageId, text: userMessage }) : [];
+    const prepared = structured && !authorizedEdit ? await prepareStructuredEdit({
+      config: this.config, masterPath, tex: baseTexForSlots, masterTex: masterLatex, revisionId: baseVersion, userTurns, privacy,
+      query: userMessage + '\n' + jobDescription,
+    }) : null;
     const apiConfig = this.#extractApiConfig(input);
     const sessionSeeded = Boolean(
       agent.isSessionSeeded?.(sessionKey, { model: input.model || '', effort: input.effort || '', apiConfig }),
     );
     const polishPasses = input.fastMode === false ? 2 : 1;
 
-    const prompt = buildChatPrompt({
+    const prompt = prepared ? buildStructuredChatPrompt({
+      context: prepared.context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription,
+      companyName: companyHint, jobTitle: jobTitleHint, history: input.history,
+    }) : buildChatPrompt({
       privacy,
       skillDoc,
       masterFilename,
@@ -1232,6 +1318,7 @@ export class TailorService {
       sessionKey,
       prompt,
       fallbackSchema: CHAT_OUTPUT_SCHEMA,
+      schemaOverride: prepared ? STRUCTURED_CHAT_OUTPUT_SCHEMA : undefined,
       model: input.model || '',
       effort: input.effort || '',
       apiConfig,
@@ -1245,18 +1332,36 @@ export class TailorService {
     const rawFullTex = cleanLatexString(payload.tailoredLatex || '');
     const hasSlotEdits = Array.isArray(payload.slots) && payload.slots.length > 0;
 
-    if (!authorizedEdit && intent === 'qa') {
-      const chatPayload = {
+    const emitChat = (chatIntent, reply, editOutcomes) => {
+      const result = {
         jobId,
-        intent: 'qa',
-        reply: String(payload.reply || '').trim() || 'Done.',
+        intent: chatIntent,
+        reply,
+        ...(editOutcomes?.length && { editOutcomes }),
         usage: agentResult.usage || null,
       };
-      emit('stage', { jobId, step: 'done', progress: 100, message: 'Answered' });
-      emit('chat', chatPayload);
-      return chatPayload;
+      emit('stage', { jobId, step: 'done', progress: 100, message: chatIntent === 'qa' ? 'Answered' : 'Review edit' });
+      emit('chat', result);
+      return result;
+    };
+    if (prepared && payload.intent === 'clarify') {
+      const { reply, outcomes } = clarificationOutcome(payload, privacy);
+      return emitChat('clarify', reply, outcomes);
     }
-    if (!authorizedEdit && !rawFullTex && !hasSlotEdits) {
+    if (!authorizedEdit && intent === 'qa') {
+      return emitChat('qa', String(payload.reply || '').trim() || 'Done.');
+    }
+    if (prepared && intent === 'generate' && hasDraft &&
+        !/\b(?:regenerate|start (?:over|fresh)|from (?:the |my )?master)\b|重新生成|从母版/iu.test(userMessage)) {
+      return emitChat('clarify', 'Which section should I edit in the current draft? Use Regenerate Fresh to rebuild from the master.');
+    }
+    const editPlan = prepared && intent === 'edit'
+      ? resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload, privacy })
+      : null;
+    if (editPlan && !editPlan.latex) {
+      return emitChat('clarify', 'No changes were saved.', editPlan.outcomes);
+    }
+    if (!editPlan && !authorizedEdit && !rawFullTex && !hasSlotEdits) {
       throw new ResumeEditRejected('The model returned no edit for the existing resume fields. Name the section or bullet to revise. No changes were saved.');
     }
 
@@ -1267,10 +1372,15 @@ export class TailorService {
         !extractCompatibleSlotUpdates(masterLatex, currentLatex)) {
       throw new Error('The draft structure differs from the master. Use Regenerate Fresh to tailor from the master.');
     }
-    const rawTex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
+    const rawTex = editPlan?.latex || authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
       privacy, evidenceTex: masterLatex, jobDescription, userEvidence: userMessage, emit, jobId,
     });
-    const reply = String(payload.reply || '').trim() || 'Done.';
+    const reply = editPlan ? 'Saved the verified changes.' : String(payload.reply || '').trim() || 'Done.';
+    if (editPlan) {
+      const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
+      payload.changeSummary = editPlan.outcomes.filter(({ status }) => status === 'applied')
+        .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
+    }
 
     const isFreshGenerate = intent === 'generate' || !hasDraft;
     const companyName = String(
@@ -1299,13 +1409,27 @@ export class TailorService {
     const texPath = path.join(targetDir, 'resume.tex');
     const namedPdfPath = path.join(targetDir, pdfFilename);
 
-    // Snapshot baseline v1 if editing a pre-existing folder with no revisions yet
-    if (hasDraft && intent === 'edit') {
+    async function checkBase() {
+      signal?.throwIfAborted();
+      if (await fs.readFile(masterPath, 'utf8').catch(() => null) !== masterLatex) throw revisionConflict();
+      if (hasDraft) {
+        const nextTex = await readArchiveFile(texPath, 'utf8').catch(() => null);
+        const nextMeta = await readArchiveMetadata(path.join(targetDir, 'metadata.json'));
+        if (nextTex !== currentLatex || nextMeta?.activeVersion !== existingMeta.activeVersion) throw revisionConflict();
+      } else if (await localPathStat(texPath)) {
+        throw revisionConflict();
+      }
+    }
+    if (editPlan) await checkBase();
+
+    // Snapshot baseline v1 if editing a pre-existing folder with no revisions yet.
+    const captureBaseline = async () => {
+      if (!(hasDraft && intent === 'edit')) return null;
       const existingRevs = await this.listRevisions(resolvedSlug);
       if (existingRevs.length === 0) {
         const existingPdf = await this.resolveHistoryPdf(resolvedSlug);
         if (existingPdf) {
-          await this.#saveRevisionSnapshot({
+          return this.#saveRevisionSnapshot({
             folderSlug: resolvedSlug,
             texContent: currentLatex,
             pdfPath: existingPdf.pdfPath,
@@ -1323,7 +1447,9 @@ export class TailorService {
           });
         }
       }
-    }
+      return null;
+    };
+    if (!editPlan) await captureBaseline();
 
     emit('stage', {
       jobId,
@@ -1332,7 +1458,7 @@ export class TailorService {
       message: `Compiling updated LaTeX (${resolvedSlug}/resume.tex)…`,
     });
 
-    const compiled = await this.#compileWithAutoRepair({
+    const compileOptions = {
       jobId,
       targetDir,
       texPath,
@@ -1341,7 +1467,7 @@ export class TailorService {
       jobDescription,
       userEvidence: userMessage,
       privacy,
-      allowRepair: !authorizedEdit,
+      allowRepair: !authorizedEdit && !editPlan,
       agent,
       sessionKey,
       model: input.model || '',
@@ -1349,98 +1475,151 @@ export class TailorService {
       apiConfig,
       signal,
       emit,
-    });
-
-    const { tailoredLatex, compileResult, attempts, repairNotes } = compiled;
-    if (compileResult.pdfPath !== namedPdfPath) await fs.copyFile(compileResult.pdfPath, namedPdfPath);
-    if (isFreshGenerate || !existingJobMd) {
-      const jobMd = buildJobMarkdown({
-        companyName,
-        jobTitle,
-        sourceUrl,
-        extractedKeywords: payload.extractedKeywords,
-        jobDescription,
-      });
-      await fs.writeFile(jobMdPath, jobMd, 'utf8');
-    }
-
-    const completedAt = new Date().toISOString();
-    const snapshot = await this.#saveRevisionSnapshot({
-      folderSlug: resolvedSlug,
-      texContent: tailoredLatex + '\n',
-      pdfPath: namedPdfPath,
-      meta: {
-        createdAt: completedAt,
-        feedback: userMessage,
-        mode: intent,
-        pageCount: compileResult.logSummary.pageCount,
-        overfullHboxCount: compileResult.logSummary.overfullHbox.length,
-        pdfFilename,
-        matchedKeywords: payload.matchedKeywords || existingMeta.matchedKeywords || [],
-        missingKeywords: payload.missingKeywords || existingMeta.missingKeywords || [],
-        changeSummary: payload.changeSummary || [],
-      },
-    });
-
-    const resultRecord = {
-      ...existingMeta,
-      jobId,
-      intent,
-      reply,
-      createdAt: existingMeta.createdAt || completedAt,
-      updatedAt: completedAt,
-      startedAt,
-      agentId: agent.id,
-      agentLabel: agent.label,
-      model: input.model || existingMeta.model || 'default',
-      masterUsed: masterFilename,
-      companyName,
-      jobTitle,
-      sourceUrl,
-      folderSlug: resolvedSlug,
-      pdfFilename,
-      wslDir: targetDir,
-      texPath,
-      jobMdPath,
-      pdfPath: namedPdfPath,
-      standardPdfPath: compileResult.pdfPath,
-      pdfSizeBytes: compileResult.pdfSizeBytes,
-      pageCount: compileResult.logSummary.pageCount,
-      isOnePage: compileResult.logSummary.isOnePage,
-      overfullHboxCount: compileResult.logSummary.overfullHbox.length,
-      maxOverfullHboxPt: compileResult.logSummary.maxOverfullHboxPt,
-      overfullVboxCount: compileResult.logSummary.overfullVbox.length,
-      repairAttempts: attempts,
-      repairNotes,
-      lastFeedback: userMessage,
-      matchedKeywords: Array.isArray(payload.matchedKeywords)
-        ? payload.matchedKeywords
-        : existingMeta.matchedKeywords || [],
-      missingKeywords: Array.isArray(payload.missingKeywords)
-        ? payload.missingKeywords
-        : existingMeta.missingKeywords || [],
-      changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
-      impactGaps: Array.isArray(payload.impactGaps)
-        ? payload.impactGaps
-        : existingMeta.impactGaps || [],
-      usage: agentResult.usage || null,
-      activeVersion: snapshot.version,
-      revisions: snapshot.revisions,
-      downloadUrl: `/api/jobs/${jobId}/pdf`,
-      tailoredDownloadUrl: `/api/tailored/${resolvedSlug}/pdf`,
     };
 
-    await fs.writeFile(path.join(targetDir, 'metadata.json'), JSON.stringify(resultRecord, null, 2) + '\n', 'utf8');
-    this.jobs.set(jobId, resultRecord);
+    const finish = async (compiled, buildTexPath = null) => {
+      const { tailoredLatex, compileResult, attempts, repairNotes } = compiled;
+      const staged = Boolean(buildTexPath);
+      if (staged) await checkBase();
+      if (!staged && compileResult.pdfPath !== namedPdfPath) await fs.copyFile(compileResult.pdfPath, namedPdfPath);
+      const jobMd = isFreshGenerate || !existingJobMd
+        ? buildJobMarkdown({
+          companyName,
+          jobTitle,
+          sourceUrl,
+          extractedKeywords: payload.extractedKeywords,
+          jobDescription,
+        })
+        : null;
+      if (jobMd !== null && !staged) await fs.writeFile(jobMdPath, jobMd, 'utf8');
 
-    emit('stage', {
-      jobId,
-      step: 'done',
-      progress: 100,
-      message: `Ready: ${pdfFilename} (v${snapshot.version}, ${resultRecord.pageCount ?? '?'} page)`,
-    });
-    emit('done', resultRecord);
+      let baseline;
+      let snapshot;
+      let published = false;
+      try {
+        if (staged) baseline = await captureBaseline();
+        const completedAt = new Date().toISOString();
+        snapshot = await this.#saveRevisionSnapshot({
+          folderSlug: resolvedSlug,
+          texContent: tailoredLatex + '\n',
+          pdfPath: staged ? compileResult.pdfPath : namedPdfPath,
+          meta: {
+            createdAt: completedAt,
+            feedback: userMessage,
+            mode: intent,
+            pageCount: compileResult.logSummary.pageCount,
+            overfullHboxCount: compileResult.logSummary.overfullHbox.length,
+            pdfFilename,
+            matchedKeywords: payload.matchedKeywords || existingMeta.matchedKeywords || [],
+            missingKeywords: payload.missingKeywords || existingMeta.missingKeywords || [],
+            changeSummary: payload.changeSummary || [],
+            editOutcomes: editPlan?.outcomes,
+          },
+        });
 
-    return resultRecord;
+        const resultRecord = {
+          ...existingMeta,
+          jobId,
+          intent,
+          reply,
+          createdAt: existingMeta.createdAt || completedAt,
+          updatedAt: completedAt,
+          startedAt,
+          agentId: agent.id,
+          agentLabel: agent.label,
+          model: input.model || existingMeta.model || 'default',
+          masterUsed: masterFilename,
+          companyName,
+          jobTitle,
+          sourceUrl,
+          folderSlug: resolvedSlug,
+          pdfFilename,
+          wslDir: targetDir,
+          texPath,
+          jobMdPath,
+          pdfPath: namedPdfPath,
+          standardPdfPath: path.join(targetDir, 'resume.pdf'),
+          pdfSizeBytes: compileResult.pdfSizeBytes,
+          pageCount: compileResult.logSummary.pageCount,
+          isOnePage: compileResult.logSummary.isOnePage,
+          overfullHboxCount: compileResult.logSummary.overfullHbox.length,
+          maxOverfullHboxPt: compileResult.logSummary.maxOverfullHboxPt,
+          overfullVboxCount: compileResult.logSummary.overfullVbox.length,
+          repairAttempts: attempts,
+          repairNotes,
+          lastFeedback: userMessage,
+          matchedKeywords: Array.isArray(payload.matchedKeywords)
+            ? payload.matchedKeywords
+            : existingMeta.matchedKeywords || [],
+          missingKeywords: Array.isArray(payload.missingKeywords)
+            ? payload.missingKeywords
+            : existingMeta.missingKeywords || [],
+          changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
+          editOutcomes: editPlan?.outcomes || [],
+          impactGaps: Array.isArray(payload.impactGaps)
+            ? payload.impactGaps
+            : existingMeta.impactGaps || [],
+          usage: agentResult.usage || null,
+          activeVersion: snapshot.version,
+          revisions: snapshot.revisions,
+          downloadUrl: `/api/jobs/${jobId}/pdf`,
+          tailoredDownloadUrl: `/api/tailored/${resolvedSlug}/pdf`,
+        };
+
+        const metadataPath = path.join(targetDir, 'metadata.json');
+        const metadataText = JSON.stringify(resultRecord, null, 2) + '\n';
+        if (staged) {
+          const files = new Map([
+            [texPath, { source: buildTexPath }],
+            [resultRecord.standardPdfPath, { source: compileResult.pdfPath }],
+            [namedPdfPath, { source: compileResult.pdfPath }],
+          ]);
+          if (jobMd !== null) files.set(jobMdPath, { text: jobMd });
+          files.set(metadataPath, { text: metadataText });
+          await publishArchiveFiles(files, checkBase);
+        } else {
+          await fs.writeFile(metadataPath, metadataText, 'utf8');
+        }
+        published = true;
+        if (editPlan) {
+          resultRecord.editOutcomes = offerSavedExperiences({
+            registry: this.registry, prepared, plan: editPlan, sessionKey: input.sessionKey,
+            config: this.config, masterPath, masterTex: masterLatex, revision: snapshot.version,
+          });
+        }
+        this.jobs.set(jobId, resultRecord);
+        if (structured) carryChatEvidence(this.registry, evidenceScope, chatEvidenceScope({ ...scopeFields, folderSlug: resolvedSlug }));
+
+        emit('stage', {
+          jobId,
+          step: 'done',
+          progress: 100,
+          message: `Ready: ${pdfFilename} (v${snapshot.version}, ${resultRecord.pageCount ?? '?'} page)`,
+        });
+        emit('done', resultRecord);
+
+        return resultRecord;
+      } catch (error) {
+        if (staged && !published) {
+          await snapshot?.rollback();
+          await baseline?.rollback();
+        }
+        throw error;
+      }
+    };
+
+    if (!editPlan) return finish(await this.#compileWithAutoRepair(compileOptions));
+    try {
+      return await this.#withCompiledDraft(compileOptions, async (compiled, buildTexPath) => {
+        if (compiled.compileResult.logSummary.hasSevereOverfull) {
+          throw Object.assign(new Error('The edited text overflows the template.'), { code: 'RESUME_PAGE_OVERFLOW' });
+        }
+        return finish(compiled, buildTexPath);
+      });
+    } catch (error) {
+      if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
+      const reason = 'The added text does not fit on one page. Choose an existing bullet to shorten or ask for a shorter addition.';
+      return emitChat('clarify', reason, rejectUncommittedEdits(editPlan.outcomes, reason));
+    }
   }
 }
