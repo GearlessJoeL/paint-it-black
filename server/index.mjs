@@ -7,6 +7,7 @@ import { buildToolEnv, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
+import { createResumeLibraryRoutes } from './resume-library-routes.mjs';
 import { testAgentConnection } from './test-connection.mjs';
 
 function isAllowedOrigin(origin) {
@@ -76,6 +77,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
   const registry = customRegistry || createDefaultRegistry({ config, env });
   const service = new TailorService({ config, registry });
   const resumeSetup = createResumeSetup({ config, registry });
+  const libraryRoutes = createResumeLibraryRoutes({ config, registry, service, resumeSetup, sendJson, readJsonBody });
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin;
@@ -96,6 +98,8 @@ export function createCompanionServer({ config: customConfig, registry: customRe
     const pathname = url.pathname;
 
     try {
+      if (await libraryRoutes.handle(req, res, url)) return;
+
       if (req.method === 'GET' && pathname === '/api/ping') {
         sendJson(res, 200, { ok: true });
         return;
@@ -111,7 +115,8 @@ export function createCompanionServer({ config: customConfig, registry: customRe
           sendJson(res, 404, { error: 'Choose and import your resume first.' });
           return;
         }
-        const bytes = await fs.readFile(path.join(config.resumeRepoDir, 'resume.pdf'));
+        const filename = config.resumeMasterFilename?.replace(/\.tex$/i, '.pdf') || 'resume.pdf';
+        const bytes = await fs.readFile(path.join(config.resumeRepoDir, filename));
         res.writeHead(200, {
           'Content-Type': 'application/pdf', 'Content-Length': bytes.length,
           'Content-Disposition': 'inline; filename="resume.pdf"', 'Cache-Control': 'no-store',
@@ -122,8 +127,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       if (req.method === 'POST' && pathname === '/api/setup/resume') {
         const body = await readJsonBody(req, 12 * 1024 * 1024);
-        const imported = await resumeSetup.importResume(body);
-        service.env = buildToolEnv(config);
+        const imported = await libraryRoutes.importResume(body);
         sendJson(res, 200, imported);
         return;
       }
@@ -257,7 +261,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       // Restore an earlier revision as the active draft on disk
       const revRestoreMatch = pathname.match(/^\/api\/tailored\/([a-z0-9][a-z0-9-]*)\/revisions\/(\d+)\/restore$/);
       if (req.method === 'POST' && revRestoreMatch) {
-        const restored = await service.restoreRevision(revRestoreMatch[1], Number(revRestoreMatch[2]));
+        const restored = await libraryRoutes.restoreRevision(revRestoreMatch[1], Number(revRestoreMatch[2]));
         sendJson(res, 200, restored);
         return;
       }
@@ -315,22 +319,10 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         }, 15_000);
 
         try {
-          if (pathname === '/api/chat') {
-            await service.runChatTurn(body, {
-              signal: abortController.signal,
-              emit: (eventName, data) => writeSseEvent(res, eventName, data),
-            });
-          } else if (pathname === '/api/regenerate') {
-            await service.runRegenerateJob(body, {
-              signal: abortController.signal,
-              emit: (eventName, data) => writeSseEvent(res, eventName, data),
-            });
-          } else {
-            await service.runTailorJob(body, {
-              signal: abortController.signal,
-              emit: (eventName, data) => writeSseEvent(res, eventName, data),
-            });
-          }
+          await libraryRoutes.runJob(pathname, body, {
+            signal: abortController.signal,
+            emit: (eventName, data) => writeSseEvent(res, eventName, data),
+          });
         } catch (err) {
           writeSseEvent(res, 'error', {
             code: err.code || 'TAILOR_FAILED',
@@ -347,7 +339,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       sendJson(res, 404, { error: `Route not found: ${req.method} ${pathname}` });
     } catch (err) {
-      sendJson(res, 400, { error: err.message || 'Bad request' });
+      if (!res.headersSent && !res.destroyed) sendJson(res, err.statusCode || 400, { error: err.message || 'Bad request' });
     }
   });
 

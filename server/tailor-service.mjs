@@ -26,7 +26,14 @@ import {
 } from './prompt-builder.mjs';
 import { applyAuthorizedResumeEdit, applyResumeEdits } from './resume-edits.mjs';
 import { createResumePrivacy } from './resume-privacy.mjs';
-import { buildOutputNames, resolveSafeTailoredDir } from './slug.mjs';
+import {
+  archivePdfFilename,
+  localPathStat,
+  preserveLegacyOwnership,
+  resolveLocalDraftDirectory,
+  revisionDirectories,
+} from './resume-workspaces.mjs';
+import { buildOutputNames } from './slug.mjs';
 
 function cleanLatexString(raw) {
   return sanitizeLatexCommands(raw);
@@ -65,6 +72,27 @@ function extractJdFromJobMd(jobMd) {
   return text.trim();
 }
 
+async function readArchiveFile(filename, encoding) {
+  if (!(await localPathStat(filename))?.isFile()) throw new Error('Resume archive file is unavailable.');
+  return fs.readFile(filename, encoding);
+}
+
+async function assertArchiveFiles(directory, filenames) {
+  for (const filename of new Set(filenames)) {
+    const stat = await localPathStat(path.join(directory, filename));
+    if (stat && !stat.isFile()) throw new Error('Resume archive contains an unsafe file path.');
+  }
+}
+
+async function readArchiveMetadata(filename) {
+  try {
+    const metadata = JSON.parse(await readArchiveFile(filename, 'utf8'));
+    return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : null;
+  } catch {
+    return null;
+  }
+}
+
 export class TailorService {
   constructor({ config, registry }) {
     this.config = config;
@@ -73,58 +101,58 @@ export class TailorService {
     this.jobs = new Map();
   }
 
-  #resolveSafeRevisionDir(folderSlug) {
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(folderSlug)) {
-      throw new Error(`Unsafe folder slug: ${folderSlug}`);
+  async #revisionFromDir(directory, version) {
+    const texPath = path.join(directory, `v${version}.tex`);
+    const pdfPath = path.join(directory, `v${version}.pdf`);
+    const [metadata, tex, pdf] = await Promise.all([
+      readArchiveMetadata(path.join(directory, `v${version}.json`)),
+      localPathStat(texPath),
+      localPathStat(pdfPath),
+    ]);
+    return metadata && tex?.isFile() && pdf?.isFile() ? { metadata, texPath, pdfPath } : null;
+  }
+
+  async #collectRevisions(folderSlug, { scopedDir, legacyDir, legacyOwned }) {
+    const revisions = new Map();
+    for (const directory of legacyOwned ? [legacyDir, scopedDir] : [scopedDir]) {
+      if (!(await localPathStat(directory))?.isDirectory()) continue;
+      const entries = await fs.readdir(directory);
+      for (const name of entries) {
+        const match = name.match(/^v([1-9]\d*)\.json$/);
+        const version = Number(match?.[1]);
+        if (!Number.isSafeInteger(version)) continue;
+        const snapshot = await this.#revisionFromDir(directory, version);
+        if (!snapshot) continue;
+        revisions.set(version, {
+          ...snapshot.metadata,
+          version,
+          pdfUrl: `/api/tailored/${folderSlug}/revisions/${version}/pdf`,
+        });
+      }
     }
-    const root = path.resolve(this.config.revisionsDir);
-    const dir = path.resolve(root, folderSlug);
-    if (dir !== root && !dir.startsWith(root + path.sep)) {
-      throw new Error(`Refusing revision path outside revisionsDir: ${dir}`);
-    }
-    return dir;
+    return [...revisions.values()].sort((a, b) => a.version - b.version);
   }
 
   async listRevisions(folderSlug) {
-    const revDir = this.#resolveSafeRevisionDir(folderSlug);
-    let entries;
-    try {
-      entries = await fs.readdir(revDir);
-    } catch {
-      return [];
-    }
-
-    const metaFiles = entries
-      .map((name) => {
-        const m = name.match(/^v(\d+)\.json$/);
-        return m ? { version: Number(m[1]), name } : null;
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.version - b.version);
-
-    const revisions = [];
-    for (const item of metaFiles) {
-      try {
-        const raw = await fs.readFile(path.join(revDir, item.name), 'utf8');
-        const parsed = JSON.parse(raw);
-        revisions.push({
-          ...parsed,
-          version: item.version,
-          pdfUrl: `/api/tailored/${folderSlug}/revisions/${item.version}/pdf`,
-        });
-      } catch {
-        // skip corrupted revision file
-      }
-    }
-    return revisions;
+    return this.#collectRevisions(folderSlug, await revisionDirectories(this.config, folderSlug));
   }
 
   async #saveRevisionSnapshot({ folderSlug, texContent, pdfPath, meta }) {
-    const revDir = this.#resolveSafeRevisionDir(folderSlug);
+    const directories = await revisionDirectories(this.config, folderSlug);
+    const revDir = directories.scopedDir;
     await fs.mkdir(revDir, { recursive: true });
 
-    const existing = await this.listRevisions(folderSlug);
-    const nextVersion = existing.length > 0 ? existing[existing.length - 1].version + 1 : 1;
+    const existing = await this.#collectRevisions(folderSlug, directories);
+    // Reserve incomplete filenames as well so a interrupted write cannot be overwritten.
+    let highestVersion = existing.at(-1)?.version || 0;
+    for (const folder of directories.legacyOwned ? [directories.legacyDir, revDir] : [revDir]) {
+      for (const name of await fs.readdir(folder)) {
+        const version = Number(name.match(/^v([1-9]\d*)\.(?:tex|pdf|json)$/)?.[1]);
+        if (Number.isSafeInteger(version)) highestVersion = Math.max(highestVersion, version);
+      }
+    }
+    const nextVersion = highestVersion + 1;
+    if (!Number.isSafeInteger(nextVersion)) throw new Error('Revision limit reached.');
 
     const revTexPath = path.join(revDir, `v${nextVersion}.tex`);
     const revPdfPath = path.join(revDir, `v${nextVersion}.pdf`);
@@ -143,11 +171,17 @@ export class TailorService {
       changeSummary: Array.isArray(meta.changeSummary) ? meta.changeSummary : [],
     };
 
-    await Promise.all([
-      fs.writeFile(revTexPath, texContent, 'utf8'),
-      fs.copyFile(pdfPath, revPdfPath),
-      fs.writeFile(revMetaPath, JSON.stringify(snapshotMeta, null, 2) + '\n', 'utf8'),
-    ]);
+    const created = [];
+    try {
+      await fs.writeFile(revTexPath, texContent, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      created.push(revTexPath);
+      await fs.copyFile(pdfPath, revPdfPath, fsSync.constants.COPYFILE_EXCL);
+      created.push(revPdfPath);
+      await fs.writeFile(revMetaPath, JSON.stringify(snapshotMeta, null, 2) + '\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      await Promise.allSettled(created.map((filename) => fs.rm(filename, { force: true })));
+      throw error;
+    }
 
     return {
       version: nextVersion,
@@ -155,69 +189,50 @@ export class TailorService {
     };
   }
 
+  async #getRevision(folderSlug, version, directories) {
+    const { scopedDir, legacyDir, legacyOwned } = directories || await revisionDirectories(this.config, folderSlug);
+    const scoped = await this.#revisionFromDir(scopedDir, version);
+    return scoped || (legacyOwned ? this.#revisionFromDir(legacyDir, version) : null);
+  }
+
   async resolveRevisionPdf(folderSlug, version) {
     const verNum = Number(version);
-    if (!Number.isInteger(verNum) || verNum < 1) return null;
+    if (!Number.isSafeInteger(verNum) || verNum < 1) return null;
 
-    const revDir = this.#resolveSafeRevisionDir(folderSlug);
-    const pdfPath = path.join(revDir, `v${verNum}.pdf`);
-    const metaPath = path.join(revDir, `v${verNum}.json`);
-    try {
-      const stat = await fs.stat(pdfPath);
-      if (!stat.isFile()) return null;
-      let pdfFilename = `resume-${folderSlug}.pdf`;
-      try {
-        const meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
-        if (meta.pdfFilename) pdfFilename = meta.pdfFilename;
-      } catch {
-        // default filename
-      }
-      return { pdfPath, pdfFilename, version: verNum };
-    } catch {
-      return null;
-    }
+    const revision = await this.#getRevision(folderSlug, verNum);
+    const pdfFilename = archivePdfFilename(revision?.metadata.pdfFilename, `resume-${folderSlug}.pdf`);
+    return revision ? { pdfPath: revision.pdfPath, pdfFilename, version: verNum } : null;
   }
 
   async restoreRevision(folderSlug, version) {
     const verNum = Number(version);
-    if (!Number.isInteger(verNum) || verNum < 1) {
+    if (!Number.isSafeInteger(verNum) || verNum < 1) {
       throw new Error('Invalid revision number');
     }
 
-    const revDir = this.#resolveSafeRevisionDir(folderSlug);
-    const revTexPath = path.join(revDir, `v${verNum}.tex`);
-    const revPdfPath = path.join(revDir, `v${verNum}.pdf`);
-    const revMetaPath = path.join(revDir, `v${verNum}.json`);
-
-    const [texContent, revMetaRaw] = await Promise.all([
-      fs.readFile(revTexPath, 'utf8'),
-      fs.readFile(revMetaPath, 'utf8'),
-    ]);
-    const revMeta = JSON.parse(revMetaRaw);
-
-    const { targetDir } = resolveSafeTailoredDir(this.config.resumeRepoDir, folderSlug);
+    const targetDir = await resolveLocalDraftDirectory(this.config.resumeRepoDir, folderSlug);
+    const directories = await preserveLegacyOwnership(this.config, folderSlug);
+    const revision = await this.#getRevision(folderSlug, verNum, directories);
+    if (!revision) throw new Error('Resume revision not found.');
+    const revMeta = revision.metadata;
+    const texContent = await readArchiveFile(revision.texPath, 'utf8');
     const existingMetaPath = path.join(targetDir, 'metadata.json');
-    let existingMeta = {};
-    try {
-      existingMeta = JSON.parse(await fs.readFile(existingMetaPath, 'utf8'));
-    } catch {
-      // ignore
-    }
-
-    const pdfFilename = existingMeta.pdfFilename || revMeta.pdfFilename || `resume-${folderSlug}.pdf`;
+    const existingMeta = await readArchiveMetadata(existingMetaPath) || {};
+    const pdfFilename = archivePdfFilename(existingMeta.pdfFilename,
+      archivePdfFilename(revMeta.pdfFilename, `resume-${folderSlug}.pdf`));
     const texPath = path.join(targetDir, 'resume.tex');
     const standardPdfPath = path.join(targetDir, 'resume.pdf');
     const namedPdfPath = path.join(targetDir, pdfFilename);
 
+    await assertArchiveFiles(targetDir, ['metadata.json', 'resume.tex', 'resume.pdf', pdfFilename]);
     await fs.mkdir(targetDir, { recursive: true });
     await Promise.all([
       fs.writeFile(texPath, texContent, 'utf8'),
-      fs.copyFile(revPdfPath, standardPdfPath),
-      fs.copyFile(revPdfPath, namedPdfPath),
+      ...[...new Set([standardPdfPath, namedPdfPath])].map((destination) => fs.copyFile(revision.pdfPath, destination)),
     ]);
 
     const stat = await fs.stat(namedPdfPath);
-    const revisions = await this.listRevisions(folderSlug);
+    const revisions = await this.#collectRevisions(folderSlug, directories);
     const updatedMeta = {
       ...existingMeta,
       folderSlug,
@@ -244,23 +259,19 @@ export class TailorService {
   }
 
   async getTailoredDetails(folderSlug) {
-    const { targetDir } = resolveSafeTailoredDir(this.config.resumeRepoDir, folderSlug);
+    const targetDir = await resolveLocalDraftDirectory(this.config.resumeRepoDir, folderSlug).catch(() => null);
+    if (!targetDir) return null;
     const metaPath = path.join(targetDir, 'metadata.json');
     const jobMdPath = path.join(targetDir, 'job.md');
     const texPath = path.join(targetDir, 'resume.tex');
 
-    let meta = null;
-    try {
-      meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
-    } catch {
-      // Pre-existing folder created outside the extension
-    }
-
+    const meta = await readArchiveMetadata(metaPath);
     const resolvedPdf = await this.resolveHistoryPdf(folderSlug);
-    if (!resolvedPdf) return null;
+    const texStat = await localPathStat(texPath);
+    if (!resolvedPdf && !texStat?.isFile()) return null;
 
-    const stat = await fs.stat(resolvedPdf.pdfPath);
-    const jobMd = await fs.readFile(jobMdPath, 'utf8').catch(() => '');
+    const stat = resolvedPdf ? await fs.stat(resolvedPdf.pdfPath) : texStat;
+    const jobMd = await readArchiveFile(jobMdPath, 'utf8').catch(() => '');
     const jobDescription = extractJdFromJobMd(jobMd);
     const revisions = await this.listRevisions(folderSlug);
 
@@ -278,14 +289,15 @@ export class TailorService {
       jobTitle: meta?.jobTitle || folderSlug.split('-').slice(1).join(' ') || 'Role',
       sourceUrl: meta?.sourceUrl || '',
       folderSlug,
-      pdfFilename: meta?.pdfFilename || resolvedPdf.pdfFilename,
+      hasPdf: Boolean(resolvedPdf),
+      pdfFilename: resolvedPdf?.pdfFilename || archivePdfFilename(meta?.pdfFilename, `resume-${folderSlug}.pdf`),
       wslDir: targetDir,
       texPath,
       jobMdPath,
-      pdfPath: resolvedPdf.pdfPath,
-      pdfSizeBytes: stat.size,
-      pageCount: meta?.pageCount ?? 1,
-      isOnePage: (meta?.pageCount ?? 1) === 1,
+      pdfPath: resolvedPdf?.pdfPath || null,
+      pdfSizeBytes: resolvedPdf ? stat.size : null,
+      pageCount: resolvedPdf ? meta?.pageCount ?? 1 : null,
+      isOnePage: Boolean(resolvedPdf) && (meta?.pageCount ?? 1) === 1,
       overfullHboxCount: meta?.overfullHboxCount ?? 0,
       matchedKeywords: meta?.matchedKeywords || [],
       missingKeywords: meta?.missingKeywords || [],
@@ -293,8 +305,8 @@ export class TailorService {
       activeVersion,
       revisions,
       jobDescription,
-      downloadUrl: `/api/tailored/${folderSlug}/pdf`,
-      tailoredDownloadUrl: `/api/tailored/${folderSlug}/pdf`,
+      downloadUrl: resolvedPdf ? `/api/tailored/${folderSlug}/pdf` : null,
+      tailoredDownloadUrl: resolvedPdf ? `/api/tailored/${folderSlug}/pdf` : null,
     };
   }
 
@@ -422,6 +434,7 @@ export class TailorService {
     const tailoredRoot = path.resolve(this.config.resumeRepoDir, 'tailored');
     let entries;
     try {
+      if (!(await localPathStat(tailoredRoot))?.isDirectory()) return [];
       entries = await fs.readdir(tailoredRoot, { withFileTypes: true });
     } catch {
       return [];
@@ -430,44 +443,29 @@ export class TailorService {
     const items = [];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const dir = path.join(tailoredRoot, entry.name);
-      const metaPath = path.join(dir, 'metadata.json');
-      const fallbackPdf = path.join(dir, 'resume.pdf');
-
+      const resolved = await this.resolveHistoryPdf(entry.name).catch(() => null);
+      if (!resolved) continue;
+      const { pdfPath, pdfFilename } = resolved;
+      const dir = path.dirname(pdfPath);
       try {
-        const metaRaw = await fs.readFile(metaPath, 'utf8');
-        const meta = JSON.parse(metaRaw);
-        const namedPdfPath = path.join(dir, meta.pdfFilename || 'resume.pdf');
-        const pdfPath = await fs
-          .access(namedPdfPath)
-          .then(() => namedPdfPath)
-          .catch(() => fallbackPdf);
+        const meta = await readArchiveMetadata(path.join(dir, 'metadata.json'));
         const stat = await fs.stat(pdfPath);
         items.push({
+          companyName: entry.name.split('-')[0] || entry.name,
+          jobTitle: entry.name.split('-').slice(1).join(' ') || 'Resume',
+          pageCount: 1,
           ...meta,
           folderSlug: entry.name,
+          pdfFilename,
           pdfPath,
+          wslDir: dir,
+          texPath: path.join(dir, 'resume.tex'),
+          jobMdPath: path.join(dir, 'job.md'),
           pdfSizeBytes: stat.size,
-          updatedAt: meta.updatedAt || meta.createdAt || stat.mtime.toISOString(),
+          updatedAt: meta?.updatedAt || meta?.createdAt || stat.mtime.toISOString(),
         });
       } catch {
-        try {
-          const stat = await fs.stat(fallbackPdf);
-          items.push({
-            folderSlug: entry.name,
-            companyName: entry.name.split('-')[0] || entry.name,
-            jobTitle: entry.name.split('-').slice(1).join(' ') || 'Resume',
-            pdfFilename: `resume-${entry.name}.pdf`,
-            pdfPath: fallbackPdf,
-            texPath: path.join(dir, 'resume.tex'),
-            jobMdPath: path.join(dir, 'job.md'),
-            pdfSizeBytes: stat.size,
-            pageCount: 1,
-            updatedAt: stat.mtime.toISOString(),
-          });
-        } catch {
-          // folder has no compiled PDF yet
-        }
+        // A draft may have been moved since we listed the archive.
       }
     }
 
@@ -480,25 +478,13 @@ export class TailorService {
   }
 
   async resolveHistoryPdf(folderSlug) {
-    const { targetDir } = resolveSafeTailoredDir(this.config.resumeRepoDir, folderSlug);
-    const metaPath = path.join(targetDir, 'metadata.json');
-    let pdfFilename = `resume-${folderSlug}.pdf`;
-    try {
-      const meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
-      if (meta.pdfFilename) pdfFilename = meta.pdfFilename;
-    } catch {
-      // use default filename
-    }
-
-    for (const candidate of [path.join(targetDir, pdfFilename), path.join(targetDir, 'resume.pdf')]) {
-      try {
-        const stat = await fs.stat(candidate);
-        if (stat.isFile()) {
-          return { pdfPath: candidate, pdfFilename };
-        }
-      } catch {
-        // try next
-      }
+    const targetDir = await resolveLocalDraftDirectory(this.config.resumeRepoDir, folderSlug).catch(() => null);
+    if (!targetDir) return null;
+    const meta = await readArchiveMetadata(path.join(targetDir, 'metadata.json'));
+    const pdfFilename = archivePdfFilename(meta?.pdfFilename, `resume-${folderSlug}.pdf`);
+    for (const filename of new Set([pdfFilename, 'resume.pdf'])) {
+      const pdfPath = path.join(targetDir, filename);
+      if ((await localPathStat(pdfPath))?.isFile()) return { pdfPath, pdfFilename };
     }
     return null;
   }
@@ -666,7 +652,7 @@ export class TailorService {
     }
 
     const masterFilename = selectMasterResume({
-      requestedMaster: input.masterResume || 'auto',
+      requestedMaster: input.masterResume || this.config.resumeMasterFilename || 'auto',
       jobTitle: input.jobTitle || '',
       jobDescription,
       availableMasters,
@@ -748,7 +734,9 @@ export class TailorService {
     });
 
     const names = buildOutputNames(companyName, jobTitle);
-    const { targetDir } = resolveSafeTailoredDir(resumeRepoDir, names.folderSlug);
+    const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, names.folderSlug);
+    await assertArchiveFiles(targetDir, ['metadata.json', 'job.md', 'resume.tex', 'resume.pdf', names.pdfFilename]);
+    await preserveLegacyOwnership(this.config, names.folderSlug);
     await fs.mkdir(targetDir, { recursive: true });
 
     const jobMdPath = path.join(targetDir, 'job.md');
@@ -793,7 +781,7 @@ export class TailorService {
     tailoredLatex = compiled.tailoredLatex;
     const { compileResult, attempts, repairNotes } = compiled;
 
-    await fs.copyFile(compileResult.pdfPath, namedPdfPath);
+    if (compileResult.pdfPath !== namedPdfPath) await fs.copyFile(compileResult.pdfPath, namedPdfPath);
     await fs.writeFile(jobMdPath, jobMd, 'utf8');
 
     const completedAt = new Date().toISOString();
@@ -898,25 +886,19 @@ export class TailorService {
     }
 
     const resumeRepoDir = this.config.resumeRepoDir;
-    const { targetDir } = resolveSafeTailoredDir(resumeRepoDir, folderSlug);
+    const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, folderSlug);
     const texPath = path.join(targetDir, 'resume.tex');
     const jobMdPath = path.join(targetDir, 'job.md');
     const metaPath = path.join(targetDir, 'metadata.json');
 
-    let existingMeta = {};
-    try {
-      existingMeta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
-    } catch {
-      // Pre-existing tailored folder without metadata.json
-    }
-
-    const currentLatex = await fs.readFile(texPath, 'utf8');
-    const jobMd = await fs.readFile(jobMdPath, 'utf8').catch(() => '');
+    const existingMeta = await readArchiveMetadata(metaPath) || {};
+    const currentLatex = await readArchiveFile(texPath, 'utf8');
+    const jobMd = await readArchiveFile(jobMdPath, 'utf8').catch(() => '');
     const jobDescription = String(input.jobDescription || '').trim() || extractJdFromJobMd(jobMd);
 
     const availableMasters = listMasterResumes(resumeRepoDir);
     const masterFilename = selectMasterResume({
-      requestedMaster: input.masterResume || existingMeta.masterUsed || 'auto',
+      requestedMaster: input.masterResume || existingMeta.masterUsed || this.config.resumeMasterFilename || 'auto',
       jobTitle: existingMeta.jobTitle || '',
       jobDescription,
       availableMasters,
@@ -930,8 +912,10 @@ export class TailorService {
 
     const companyName = String(existingMeta.companyName || folderSlug.split('-')[0] || 'Company').trim();
     const jobTitle = String(existingMeta.jobTitle || folderSlug.split('-').slice(1).join(' ') || 'Role').trim();
-    const pdfFilename = existingMeta.pdfFilename || `resume-${folderSlug}.pdf`;
+    const pdfFilename = archivePdfFilename(existingMeta.pdfFilename, `resume-${folderSlug}.pdf`);
     const namedPdfPath = path.join(targetDir, pdfFilename);
+    await assertArchiveFiles(targetDir, ['metadata.json', 'resume.tex', 'resume.pdf', pdfFilename]);
+    await preserveLegacyOwnership(this.config, folderSlug);
 
     // If reviewing a pre-existing tailored folder that has no snapshots yet, snapshot v1 first so user can always revert!
     const existingRevs = await this.listRevisions(folderSlug);
@@ -1058,7 +1042,7 @@ export class TailorService {
     tailoredLatex = compiled.tailoredLatex;
     const { compileResult, attempts, repairNotes } = compiled;
 
-    await fs.copyFile(compileResult.pdfPath, namedPdfPath);
+    if (compileResult.pdfPath !== namedPdfPath) await fs.copyFile(compileResult.pdfPath, namedPdfPath);
 
     const completedAt = new Date().toISOString();
     const snapshot = await this.#saveRevisionSnapshot({
@@ -1174,13 +1158,11 @@ export class TailorService {
 
     if (folderSlug) {
       try {
-        const { targetDir } = resolveSafeTailoredDir(resumeRepoDir, folderSlug);
-        currentLatex = await fs.readFile(path.join(targetDir, 'resume.tex'), 'utf8');
+        const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, folderSlug);
+        currentLatex = await readArchiveFile(path.join(targetDir, 'resume.tex'), 'utf8');
         hasDraft = Boolean(currentLatex.trim());
-        existingJobMd = await fs.readFile(path.join(targetDir, 'job.md'), 'utf8').catch(() => '');
-        existingMeta = JSON.parse(
-          await fs.readFile(path.join(targetDir, 'metadata.json'), 'utf8').catch(() => '{}'),
-        );
+        existingJobMd = await readArchiveFile(path.join(targetDir, 'job.md'), 'utf8').catch(() => '');
+        existingMeta = await readArchiveMetadata(path.join(targetDir, 'metadata.json')) || {};
       } catch {
         hasDraft = false;
         folderSlug = '';
@@ -1194,7 +1176,7 @@ export class TailorService {
     const sourceUrl = String(input.sourceUrl || existingMeta.sourceUrl || '').trim();
 
     const masterFilename = selectMasterResume({
-      requestedMaster: input.masterResume || existingMeta.masterUsed || 'auto',
+      requestedMaster: input.masterResume || existingMeta.masterUsed || this.config.resumeMasterFilename || 'auto',
       jobTitle: jobTitleHint,
       jobDescription,
       availableMasters,
@@ -1306,12 +1288,11 @@ export class TailorService {
 
     const names = buildOutputNames(companyName, jobTitle);
     const resolvedSlug = hasDraft && intent === 'edit' ? folderSlug : names.folderSlug;
-    const pdfFilename =
-      hasDraft && intent === 'edit' && existingMeta.pdfFilename
-        ? existingMeta.pdfFilename
-        : names.pdfFilename;
+    const pdfFilename = archivePdfFilename(hasDraft && intent === 'edit' ? existingMeta.pdfFilename : null, names.pdfFilename);
 
-    const { targetDir } = resolveSafeTailoredDir(resumeRepoDir, resolvedSlug);
+    const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, resolvedSlug);
+    await assertArchiveFiles(targetDir, ['metadata.json', 'job.md', 'resume.tex', 'resume.pdf', pdfFilename]);
+    await preserveLegacyOwnership(this.config, resolvedSlug);
     await fs.mkdir(targetDir, { recursive: true });
 
     const jobMdPath = path.join(targetDir, 'job.md');
@@ -1371,7 +1352,7 @@ export class TailorService {
     });
 
     const { tailoredLatex, compileResult, attempts, repairNotes } = compiled;
-    await fs.copyFile(compileResult.pdfPath, namedPdfPath);
+    if (compileResult.pdfPath !== namedPdfPath) await fs.copyFile(compileResult.pdfPath, namedPdfPath);
     if (isFreshGenerate || !existingJobMd) {
       const jobMd = buildJobMarkdown({
         companyName,

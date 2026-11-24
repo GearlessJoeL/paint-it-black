@@ -1228,66 +1228,129 @@
     margin-inline-end: auto;
   }
 
-  /* History List inside Dialog */
-  .history-list {
-    list-style: none;
-    padding: 0;
+  .resumes-view {
+    flex: 1;
+    min-block-size: 0;
     display: flex;
     flex-direction: column;
-    max-block-size: 62dvh;
-    overflow-y: auto;
   }
 
-  .history-item {
+  .resumes-controls {
+    flex-shrink: 0;
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    background: var(--bg-surface);
+    border-block-end: 1px solid var(--border-color);
+  }
+
+  .resumes-heading {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 9px 4px;
-    border-block-end: 1px solid var(--border-color);
-    transition: background-color 100ms ease;
-
-    &:last-child {
-      border-block-end: 0;
-    }
-
-    &:hover {
-      background-color: var(--bg-canvas);
-    }
+    flex-wrap: wrap;
+    gap: 4px 8px;
   }
 
-  .history-item-meta {
-    min-inline-size: 0;
+  .resumes-heading h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
   }
 
-  .history-item-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  #btn-open-resumes[aria-pressed="true"],
+  #btn-resumes-trash[aria-pressed="true"] {
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
-  .history-item-sub {
-    font-size: 11px;
-    font-family: var(--font-mono);
-    color: var(--text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    margin-block-start: 1px;
+  #resumes-status:empty {
+    display: none;
   }
 
-  .history-item-actions {
-    display: flex;
+  #resumes-status[data-error] {
+    color: var(--danger-fg);
+  }
+
+  .resumes-list {
+    flex: 1;
+    min-block-size: 0;
+    overflow: auto;
+    list-style: none;
+    margin: 0;
+    padding: 0 12px;
+  }
+
+  .resume-row {
+    display: grid;
     gap: 4px;
-    flex-shrink: 0;
+    padding-block: 10px;
+    border-block-end: 1px solid var(--border-color);
   }
 
-  .history-empty {
-    font-size: 12.5px;
+  .resume-row-name {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .resume-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-block-start: 2px;
+  }
+
+  .resume-list-empty {
     color: var(--text-secondary);
     padding: 16px 0;
+  }
+
+  .resume-inline-preview,
+  .resume-action-form {
+    display: grid;
+    gap: 8px;
+  }
+
+  .resume-inline-preview {
+    padding: 8px;
+    margin-block-start: 3px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+  }
+
+  .resume-preview-stage {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    overflow: auto;
+  }
+
+  .resume-preview-stage .pdf-page-sheet {
+    background: white;
+    border: 1px solid var(--border-color);
+  }
+
+  .resume-preview-stage .pdf-page-canvas {
+    display: block;
+  }
+
+  .resume-preview-stage .pdf-page-tag {
+    color: #191919;
+    display: block;
+    padding-inline: 6px;
+  }
+
+  .resume-preview-stage pre {
+    justify-self: stretch;
+    padding: 8px;
+    background: var(--bg-subtle);
+    font: 11px/1.5 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   /* Manual Popover Toast */

@@ -1,4 +1,5 @@
 import { clearPdfPreviewCache, renderPdfPreview } from '../sidepanel/pdf-preview.js';
+import { draftPdfPath, draftRestorePath } from '../resume-artifacts.js';
 
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 2.25;
@@ -56,17 +57,7 @@ function getBaseUrl() {
 function getCurrentPdfUrl() {
   const result = state.session?.result;
   if (!result) return '';
-  const baseUrl = getBaseUrl();
-  const version = state.session.viewingVersion;
-  const revisions = Array.isArray(result.revisions) ? result.revisions : [];
-
-  if (version && revisions.some((r) => r.version === version)) {
-    return `${baseUrl}/api/tailored/${encodeURIComponent(result.folderSlug)}/revisions/${version}/pdf`;
-  }
-  if (result.downloadUrl) {
-    return `${baseUrl}${result.downloadUrl}`;
-  }
-  return `${baseUrl}/api/tailored/${encodeURIComponent(result.folderSlug)}/pdf`;
+  return `${getBaseUrl()}${draftPdfPath(result, state.session.viewingVersion)}`;
 }
 
 function updateToolbarEnabled() {
@@ -217,7 +208,7 @@ async function renderCanvas({ forceReload = false } = {}) {
 
 async function applySession(nextSession, { forceReload = false } = {}) {
   const prevNonce = state.session?.revisionNonce;
-  const prevSlug = state.session?.result?.folderSlug;
+  const prevId = state.session?.result?.resumeId || state.session?.result?.folderSlug;
   const prevVersion = state.session?.viewingVersion;
 
   state.session = nextSession || null;
@@ -270,13 +261,13 @@ async function applySession(nextSession, { forceReload = false } = {}) {
 
   const docChanged =
     forceReload ||
-    prevSlug !== result.folderSlug ||
+    prevId !== (result.resumeId || result.folderSlug) ||
     prevVersion !== version ||
     prevNonce !== state.session.revisionNonce;
 
   if (docChanged) {
     if (prevNonce !== state.session.revisionNonce) {
-      clearPdfPreviewCache(`${getBaseUrl()}/api/tailored/${encodeURIComponent(result.folderSlug)}`);
+      clearPdfPreviewCache(getCurrentPdfUrl());
     }
     await renderCanvas({ forceReload: prevNonce !== state.session.revisionNonce || forceReload });
   }
@@ -352,8 +343,9 @@ function wireEvents() {
 
   els.btnOpenTab.addEventListener('click', async () => {
     if (!guardEnabled(els.btnOpenTab) || !state.session?.result) return;
-    const url = getCurrentPdfUrl();
-    await chrome.runtime.sendMessage({ type: 'OPEN_PDF_PREVIEW', url: `${url}?inline=1` });
+    const url = new URL(getCurrentPdfUrl());
+    url.searchParams.set('inline', '1');
+    await chrome.runtime.sendMessage({ type: 'OPEN_PDF_PREVIEW', url: url.href });
   });
 
   els.btnCopyPath.addEventListener('click', async () => {
@@ -369,11 +361,11 @@ function wireEvents() {
   els.btnRestore.addEventListener('click', async () => {
     const result = state.session?.result;
     const version = state.session?.viewingVersion;
-    if (!result?.folderSlug || !version) return;
+    if (!(result?.folderSlug || result?.resumeId) || !version) return;
     try {
       const res = await fetch(
-        `${getBaseUrl()}/api/tailored/${encodeURIComponent(result.folderSlug)}/revisions/${version}/restore`,
-        { method: 'POST' },
+        `${getBaseUrl()}${draftRestorePath(result, version)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const restored = await res.json();

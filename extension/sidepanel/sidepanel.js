@@ -10,6 +10,8 @@ import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-
 import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
+import { draftPdfPath, draftRestorePath } from '../resume-artifacts.js';
+import { wireResumeLibrary } from './resume-library.js';
 import {
   API_PROVIDER_LABELS,
   DEFAULT_SETTINGS,
@@ -58,6 +60,9 @@ const state = {
   localModelRequest: null,
   localModelResult: null,
   activeAbortController: null,
+  browsingResumes: false,
+  resumeId: '',
+  archiveTabUrl: '',
   lastResult: null,
   viewingVersion: null,
   messages: [], // { role: 'user'|'assistant', text, intent?, result?, missingKeywords?, impactGaps? }
@@ -72,7 +77,6 @@ const els = {
   btnStatusDot: document.getElementById('btn-status-dot'),
   statusShort: document.getElementById('status-short'),
   btnReconnect: document.getElementById('btn-reconnect'),
-  btnOpenHistory: document.getElementById('btn-open-history'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
   btnOpenSetup: document.getElementById('btn-open-setup'),
   alertStrip: document.getElementById('alert-strip'),
@@ -106,8 +110,9 @@ const els = {
   btnModelInline: document.getElementById('btn-model-inline'),
   btnClearChat: document.getElementById('btn-clear-chat'),
 
-  historyDialog: document.getElementById('history-dialog'),
-  historyList: document.getElementById('history-list'),
+  editorJobStrip: document.getElementById('editor-job-strip'),
+  editorChat: document.getElementById('editor-chat'),
+  resumeActionDialog: document.getElementById('resume-action-dialog'),
 
   settingsDialog: document.getElementById('settings-dialog'),
   btnAdvancedSettings: document.getElementById('btn-advanced-settings'),
@@ -255,7 +260,7 @@ function announceScreenReader(text) {
 }
 
 function showToast(message, variant = 'info', { autoHideMs = 5000 } = {}) {
-  if (els.settingsDialog.open || els.historyDialog.open) return;
+  if (els.settingsDialog.open || els.resumeActionDialog.open) return;
   if (state.toastTimer) {
     clearTimeout(state.toastTimer);
     state.toastTimer = null;
@@ -398,6 +403,8 @@ async function persistActiveSession() {
         company: els.companyInput.value,
         jobTitle: els.jobTitleInput.value,
         jobDescription: els.jdTextarea.value,
+        resumeId: state.resumeId,
+        archiveTabUrl: state.archiveTabUrl,
         lastResult: state.lastResult,
         viewingVersion: state.viewingVersion,
         messages: state.messages.slice(-40),
@@ -428,6 +435,7 @@ async function clearPreviewSession() {
 }
 
 async function resetSession() {
+  const hadScopedResume = Boolean(state.resumeId);
   state.sessionToken += 1;
   state.sessionKey = crypto.randomUUID();
 
@@ -442,6 +450,8 @@ async function resetSession() {
   state.pageTitle = '';
   state.companyManual = false;
   state.jobTitleManual = false;
+  state.resumeId = '';
+  state.archiveTabUrl = '';
   state.lastResult = null;
   state.viewingVersion = null;
   state.messages = [];
@@ -455,6 +465,7 @@ async function resetSession() {
   updateJobDisplay();
   renderActiveDraftStrip();
   renderChatThread();
+  if (hadScopedResume && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
 
   await Promise.all([
     clearPreviewSession(),
@@ -494,15 +505,7 @@ async function publishPreviewSession({
 
 function getCurrentPreviewUrl(result, version = null) {
   if (!result) return '';
-  const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-  const revisions = Array.isArray(result.revisions) ? result.revisions : [];
-  if (version && revisions.some((r) => r.version === version)) {
-    return `${baseUrl}/api/tailored/${encodeURIComponent(result.folderSlug)}/revisions/${version}/pdf`;
-  }
-  if (result.downloadUrl) {
-    return `${baseUrl}${result.downloadUrl}`;
-  }
-  return `${baseUrl}/api/tailored/${encodeURIComponent(result.folderSlug)}/pdf`;
+  return `${normalizeServerUrl(state.settings.serverUrl)}${draftPdfPath(result, version)}`;
 }
 
 function getActiveAgentDisplayName() {
@@ -896,7 +899,7 @@ function applyHealthResponse(health) {
   renderComposerPills();
 
   const activeAgent = health.agents?.find((a) => a.id === state.settings.agentId) || health.agents?.[0];
-  if (health.resumeConfigured === false || health.masters?.length === 0) {
+  if (!state.resumeId && (health.resumeConfigured === false || health.masters?.length === 0)) {
     setConnectionStatus('auth-needed', 'Choose resume', 'Finish setup by choosing your own PDF or LaTeX resume. Click the resume icon beside Reconnect.');
     return false;
   }
@@ -1063,14 +1066,14 @@ function renderActiveDraftStrip() {
     return;
   }
 
-  els.btnOpenPreview.hidden = false;
-  els.btnSavePdf.hidden = false;
+  els.btnOpenPreview.hidden = result.hasPdf === false;
+  els.btnSavePdf.hidden = result.hasPdf === false;
   els.btnGenerate.textContent = 'Regenerate Fresh';
   els.draftStrip.hidden = false;
 
   const warn = result.overfullHboxCount > 0 ? ` · ${result.overfullHboxCount} overfull` : '';
-  els.draftPageBadge.textContent = `${result.pageCount ?? 1}p${warn}`;
-  els.draftPageBadge.classList.toggle('is-warn', result.pageCount !== 1);
+  els.draftPageBadge.textContent = result.hasPdf === false ? 'LaTeX only' : `${result.pageCount ?? 1}p${warn}`;
+  els.draftPageBadge.classList.toggle('is-warn', result.hasPdf !== false && result.pageCount !== 1);
 
   const revisions = Array.isArray(result.revisions) ? result.revisions : [];
   const activeVersion = result.activeVersion || (revisions.length ? revisions.at(-1).version : 1);
@@ -1088,6 +1091,7 @@ function renderActiveDraftStrip() {
     btn.addEventListener('click', async () => {
       state.viewingVersion = rev.version;
       renderActiveDraftStrip();
+      if (state.lastResult?.hasPdf === false) return;
       await publishPreviewSession({
         result: state.lastResult,
         viewingVersion: rev.version,
@@ -1285,7 +1289,7 @@ function createMessageElement(msg) {
     wrap.append(actions);
   }
 
-  if (msg.result) {
+  if (msg.result && msg.result.hasPdf !== false) {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
 
@@ -1295,6 +1299,7 @@ function createMessageElement(msg) {
     previewBtn.textContent = `Preview v${msg.result.activeVersion || 1}`;
     previewBtn.addEventListener('click', async () => {
       state.lastResult = msg.result;
+      state.resumeId = msg.result.resumeId || '';
       state.viewingVersion = msg.result.activeVersion || 1;
       renderActiveDraftStrip();
       await openPreviewFromGesture();
@@ -1406,7 +1411,7 @@ async function savePdfToSelectedFolder(downloadUrl, filename, { interactive = fa
 }
 
 async function saveCurrentPdf(result = state.lastResult, version = state.viewingVersion) {
-  if (!result) return;
+  if (!result || result.hasPdf === false) return;
   const url = getCurrentPreviewUrl(result, version);
 
   if (state.folder?.handle) {
@@ -1428,9 +1433,10 @@ async function openPreviewFromGesture() {
     return;
   }
   if (!state.lastResult) {
-    showToast('Generate or load a resume from History first.', 'info');
+    showToast('Generate a resume or load one from Resumes first.', 'info');
     return;
   }
+  if (state.lastResult.hasPdf === false) return;
   try {
     const res = await publishPreviewSession({
       result: state.lastResult,
@@ -1465,6 +1471,7 @@ async function ensureServerAwake(baseUrl, progressHandle) {
 async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopup = false, retryAction = null }) {
   const mySessionToken = state.sessionToken;
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+  const payload = state.resumeId ? { ...requestBody, resumeId: state.resumeId } : requestBody;
   const progressHandle = appendStreamingPlaceholder(initialStatus);
   const abortController = new AbortController();
   state.activeAbortController = abortController;
@@ -1485,7 +1492,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     const response = await fetch(`${baseUrl}${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
+      body: JSON.stringify(payload),
       signal: abortController.signal,
     });
 
@@ -1591,6 +1598,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     }
 
     state.lastResult = donePayload;
+    state.resumeId = donePayload.resumeId || '';
     state.viewingVersion = donePayload.activeVersion || 1;
 
     if (donePayload.companyName) {
@@ -1604,7 +1612,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     updateJobDisplay();
     renderActiveDraftStrip();
 
-    const fullDownloadUrl = `${baseUrl}${donePayload.downloadUrl}`;
+    const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload)}`;
     if (state.folder?.handle && state.folder.permission === 'granted') {
       try {
         await savePdfToSelectedFolder(fullDownloadUrl, donePayload.pdfFilename, { interactive: false });
@@ -1641,11 +1649,11 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       progress: 100,
       statusMessage: '',
       bumpNonce: true,
-      openWindow: true,
+      openWindow: !state.browsingResumes,
       focusWindow: intent === 'generate',
     });
 
-    if (state.settings.autoSaveAs && intent === 'generate') {
+    if (state.settings.autoSaveAs && intent === 'generate' && !state.browsingResumes) {
       await triggerSaveAsDialog(fullDownloadUrl, donePayload.pdfFilename);
     }
   } catch (err) {
@@ -1696,7 +1704,7 @@ async function handleOneClickGenerate() {
   await streamEndpoint({
     endpoint: '/api/tailor',
     initialStatus: `Tailoring resume with ${getActiveAgentDisplayName()}…`,
-    notifyPopup: Boolean(state.lastResult),
+    notifyPopup: Boolean(state.lastResult && state.lastResult.hasPdf !== false),
     retryAction: { type: 'generate' },
     requestBody: {
       sessionKey: state.sessionKey,
@@ -1709,12 +1717,7 @@ async function handleOneClickGenerate() {
       jobDescription: jd,
       userPrompt: '',
       masterResume: 'auto',
-      agentId: state.settings.agentId || 'antigravity',
-      model: getEffectiveModel(),
-      effort: state.settings.effort || '',
-      apiProvider: state.settings.apiProvider || 'openai',
-      apiKey: state.settings.agentId === 'api' ? state.settings.apiKey || '' : '',
-      apiBaseUrl: state.settings.agentId === 'api' ? state.settings.apiBaseUrl || '' : '',
+      ...backendRequestSettings(),
       fastMode: Boolean(state.settings.fastMode),
     },
   });
@@ -1739,7 +1742,7 @@ async function handleChatSubmit(event) {
   await streamEndpoint({
     endpoint: '/api/chat',
     initialStatus: `Thinking with ${getActiveAgentDisplayName()}…`,
-    notifyPopup: Boolean(state.lastResult),
+    notifyPopup: Boolean(state.lastResult && state.lastResult.hasPdf !== false),
     retryAction: { type: 'chat', text },
     requestBody: {
       sessionKey: state.sessionKey,
@@ -1754,135 +1757,92 @@ async function handleChatSubmit(event) {
       sourceUrl: state.sourceUrl,
       jobDescription: els.jdTextarea.value.trim(),
       masterResume: 'auto',
-      agentId: state.settings.agentId || 'antigravity',
-      model: getEffectiveModel(),
-      effort: state.settings.effort || '',
-      apiProvider: state.settings.apiProvider || 'openai',
-      apiKey: state.settings.agentId === 'api' ? state.settings.apiKey || '' : '',
-      apiBaseUrl: state.settings.agentId === 'api' ? state.settings.apiBaseUrl || '' : '',
+      ...backendRequestSettings(),
       fastMode: Boolean(state.settings.fastMode),
     },
   });
 }
 
-async function loadHistoryDialog() {
-  const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-  els.historyList.replaceChildren();
-  const loading = document.createElement('li');
-  loading.className = 'history-empty';
-  loading.textContent = 'Loading recent resumes…';
-  els.historyList.append(loading);
-  els.historyDialog.showModal();
+function backendRequestSettings() {
+  const { agentId, effort, apiProvider, apiKey, apiBaseUrl } = state.settings;
+  return {
+    agentId: agentId || 'antigravity',
+    model: getEffectiveModel(),
+    effort: effort || '',
+    apiProvider: apiProvider || 'openai',
+    apiKey: agentId === 'api' ? apiKey || '' : '',
+    apiBaseUrl: agentId === 'api' ? apiBaseUrl || '' : '',
+  };
+}
 
-  try {
-    const res = await fetch(`${baseUrl}/api/history?limit=20`, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const { items = [] } = await res.json();
-    els.historyList.replaceChildren();
-
-    if (items.length === 0) {
-      const empty = document.createElement('li');
-      empty.className = 'history-empty';
-      empty.textContent = 'No tailored resumes yet.';
-      els.historyList.append(empty);
-      return;
-    }
-
-    for (const item of items) {
-      const li = document.createElement('li');
-      li.className = 'history-item';
-
-      const meta = document.createElement('div');
-      meta.className = 'history-item-meta';
-      const title = document.createElement('p');
-      title.className = 'history-item-title';
-      title.textContent = `${item.companyName} — ${item.jobTitle}`;
-      const sub = document.createElement('p');
-      sub.className = 'history-item-sub';
-      sub.textContent = item.pdfFilename;
-      meta.append(title, sub);
-
-      const actions = document.createElement('div');
-      actions.className = 'history-item-actions';
-
-      const openBtn = document.createElement('button');
-      openBtn.type = 'button';
-      openBtn.className = 'btn btn-primary btn-xs';
-      openBtn.textContent = 'Open';
-      openBtn.addEventListener('click', async () => {
-        els.historyDialog.close('open');
-        await openHistoryDraft(item.folderSlug);
-      });
-
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'btn btn-secondary btn-xs';
-      saveBtn.textContent = 'Save';
-      saveBtn.addEventListener('click', async () => {
-        const dlUrl = `${baseUrl}/api/tailored/${encodeURIComponent(item.folderSlug)}/pdf`;
-        await triggerSaveAsDialog(dlUrl, item.pdfFilename);
-      });
-
-      actions.append(openBtn, saveBtn);
-      li.append(meta, actions);
-      els.historyList.append(li);
-    }
-  } catch (err) {
-    els.historyList.replaceChildren();
-    const errLi = document.createElement('li');
-    errLi.className = 'history-empty';
-    errLi.textContent = `Could not load history: ${err.message}`;
-    els.historyList.append(errLi);
+function setEditorVisible(visible) {
+  state.browsingResumes = !visible;
+  els.editorJobStrip.hidden = !visible;
+  els.editorChat.hidden = !visible;
+  if (!visible) {
+    state.navCheckSeq += 1;
+    clearTimeout(state.navDebounceTimer);
+    clearTimeout(state.navRetryTimer);
   }
 }
 
-async function openHistoryDraft(folderSlug) {
-  const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-  try {
-    const res = await fetch(`${baseUrl}/api/tailored/${encodeURIComponent(folderSlug)}/details`, {
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const details = await res.json();
+async function resetDraftKeepingJob() {
+  const job = {
+    company: els.companyInput.value,
+    jobTitle: els.jobTitleInput.value,
+    jobDescription: els.jdTextarea.value,
+    sourceUrl: state.sourceUrl,
+    sessionUrl: state.sessionUrl,
+    pageTitle: state.pageTitle,
+  };
+  const { companyManual, jobTitleManual } = state;
+  await resetSession();
+  await restoreSavedSessionIntoState(job);
+  state.companyManual = companyManual;
+  state.jobTitleManual = jobTitleManual;
+  updateJobDisplay();
+}
 
+async function activateResume(result) {
+  if (!result?.resumeId || !['master', 'draft'].includes(result.kind) || (result.kind === 'draft' && !result.draft)) {
+    throw new Error('The companion could not open the selected resume.');
+  }
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  const archiveTabUrl = isTrackableWebUrl(activeTab?.url) ? normalizeJobUrl(activeTab.url) : '';
+  if (result.kind === 'draft') {
+    const details = { ...result.draft, resumeId: result.resumeId };
     await resetSession();
-    state.lastResult = details;
-    state.viewingVersion = details.activeVersion || 1;
-    els.companyInput.value = details.companyName || '';
-    els.jobTitleInput.value = details.jobTitle || '';
-    if (details.jobDescription) els.jdTextarea.value = details.jobDescription;
-    state.sourceUrl = details.sourceUrl || '';
-    state.sessionUrl = normalizeJobUrl(details.sourceUrl) || `history:${folderSlug}`;
-    state.pageTitle = '';
-    state.companyManual = false;
-    state.jobTitleManual = false;
-    updateJobDisplay();
-    renderActiveDraftStrip();
-
-    state.messages = [
-      {
-        role: 'assistant',
-        intent: 'qa',
-        text: `Loaded \`${details.pdfFilename}\` (v${state.viewingVersion}). Ask any question about it or tell me what to change.`,
-        result: details,
+    const version = details.activeVersion || 1;
+    await restoreSavedSessionIntoState({
+      resumeId: result.resumeId,
+      archiveTabUrl,
+      sessionUrl: normalizeJobUrl(details.sourceUrl || '') || `resume:${result.resumeId}`,
+      lastResult: details,
+      viewingVersion: version,
+      messages: [{
+        role: 'assistant', intent: 'qa', result: details,
+        text: `Loaded \`${details.pdfFilename}\` (v${version}). Ask a question or tell me what to change.`,
         missingKeywords: details.missingKeywords || [],
         impactGaps: details.impactGaps || [],
-      },
-    ];
-    renderChatThread();
-    await persistActiveSession();
-
-    await publishPreviewSession({
-      result: details,
-      viewingVersion: state.viewingVersion,
-      status: 'ready',
-      bumpNonce: true,
-      openWindow: true,
-      focusWindow: true,
+      }],
     });
-  } catch (err) {
-    showToast(`Could not open draft: ${err.message}`, 'error');
+  } else {
+    await resetDraftKeepingJob();
+    state.resumeId = result.resumeId;
+    state.archiveTabUrl = archiveTabUrl;
+    showToast(`Loaded ${result.name || result.masterFilename || 'master resume'}.`, 'success');
   }
+  if (state.health && !state.health.masters?.length) applyHealthResponse(state.health);
+  await persistActiveSession();
+}
+
+async function handleTrashedResume(item, replacementId) {
+  if (state.resumeId === item.id) {
+    await resetDraftKeepingJob();
+    if (item.active) state.resumeId = replacementId || '';
+    await persistActiveSession();
+  }
+  if (item.active) void checkServerHealth({ allowAutoWake: false });
 }
 
 async function consumePendingSelection() {
@@ -1993,6 +1953,7 @@ async function extractFromActiveTab({ silent = false, forceReset = true } = {}) 
 }
 
 async function checkTabForNewJobPage(tabId, { allowRetry = false } = {}) {
+  if (state.browsingResumes) return;
   const myCheckSeq = ++state.navCheckSeq;
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -2001,7 +1962,7 @@ async function checkTabForNewJobPage(tabId, { allowRetry = false } = {}) {
     if (!isTrackableWebUrl(tab.url)) return;
 
     const nextNorm = normalizeJobUrl(tab.url);
-    if (!nextNorm || nextNorm === state.sessionUrl) return;
+    if (!nextNorm || nextNorm === state.sessionUrl || nextNorm === state.archiveTabUrl) return;
 
     const extracted = await extractTabFields(tabId);
     if (myCheckSeq !== state.navCheckSeq || !extracted) return;
@@ -2030,7 +1991,7 @@ async function checkTabForNewJobPage(tabId, { allowRetry = false } = {}) {
 }
 
 function scheduleAutoPageCheck(tabId, { delayMs = 200, allowRetry = false } = {}) {
-  if (typeof tabId !== 'number') return;
+  if (state.browsingResumes || typeof tabId !== 'number') return;
   clearTimeout(state.navDebounceTimer);
   clearTimeout(state.navRetryTimer);
   state.navDebounceTimer = setTimeout(() => {
@@ -2069,6 +2030,14 @@ async function handlePickFolder() {
 
 function wireEvents() {
   installClosedByFallback();
+  wireResumeLibrary({
+    getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
+    getBackend: backendRequestSettings,
+    activate: activateResume,
+    setEditorVisible,
+    exportFile: triggerSaveAsDialog,
+    onTrash: handleTrashedResume,
+  });
   els.btnOpenSetup.addEventListener('click', () => {
     chrome.tabs.create({ url: chrome.runtime.getURL('setup/setup.html') });
   });
@@ -2111,16 +2080,17 @@ function wireEvents() {
   });
 
   els.btnRestoreRevision.addEventListener('click', async () => {
-    if (!state.lastResult?.folderSlug || !state.viewingVersion) return;
+    if (!(state.lastResult?.folderSlug || state.lastResult?.resumeId) || !state.viewingVersion) return;
     const baseUrl = normalizeServerUrl(state.settings.serverUrl);
     try {
       const res = await fetch(
-        `${baseUrl}/api/tailored/${encodeURIComponent(state.lastResult.folderSlug)}/revisions/${state.viewingVersion}/restore`,
-        { method: 'POST' },
+        `${baseUrl}${draftRestorePath(state.lastResult, state.viewingVersion)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const restored = await res.json();
       state.lastResult = restored;
+      state.resumeId = restored.resumeId || '';
       state.viewingVersion = restored.activeVersion;
       renderActiveDraftStrip();
       await persistActiveSession();
@@ -2163,11 +2133,6 @@ function wireEvents() {
     state.messages = [];
     renderChatThread();
     await persistActiveSession();
-  });
-
-  els.btnOpenHistory.addEventListener('click', loadHistoryDialog);
-  els.historyDialog.addEventListener('close', () => {
-    els.historyDialog.returnValue = '';
   });
 
   const readQuickSettings = () => {
@@ -2385,10 +2350,12 @@ function wireEvents() {
     if (
       !state.lastResult ||
       state.lastResult.folderSlug !== next.result.folderSlug ||
+      state.lastResult.resumeId !== next.result.resumeId ||
       state.lastResult.activeVersion !== next.result.activeVersion ||
       state.viewingVersion !== next.viewingVersion
     ) {
       state.lastResult = next.result;
+      state.resumeId = next.result.resumeId || '';
       state.viewingVersion = next.viewingVersion || next.result.activeVersion || 1;
       renderActiveDraftStrip();
       persistActiveSession();
@@ -2414,7 +2381,7 @@ function wireEvents() {
   });
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === 'CONTEXT_MENU_CAPTURED') {
+    if (message?.type === 'CONTEXT_MENU_CAPTURED' && !state.browsingResumes) {
       (async () => {
         const loaded = await consumePendingSelection();
         if (!loaded) await extractFromActiveTab({ silent: false, forceReset: true });
@@ -2428,6 +2395,8 @@ async function restoreSavedSessionIntoState(savedSession) {
     state.sessionKey = savedSession.sessionKey;
   }
   state.lastResult = savedSession.lastResult || null;
+  state.resumeId = savedSession.resumeId || savedSession.lastResult?.resumeId || '';
+  state.archiveTabUrl = savedSession.archiveTabUrl || '';
   state.viewingVersion =
     savedSession.viewingVersion || savedSession.lastResult?.activeVersion || null;
   state.sessionUrl =
@@ -2447,6 +2416,7 @@ async function restoreSavedSessionIntoState(savedSession) {
   updateJobDisplay();
   renderActiveDraftStrip();
   renderChatThread();
+  if (state.resumeId && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
 }
 
 async function init() {
@@ -2506,6 +2476,11 @@ async function init() {
 
   if (!tab?.id || !isTrackableWebUrl(tab.url)) {
     if (savedSession) await restoreSavedSessionIntoState(savedSession);
+    return;
+  }
+
+  if (savedSession?.resumeId && savedSession.archiveTabUrl === normalizeJobUrl(tab.url)) {
+    await restoreSavedSessionIntoState(savedSession);
     return;
   }
 

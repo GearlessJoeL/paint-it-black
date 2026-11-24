@@ -163,7 +163,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           saveAs: true,
           conflictAction: 'uniquify',
         });
-        await flashBadge('PDF', '#15803d');
+        await flashBadge(message.filename?.toLowerCase().endsWith('.tex') ? 'TeX' : 'PDF', '#15803d');
         sendResponse({ ok: true, downloadId });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || 'Save As download failed' });

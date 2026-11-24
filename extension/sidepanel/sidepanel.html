@@ -35,10 +35,9 @@
           <path d="M16.5 3.75v3.5h-3.5"/>
         </svg>
       </button>
-      <button type="button" id="btn-open-history" class="icon-btn" title="Recent tailored resumes" aria-label="Recent tailored resumes">
+      <button type="button" id="btn-open-resumes" class="icon-btn" title="Resumes" aria-label="Resumes" aria-controls="resumes-view" aria-pressed="false">
         <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="10" cy="10" r="7"/>
-          <path d="M10 6.5V10l2.5 1.5"/>
+          <path d="M2.5 6.5h6l1.5 1.5h7.5v7.5H2.5zM3 6V4.5h5l1.5 1.5H16v2"/>
         </svg>
       </button>
       <button type="button" id="btn-open-settings" class="icon-btn" title="Settings" aria-label="Settings">
@@ -57,7 +56,7 @@
   </div>
 
   <!-- Compact Job & Primary Action Strip -->
-  <section class="job-strip" aria-label="Target job and actions">
+  <section class="job-strip" id="editor-job-strip" aria-label="Target job and actions">
     <div class="job-summary-row">
       <div class="job-identity">
         <p class="job-headline" id="job-headline">No job page detected</p>
@@ -126,7 +125,7 @@
   </section>
 
   <!-- Main Unified Chat Section (Q&A + Modification/Generation) -->
-  <main class="chat-main" aria-label="Resume assistant chat">
+  <main class="chat-main" id="editor-chat" aria-label="Resume assistant chat">
     <div class="chat-messages" id="chat-messages" tabindex="0"></div>
 
     <form id="chat-form" class="chat-composer" action="#" method="POST" novalidate>
@@ -160,21 +159,54 @@
     </form>
   </main>
 
-  <!-- Recent Tailored Resumes Dialog -->
-  <dialog id="history-dialog" class="modal-dialog" closedby="any" aria-labelledby="history-title">
-    <div class="dialog-header">
-      <h2 id="history-title">Recent Tailored Resumes</h2>
-      <form method="dialog">
-        <button type="submit" value="close" formnovalidate class="icon-btn" aria-label="Close recent resumes">
-          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M5 5l10 10M15 5L5 15"/>
-          </svg>
-        </button>
-      </form>
+  <main id="resumes-view" class="resumes-view" aria-labelledby="resumes-title" hidden>
+    <div class="resumes-controls">
+      <div class="resumes-heading">
+        <button type="button" id="btn-resumes-back" class="btn btn-ghost btn-sm">Back to editor</button>
+        <h1 id="resumes-title">Resumes</h1>
+        <button type="button" id="btn-resumes-trash" class="btn btn-secondary btn-sm" aria-pressed="false">Trash</button>
+      </div>
+      <div class="field">
+        <label for="resumes-search" class="visually-hidden">Search resumes</label>
+        <input type="search" id="resumes-search" placeholder="Search resumes" autocomplete="off">
+      </div>
+      <div class="field-grid">
+        <div class="field" id="resumes-kind-field">
+          <label for="resumes-kind">Type</label>
+          <select id="resumes-kind">
+            <option value="">All resumes</option><option value="master">Masters</option>
+            <option value="draft">Tailored drafts</option><option value="loose">Loose files</option>
+            <option value="legacy">Legacy resumes</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="resumes-sort">Sort</label>
+          <select id="resumes-sort">
+            <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+            <option value="name">Name A–Z</option><option value="name-desc">Name Z–A</option>
+          </select>
+        </div>
+      </div>
+      <p id="resumes-status" class="field-hint" role="status"></p>
+      <button type="button" id="btn-resumes-retry" class="btn btn-secondary btn-sm" hidden>Reload resumes</button>
     </div>
-    <ul id="history-list" class="history-list">
-      <li class="history-empty">No tailored resumes found yet.</li>
-    </ul>
+    <ul id="resumes-list" class="resumes-list" aria-label="Local resumes"></ul>
+    <input type="file" id="resumes-import-file" accept=".pdf,.tex,application/pdf,text/x-tex" hidden>
+  </main>
+
+  <dialog id="resume-action-dialog" class="modal-dialog" aria-labelledby="resume-action-title" aria-describedby="resume-action-description">
+    <form method="dialog" class="resume-action-form">
+      <div class="dialog-header"><h2 id="resume-action-title"></h2></div>
+      <p id="resume-action-description"></p>
+      <div class="field" id="resume-replacement-field" hidden>
+        <label for="resume-replacement">Replacement master</label>
+        <select id="resume-replacement" required disabled></select>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" value="cancel" formnovalidate class="btn btn-ghost btn-sm">Cancel</button>
+        <button type="submit" value="confirm" id="btn-confirm-resume-action" class="btn btn-primary btn-sm"></button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Settings Modal Dialog -->

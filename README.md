@@ -88,6 +88,11 @@ If the setup tab opened before the installer finished, click **Reconnect**.
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
 Review the draft, ask for edits in the sidebar, and click **Save PDF** when it's ready.
 
+Open **Resumes** in the side panel to find masters and drafts in your local resume
+workspace, including previous imports. Preview a resume in the list, export a PDF
+or LaTeX source, or click **Load** to continue editing. Removed resumes can be
+restored from the library's local Trash view.
+
 To connect a local model server, choose **Local URL** in side panel **Settings**.
 Enter the server URL, click **Load models**, choose a model, and use **Test connection**
 before saving.
