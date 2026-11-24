@@ -3,11 +3,12 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { URL, pathToFileURL } from 'node:url';
-import { buildToolEnv, loadConfig } from './config.mjs';
+import { buildToolEnv, listMasterResumes, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
 import { testAgentConnection } from './test-connection.mjs';
+import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
 
 function isAllowedOrigin(origin) {
   if (!origin) return true; // Direct local CLI / curl / non-browser client
@@ -70,11 +71,30 @@ function writeSseEvent(res, eventName, data) {
   res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+async function readExperienceMaster(config, requested, { editing = false } = {}) {
+  const masters = config.resumeConfigured ? listMasterResumes(config.resumeRepoDir) : [];
+  const master = requested === null && !editing ? masters[0] : masters.find(({ filename }) => filename === requested);
+  if (!master) {
+    if (editing) throw new ExperienceLibraryError('The selected resume changed. Reload the experience library and try again.', 409);
+    if (requested !== null) throw new ExperienceLibraryError('The selected master resume was not found.', 404);
+    return {};
+  }
+  try {
+    return { masterPath: master.path, masterTex: await fs.readFile(master.path, 'utf8') };
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      throw new ExperienceLibraryError('The selected resume changed. Reload the experience library and try again.', 409);
+    }
+    throw new ExperienceLibraryError('Could not read the selected master resume.', 500);
+  }
+}
+
 export function createCompanionServer({ config: customConfig, registry: customRegistry } = {}) {
   const config = loadConfig(customConfig);
   const env = buildToolEnv(config);
   const registry = customRegistry || createDefaultRegistry({ config, env });
-  const service = new TailorService({ config, registry });
+  const experienceLibrary = new ExperienceLibrary({ dataDir: config.dataDir });
+  const service = new TailorService({ config, registry, experienceLibrary });
   const resumeSetup = createResumeSetup({ config, registry });
 
   const server = http.createServer(async (req, res) => {
@@ -132,6 +152,26 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         const forceRefresh = url.searchParams.get('refresh') === '1';
         const health = await service.getHealth({ forceRefresh });
         sendJson(res, 200, health);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/experiences') {
+        const { masterPath, masterTex } = await readExperienceMaster(config, url.searchParams.get('master'));
+        sendJson(res, 200, await experienceLibrary.review(masterPath, masterTex));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/experiences') {
+        if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type'] || '')) {
+          throw new ExperienceLibraryError('The experience request must use application/json.', 415);
+        }
+        const body = await readJsonBody(req, 16 * 1024);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            typeof body.master !== 'string' || typeof body.revision !== 'string') {
+          throw new ExperienceLibraryError('Select a master and load its current experience library before editing.');
+        }
+        const { masterPath, masterTex } = await readExperienceMaster(config, body.master, { editing: true });
+        sendJson(res, 200, await experienceLibrary.mutate(masterPath, masterTex, body));
         return;
       }
 
@@ -347,7 +387,8 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       sendJson(res, 404, { error: `Route not found: ${req.method} ${pathname}` });
     } catch (err) {
-      sendJson(res, 400, { error: err.message || 'Bad request' });
+      const status = err instanceof ExperienceLibraryError ? err.statusCode : 400;
+      sendJson(res, status, { error: err.message || 'Bad request' });
     }
   });
 

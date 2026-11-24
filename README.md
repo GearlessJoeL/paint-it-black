@@ -95,6 +95,13 @@ before saving.
 Drafts are archived on your computer. AI requests send the relevant resume content
 and job description to the backend you choose.
 
+Open **Experience library** to review bullets from your resume, including commented-out
+bullets, and confirm which ones to reuse. To capture a new fact from the chat box,
+choose **Save as experience** before sending it. The library stays on your computer
+and is scoped to the selected master resume. A new draft can reuse a relevant,
+confirmed bullet under its assigned role if the result fits on one page. Removing
+an experience stops future reuse. Older PDF revisions preserve the content you saw at the time.
+
 ## Architecture
 
 ```mermaid
@@ -105,7 +112,10 @@ flowchart TD
     Wake -.-> Companion
     Master["Master resume and tailoring rules"] --> Companion
     Companion <-->|"Prompt and edits"| AI["Selected AI agent or API"]
-    Companion --> Compile["Compile with LaTeX"]
+    Companion <-->|"Review and confirm"| Memory["Local experience library"]
+    Companion --> Apply["Validate edits and apply confirmed experience"]
+    Memory --> Apply
+    Apply --> Compile["Compile with LaTeX"]
     Compile --> Archive["Local PDF and revision history"]
     Archive -->|"PDF via companion"| Preview["Chrome preview and Save PDF"]
 ```

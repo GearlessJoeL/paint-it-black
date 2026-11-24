@@ -8,7 +8,7 @@ const SKILLS_SECTION_RE =
 const SUMMARY_SECTION_RE =
   /^(?:summary|(?:professional |career )profile|professional summary|profile summary|summary of qualifications|highlights of qualifications|objective|career objective|profil|resume professionnel|perfil|resumen profesional|个人简介|個人簡介|职业概述|概要)$/u;
 const EDITABLE_BULLET_SECTIONS = [
-  /^(?:(?:(?:work|professional|relevant|research|clinical|teaching|volunteer|leadership) )?experience|employment(?: history)?|work history|career history)$/u,
+  /^(?:(?:(?:work|professional|relevant|research|clinical|teaching|volunteer|leadership|engineering|software) )?experience|employment(?: history)?|work history|career history)$/u,
   /^(?:(?:selected|relevant|professional|academic|personal) )?projects?$/u,
   /^(?:(?:professional|career|qualifications?) highlights|highlights(?: of qualifications)?|achievements|accomplishments)$/u,
   /^(?:volunteering|volunteer work|community involvement|community service|leadership|activities|extracurricular activities)$/u,
@@ -117,7 +117,9 @@ function linkTargets(text) {
     if (targetEnd < 0) return null;
     const target = text.slice(targetStart + 1, targetEnd).trim();
     const address = target.replace(/\\([%&#_$])/g, '$1');
-    if (!/^(?:https?:\/\/[^\s\\{}]+|mailto:[^\s\\{}]+|PBPRIVATE\d+END)$/i.test(address)) return null;
+    const webAddress = /^(?:https?:\/\/[^\s\\{}]+|mailto:[^\s\\{}]+|PBPRIVATE\d+END)$/i;
+    const bareDomain = /^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,63}(?::\d{1,5})?(?:[/?#][^\s\\{}]*)?$/i;
+    if (!webAddress.test(address) && !bareDomain.test(address)) return null;
     if (match[1] === 'href') {
       const labelStart = targetEnd + 1 + text.slice(targetEnd + 1).match(/^\s*/)[0].length;
       if (findMatchingBrace(text, labelStart) < 0) return null;
@@ -152,7 +154,7 @@ export function resumeDocumentRange(tex, visible = stripLatexComments(tex, { mas
 export function resumeSections(tex, visible = stripLatexComments(tex, { maskLiterals: true })) {
   const sections = [];
   const document = resumeDocumentRange(tex, visible);
-  const re = /(?<!\\)\\(?:section\*?\s*(?:\[[^\]\n]*]\s*)?|begin\s*\{\s*(rSection|resumeSection)\s*\}\s*)\{/g;
+  const re = /(?<!\\)\\(?:(?:section\*?|rSection|resumeSection)\s*(?:\[[^\]\n]*]\s*)?|begin\s*\{\s*(rSection|resumeSection)\s*\}\s*)\{/g;
   re.lastIndex = document.start;
   let match;
   while ((match = re.exec(visible)) !== null && match.index < document.end) {

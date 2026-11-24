@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
+import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
+import { experienceProvenance, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
 import { checkLatexToolchain, compileLatex } from './latex.mjs';
 import {
   extractCompatibleSlotUpdates,
@@ -42,6 +44,13 @@ function localEditResult(edit, intent) {
   };
 }
 
+function noteExperience(payload, experience) {
+  if (!experience) return;
+  const note = 'Used a confirmed bullet from your experience library.';
+  payload.changeSummary = [...(payload.changeSummary || []), note];
+  if (payload.reply) payload.reply += ' ' + note;
+}
+
 function assertValidLatexSkeleton(tex) {
   if (
     !tex ||
@@ -66,10 +75,11 @@ function extractJdFromJobMd(jobMd) {
 }
 
 export class TailorService {
-  constructor({ config, registry }) {
+  constructor({ config, registry, experienceLibrary }) {
     this.config = config;
     this.env = buildToolEnv(config);
     this.registry = registry;
+    this.experienceLibrary = experienceLibrary || (config.dataDir ? new ExperienceLibrary({ dataDir: config.dataDir }) : null);
     this.jobs = new Map();
   }
 
@@ -141,6 +151,7 @@ export class TailorService {
       matchedKeywords: Array.isArray(meta.matchedKeywords) ? meta.matchedKeywords : [],
       missingKeywords: Array.isArray(meta.missingKeywords) ? meta.missingKeywords : [],
       changeSummary: Array.isArray(meta.changeSummary) ? meta.changeSummary : [],
+      experience: meta.experience || null,
     };
 
     await Promise.all([
@@ -233,6 +244,7 @@ export class TailorService {
       matchedKeywords: revMeta.matchedKeywords || existingMeta.matchedKeywords || [],
       missingKeywords: revMeta.missingKeywords || existingMeta.missingKeywords || [],
       changeSummary: revMeta.changeSummary || existingMeta.changeSummary || [],
+      experience: revMeta.experience || null,
       activeVersion: verNum,
       updatedAt: new Date().toISOString(),
       downloadUrl: `/api/tailored/${folderSlug}/pdf`,
@@ -339,7 +351,7 @@ export class TailorService {
   }
 
   #resolveOutputLatex(baseTex, payload, { privacy, evidenceTex, jobDescription, userEvidence, emit, jobId }) {
-    const { latex, skippedIds, changes, usedFullFallback } = applyResumeEdits({
+    const { latex, skippedIds, changes } = applyResumeEdits({
       baseTex,
       projectedTex: privacy.projectLatex(baseTex),
       payload,
@@ -348,19 +360,16 @@ export class TailorService {
       userEvidence,
       restorePrivateText: privacy.restoreText,
     });
+    const summary = changes.length ? changes : ['The editable text is unchanged.'];
     if (skippedIds.length) {
       const text = 'Kept the original wording where proposed edits could not be verified.';
-      const summary = [...changes, text];
-      payload.changeSummary = summary;
-      if (payload.reply) payload.reply = summary.join(' ');
-      if (Array.isArray(payload.fixNotes)) payload.fixNotes = summary;
+      if (!changes.length) summary.pop();
+      summary.push(text);
       emit('agent', { jobId, kind: 'status', text });
-    } else if (usedFullFallback) {
-      const summary = changes.length ? changes : ['The editable text is unchanged.'];
-      payload.changeSummary = summary;
-      if (payload.reply) payload.reply = summary.join(' ');
-      if (Array.isArray(payload.fixNotes)) payload.fixNotes = summary;
     }
+    payload.changeSummary = summary;
+    if (payload.reply) payload.reply = summary.join(' ');
+    if (Array.isArray(payload.fixNotes)) payload.fixNotes = summary;
 
     assertValidLatexSkeleton(latex);
     return latex;
@@ -503,8 +512,18 @@ export class TailorService {
     return null;
   }
 
+  async #confirmedExperiences(masterPath, { emit, jobId }) {
+    try {
+      return await this.experienceLibrary.confirmed(masterPath);
+    } catch (error) {
+      if (!(error instanceof ExperienceLibraryError)) throw error;
+      emit('agent', { jobId, kind: 'status', text: 'Could not read the experience library. Continued with the regular draft.' });
+      return [];
+    }
+  }
+
   async #compileWithAutoRepair(options) {
-    const { targetDir, texPath } = options;
+    const { targetDir, texPath, experience } = options;
     // Compile alongside the archive so relative LaTeX assets still resolve, but
     // leave the current draft in place until its replacement compiles.
     const buildName = `resume-build-${crypto.randomBytes(8).toString('hex')}`;
@@ -512,9 +531,34 @@ export class TailorService {
     const buildTexPath = path.join(targetDir, texFilename);
     try {
       const result = await this.#compileDraft(options, texFilename, buildTexPath);
+      let finalTexPath = buildTexPath;
+      if (experience && this.experienceLibrary) {
+        const { masterPath, previous } = experience;
+        const entries = await this.#confirmedExperiences(masterPath, options);
+        const overlay = overlayExperience({
+          entries, masterLatex: options.masterLatex, jobDescription: options.jobDescription,
+          latex: result.tailoredLatex, previous,
+        });
+        if (overlay) {
+          const candidateFilename = `${buildName}.experience.tex`;
+          const candidatePath = path.join(targetDir, candidateFilename);
+          await fs.writeFile(candidatePath, overlay.latex + '\n', { encoding: 'utf8', mode: 0o600 });
+          const candidate = await compileLatex({ workDir: targetDir, texFilename: candidateFilename, env: this.env, signal: options.signal });
+          const latest = await this.#confirmedExperiences(masterPath, options);
+          const stillConfirmed = latest.some(({ id, targetKey, text }) =>
+            id === overlay.usage.id && targetKey === overlay.usage.targetKey && text === overlay.usage.text);
+          if (stillConfirmed && candidate.ok && candidate.logSummary.isOnePage && !candidate.logSummary.hasSevereOverfull) {
+            finalTexPath = candidatePath;
+            result.tailoredLatex = overlay.latex;
+            result.compileResult = candidate;
+            result.experience = experienceProvenance(overlay.usage);
+          }
+        }
+      }
+      options.signal?.throwIfAborted();
       const pdfPath = path.join(targetDir, 'resume.pdf');
       const logPath = path.join(targetDir, 'resume.log');
-      await fs.rename(buildTexPath, texPath);
+      await fs.rename(finalTexPath, texPath);
       await fs.rename(result.compileResult.pdfPath, pdfPath);
       await fs.rename(result.compileResult.logPath, logPath).catch(() => {});
       return { ...result, compileResult: { ...result.compileResult, pdfPath, logPath } };
@@ -681,7 +725,7 @@ export class TailorService {
     });
 
     const [masterLatex, skillDoc] = await Promise.all([
-      fs.readFile(masterPath, 'utf8'),
+      fs.readFile(masterPath, 'utf8').then((tex) => unwrapExperience(tex).latex),
       fs.readFile(path.join(resumeRepoDir, 'SKILL.md'), 'utf8').catch(() => ''),
     ]);
 
@@ -781,6 +825,7 @@ export class TailorService {
       userEvidence: input.userPrompt,
       privacy,
       allowRepair: !authorizedEdit,
+      experience: authorizedEdit ? null : { masterPath },
       agent,
       sessionKey,
       model: input.model || '',
@@ -791,7 +836,8 @@ export class TailorService {
     });
 
     tailoredLatex = compiled.tailoredLatex;
-    const { compileResult, attempts, repairNotes } = compiled;
+    const { compileResult, attempts, repairNotes, experience = null } = compiled;
+    noteExperience(payload, experience);
 
     await fs.copyFile(compileResult.pdfPath, namedPdfPath);
     await fs.writeFile(jobMdPath, jobMd, 'utf8');
@@ -811,6 +857,7 @@ export class TailorService {
         matchedKeywords: payload.matchedKeywords,
         missingKeywords: payload.missingKeywords,
         changeSummary: payload.changeSummary,
+        experience,
         impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : [],
       },
     });
@@ -845,6 +892,7 @@ export class TailorService {
       matchedKeywords: Array.isArray(payload.matchedKeywords) ? payload.matchedKeywords : [],
       missingKeywords: Array.isArray(payload.missingKeywords) ? payload.missingKeywords : [],
       changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
+      experience,
       impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : [],
       usage: agentResult.usage || null,
       activeVersion: snapshot.version,
@@ -910,7 +958,9 @@ export class TailorService {
       // Pre-existing tailored folder without metadata.json
     }
 
-    const currentLatex = await fs.readFile(texPath, 'utf8');
+    const currentDraft = await fs.readFile(texPath, 'utf8');
+    const previousExperience = unwrapExperience(currentDraft);
+    const { latex: currentLatex } = previousExperience;
     const jobMd = await fs.readFile(jobMdPath, 'utf8').catch(() => '');
     const jobDescription = String(input.jobDescription || '').trim() || extractJdFromJobMd(jobMd);
 
@@ -924,7 +974,7 @@ export class TailorService {
 
     const masterPath = path.join(resumeRepoDir, masterFilename);
     const [masterLatex, skillDoc] = await Promise.all([
-      fs.readFile(masterPath, 'utf8'),
+      fs.readFile(masterPath, 'utf8').then((tex) => unwrapExperience(tex).latex),
       fs.readFile(path.join(resumeRepoDir, 'SKILL.md'), 'utf8').catch(() => ''),
     ]);
 
@@ -932,30 +982,6 @@ export class TailorService {
     const jobTitle = String(existingMeta.jobTitle || folderSlug.split('-').slice(1).join(' ') || 'Role').trim();
     const pdfFilename = existingMeta.pdfFilename || `resume-${folderSlug}.pdf`;
     const namedPdfPath = path.join(targetDir, pdfFilename);
-
-    // If reviewing a pre-existing tailored folder that has no snapshots yet, snapshot v1 first so user can always revert!
-    const existingRevs = await this.listRevisions(folderSlug);
-    if (existingRevs.length === 0) {
-      const existingPdf = await this.resolveHistoryPdf(folderSlug);
-      if (existingPdf) {
-        await this.#saveRevisionSnapshot({
-          folderSlug,
-          texContent: currentLatex,
-          pdfPath: existingPdf.pdfPath,
-          meta: {
-            createdAt: existingMeta.createdAt || startedAt,
-            feedback: 'Baseline draft',
-            mode: 'baseline',
-            pageCount: existingMeta.pageCount ?? 1,
-            overfullHboxCount: existingMeta.overfullHboxCount ?? 0,
-            pdfFilename,
-            matchedKeywords: existingMeta.matchedKeywords || [],
-            missingKeywords: existingMeta.missingKeywords || [],
-            changeSummary: existingMeta.changeSummary || [],
-          },
-        });
-      }
-    }
 
     emit('stage', {
       jobId,
@@ -1025,9 +1051,39 @@ export class TailorService {
     });
 
     const payload = agentResult.data || {};
+    if (mode === 'iterate' && !authorizedEdit && payload.intent === 'qa') {
+      const refusal = { jobId, intent: 'qa', reply: 'I kept the draft as it is. Ask for changes to the wording of an existing summary, bullet, or skills entry.' };
+      emit('stage', { jobId, step: 'done', progress: 100, message: 'Draft unchanged' });
+      emit('chat', refusal);
+      return refusal;
+    }
     let tailoredLatex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTex, payload, {
       privacy, evidenceTex: masterLatex, jobDescription, userEvidence: feedback, emit, jobId,
     });
+
+    // Keep a restorable copy when updating a draft created before versioning.
+    if ((await this.listRevisions(folderSlug)).length === 0) {
+      const existingPdf = await this.resolveHistoryPdf(folderSlug);
+      if (existingPdf) {
+        await this.#saveRevisionSnapshot({
+          folderSlug,
+          texContent: currentDraft,
+          pdfPath: existingPdf.pdfPath,
+          meta: {
+            createdAt: existingMeta.createdAt || startedAt,
+            feedback: 'Baseline draft',
+            mode: 'baseline',
+            pageCount: existingMeta.pageCount ?? 1,
+            overfullHboxCount: existingMeta.overfullHboxCount ?? 0,
+            pdfFilename,
+            matchedKeywords: existingMeta.matchedKeywords || [],
+            missingKeywords: existingMeta.missingKeywords || [],
+            changeSummary: existingMeta.changeSummary || [],
+            experience: experienceProvenance(previousExperience.usage),
+          },
+        });
+      }
+    }
 
     emit('stage', {
       jobId,
@@ -1046,6 +1102,7 @@ export class TailorService {
       userEvidence: feedback,
       privacy,
       allowRepair: !authorizedEdit,
+      experience: mode === 'iterate' ? { masterPath, previous: previousExperience } : authorizedEdit ? null : { masterPath },
       agent,
       sessionKey,
       model: input.model || '',
@@ -1056,7 +1113,8 @@ export class TailorService {
     });
 
     tailoredLatex = compiled.tailoredLatex;
-    const { compileResult, attempts, repairNotes } = compiled;
+    const { compileResult, attempts, repairNotes, experience = null } = compiled;
+    noteExperience(payload, experience);
 
     await fs.copyFile(compileResult.pdfPath, namedPdfPath);
 
@@ -1075,6 +1133,7 @@ export class TailorService {
         matchedKeywords: payload.matchedKeywords || existingMeta.matchedKeywords || [],
         missingKeywords: payload.missingKeywords || existingMeta.missingKeywords || [],
         changeSummary: payload.changeSummary || [],
+        experience,
         impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : existingMeta.impactGaps || [],
       },
     });
@@ -1107,6 +1166,7 @@ export class TailorService {
       overfullVboxCount: compileResult.logSummary.overfullVbox.length,
       repairAttempts: attempts,
       repairNotes,
+      experience,
       lastFeedback: feedback,
       matchedKeywords: Array.isArray(payload.matchedKeywords)
         ? payload.matchedKeywords
@@ -1168,15 +1228,15 @@ export class TailorService {
 
     let folderSlug = String(input.folderSlug || '').trim();
     let existingMeta = {};
-    let currentLatex = '';
+    let currentDraft = '';
     let existingJobMd = '';
     let hasDraft = false;
 
     if (folderSlug) {
       try {
         const { targetDir } = resolveSafeTailoredDir(resumeRepoDir, folderSlug);
-        currentLatex = await fs.readFile(path.join(targetDir, 'resume.tex'), 'utf8');
-        hasDraft = Boolean(currentLatex.trim());
+        currentDraft = await fs.readFile(path.join(targetDir, 'resume.tex'), 'utf8');
+        hasDraft = Boolean(currentDraft.trim());
         existingJobMd = await fs.readFile(path.join(targetDir, 'job.md'), 'utf8').catch(() => '');
         existingMeta = JSON.parse(
           await fs.readFile(path.join(targetDir, 'metadata.json'), 'utf8').catch(() => '{}'),
@@ -1186,6 +1246,8 @@ export class TailorService {
         folderSlug = '';
       }
     }
+    const previousExperience = unwrapExperience(hasDraft ? currentDraft : '');
+    const { latex: currentLatex } = previousExperience;
 
     const jobDescription =
       String(input.jobDescription || '').trim() || extractJdFromJobMd(existingJobMd);
@@ -1202,7 +1264,7 @@ export class TailorService {
 
     const masterPath = path.join(resumeRepoDir, masterFilename);
     const [masterLatex, skillDoc] = await Promise.all([
-      fs.readFile(masterPath, 'utf8'),
+      fs.readFile(masterPath, 'utf8').then((tex) => unwrapExperience(tex).latex),
       fs.readFile(path.join(resumeRepoDir, 'SKILL.md'), 'utf8').catch(() => ''),
     ]);
 
@@ -1288,8 +1350,6 @@ export class TailorService {
     const rawTex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
       privacy, evidenceTex: masterLatex, jobDescription, userEvidence: userMessage, emit, jobId,
     });
-    const reply = String(payload.reply || '').trim() || 'Done.';
-
     const isFreshGenerate = intent === 'generate' || !hasDraft;
     const companyName = String(
       (input.companyManual && input.companyName) ||
@@ -1326,7 +1386,7 @@ export class TailorService {
         if (existingPdf) {
           await this.#saveRevisionSnapshot({
             folderSlug: resolvedSlug,
-            texContent: currentLatex,
+            texContent: currentDraft,
             pdfPath: existingPdf.pdfPath,
             meta: {
               createdAt: existingMeta.createdAt || startedAt,
@@ -1338,6 +1398,7 @@ export class TailorService {
               matchedKeywords: existingMeta.matchedKeywords || [],
               missingKeywords: existingMeta.missingKeywords || [],
               changeSummary: existingMeta.changeSummary || [],
+              experience: experienceProvenance(previousExperience.usage),
             },
           });
         }
@@ -1361,6 +1422,7 @@ export class TailorService {
       userEvidence: userMessage,
       privacy,
       allowRepair: !authorizedEdit,
+      experience: !isFreshGenerate ? { masterPath, previous: previousExperience } : authorizedEdit ? null : { masterPath },
       agent,
       sessionKey,
       model: input.model || '',
@@ -1370,7 +1432,9 @@ export class TailorService {
       emit,
     });
 
-    const { tailoredLatex, compileResult, attempts, repairNotes } = compiled;
+    const { tailoredLatex, compileResult, attempts, repairNotes, experience = null } = compiled;
+    noteExperience(payload, experience);
+    const reply = String(payload.reply || '').trim() || 'Done.';
     await fs.copyFile(compileResult.pdfPath, namedPdfPath);
     if (isFreshGenerate || !existingJobMd) {
       const jobMd = buildJobMarkdown({
@@ -1398,6 +1462,7 @@ export class TailorService {
         matchedKeywords: payload.matchedKeywords || existingMeta.matchedKeywords || [],
         missingKeywords: payload.missingKeywords || existingMeta.missingKeywords || [],
         changeSummary: payload.changeSummary || [],
+        experience,
       },
     });
 
@@ -1431,6 +1496,7 @@ export class TailorService {
       overfullVboxCount: compileResult.logSummary.overfullVbox.length,
       repairAttempts: attempts,
       repairNotes,
+      experience,
       lastFeedback: userMessage,
       matchedKeywords: Array.isArray(payload.matchedKeywords)
         ? payload.matchedKeywords

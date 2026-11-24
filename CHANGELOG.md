@@ -9,6 +9,8 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Added a local experience library for confirming, editing, and reusing resume and chat facts, with provenance recorded in draft history. [Issue #1](https://github.com/GearlessJoeL/paint-it-black/issues/1)
+- **2026-11-24 · Joel H (@GearlessJoeL), with Codex** — Broadened support for confirmed chat evidence, short and multiword job requirements, and custom LaTeX headings and links. Edit summaries reflect applied changes. [Issue #1](https://github.com/GearlessJoeL/paint-it-black/issues/1)
 - **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Extended privacy protection to multilingual reference sections and PDF repair diagnostics, improved editing for common LaTeX templates, and checked new metrics and job terms against resume text and explicit user evidence. [PR #9](https://github.com/GearlessJoeL/paint-it-black/pull/9)
 - **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Minimized contact details in tailoring requests, applied validated edits to the local LaTeX, and preserved the previous draft when the result could not be used. [PR #9](https://github.com/GearlessJoeL/paint-it-black/pull/9)
 - **2026-11-23 · Joel H (@GearlessJoeL), with Codex** — Split side-panel and advanced settings, added live model discovery and backend connection testing, and moved Local URL setup into the side panel. [PR #8](https://github.com/GearlessJoeL/paint-it-black/pull/8)
