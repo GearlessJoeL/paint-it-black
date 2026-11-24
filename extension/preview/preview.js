@@ -57,11 +57,20 @@ function getBaseUrl() {
 function getCurrentPdfUrl() {
   const result = state.session?.result;
   if (!result) return '';
-  return `${getBaseUrl()}${draftPdfPath(result, state.session.viewingVersion)}`;
+  const version = state.session.viewingVersion || result.activeVersion;
+  if (version === result.retrievedVersion) {
+    return result.hasPdf === false ? '' : `${getBaseUrl()}${result.downloadUrl || draftPdfPath(result, version)}`;
+  }
+  if (version === result.activeVersion && result.activeHasPdf !== undefined) {
+    return result.activeHasPdf ? `${getBaseUrl()}${result.activePdfUrl || draftPdfPath(result, version)}` : '';
+  }
+  const revision = Array.isArray(result.revisions) && result.revisions.find((entry) => entry.version === version);
+  if ((revision ? revision.hasPdf : result.hasPdf) === false) return '';
+  return `${getBaseUrl()}${draftPdfPath(result, version)}`;
 }
 
 function updateToolbarEnabled() {
-  const hasDoc = Boolean(state.session?.result);
+  const hasDoc = Boolean(getCurrentPdfUrl());
   for (const btn of [
     els.btnZoomOut,
     els.btnZoomFit,
@@ -150,6 +159,8 @@ function renderRevisions() {
     btn.className = 'rev-pill';
     btn.textContent = rev.version === activeVersion ? `v${rev.version} (active)` : `v${rev.version}`;
     btn.setAttribute('aria-pressed', String(rev.version === viewingVersion));
+    btn.disabled = (rev.version === activeVersion ? result.activeHasPdf ?? rev.hasPdf : rev.hasPdf) === false;
+    if (btn.disabled) btn.title = 'This revision has no PDF.';
     btn.addEventListener('click', async () => {
       if (!state.session) return;
       const nextSession = { ...state.session, viewingVersion: rev.version };
@@ -158,9 +169,10 @@ function renderRevisions() {
     els.revisionBar.append(btn);
   }
 
-  const isOlder = viewingVersion !== activeVersion;
-  els.restoreInline.hidden = !isOlder;
-  if (isOlder) {
+  const revision = revisions.find(({ version }) => version === viewingVersion);
+  const canRestore = !result.readOnly && viewingVersion !== activeVersion && revision && revision.hasPdf !== false && revision.hasTex !== false;
+  els.restoreInline.hidden = !canRestore;
+  if (canRestore) {
     els.restoreText.textContent = `Viewing v${viewingVersion} (active is v${activeVersion})`;
     els.btnRestore.textContent = `Use v${viewingVersion} as Active`;
   }
@@ -175,6 +187,13 @@ async function renderCanvas({ forceReload = false } = {}) {
   state.renderAbort = abortController;
 
   const pdfUrl = getCurrentPdfUrl();
+  if (!pdfUrl) {
+    const unavailable = document.createElement('p');
+    unavailable.className = 'pdf-placeholder';
+    unavailable.textContent = 'This revision has no PDF.';
+    els.previewStage.replaceChildren(unavailable);
+    return;
+  }
   els.btnZoomFit.textContent = state.zoom === 1 ? 'Fit' : `${Math.round(state.zoom * 100)}%`;
   els.btnZoomFit.setAttribute('aria-pressed', String(state.zoom === 1));
 
@@ -361,7 +380,8 @@ function wireEvents() {
   els.btnRestore.addEventListener('click', async () => {
     const result = state.session?.result;
     const version = state.session?.viewingVersion;
-    if (!(result?.folderSlug || result?.resumeId) || !version) return;
+    const revision = result?.revisions?.find((entry) => entry.version === version);
+    if (!(result?.folderSlug || result?.resumeId) || result.readOnly || !revision || revision.hasPdf === false || revision.hasTex === false) return;
     try {
       const res = await fetch(
         `${getBaseUrl()}${draftRestorePath(result, version)}`,

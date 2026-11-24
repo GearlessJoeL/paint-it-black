@@ -140,6 +140,28 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   assert.equal(editedTex.status, 200);
   assert.match(await editedTex.text(), /Wrote clear handoff notes/);
 
+  const activePdf = await pdf(edited.downloadUrl);
+  const metadataPath = path.join(edited.wslDir, 'metadata.json');
+  const activeMetadata = await fs.readFile(metadataPath, 'utf8');
+  const activeSource = await fs.readFile(edited.texPath, 'utf8');
+  const previous = await json(route(second.resumeId, 'load'), { version: 1 });
+  assert.equal(previous.kind, 'draft');
+  assert.equal(previous.viewingVersion, 1);
+  assert.equal(previous.draft.readOnly, false);
+  assert.equal(previous.draft.activeVersion, 2);
+  assert.equal(previous.draft.downloadUrl, edited.revisions[0].pdfUrl);
+  assert.equal(previous.draft.activePdfUrl, edited.downloadUrl);
+  assert.equal(previous.draft.activeHasPdf, true);
+  assert.equal(previous.draft.activeHasTex, true);
+  assert.deepEqual(await pdf(previous.draft.downloadUrl), secondBytes);
+  assert.match(await (await request(previous.draft.texUrl)).text(), /Wrote front desk handoff notes/);
+  assert.deepEqual(await pdf(previous.draft.activePdfUrl), activePdf);
+  assert.equal(await fs.readFile(metadataPath, 'utf8'), activeMetadata);
+  assert.equal(await fs.readFile(edited.texPath, 'utf8'), activeSource);
+  assert.equal((await request(route(second.resumeId, 'load'), { version: 99 })).status, 404);
+  assert.equal((await request(route(second.resumeId, 'load'), { version: '1' })).status, 400);
+  assert.equal((await request(route(second.resumeId, 'load'), { version: 0 })).status, 400);
+
   assert.equal((await request(route(second.resumeId, 'trash'), {})).status, 404);
   const deleted = await json(route(second.resumeId, 'delete'), {});
   assert.deepEqual(Object.keys(deleted), ['items']);
@@ -172,4 +194,85 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   assert.equal(catalogued.active, false);
   assert.match(await extractResumePdfText(await pdf(route(newMaster.resumeId, 'pdf'))), /Marion Fiction/);
   assert.equal(await fs.readFile(path.join(looseDir, looseFilename), 'utf8'), loose);
+});
+
+test('read-only archive loads use only scoped files and preserve editable TeX-only drafts', async (t) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-archive-load-'));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const dataDir = path.join(temp, 'data');
+  const resumeRepoDir = path.join(temp, 'workspace');
+  const revisionsDir = path.join(temp, 'revisions');
+  const legacyDirectory = path.join(revisionsDir, 'city-software-engineer');
+  const uneditableDirectory = path.join(resumeRepoDir, 'tailored', 'library-analyst');
+  const editableDirectory = path.join(resumeRepoDir, 'tailored', 'community-coordinator');
+  await Promise.all([legacyDirectory, uneditableDirectory, editableDirectory].map((directory) => fs.mkdir(directory, { recursive: true })));
+  await fs.writeFile(path.join(resumeRepoDir, 'resume.tex'), master('Taylor Example', 'Reviewed community reports.'));
+  await fs.writeFile(path.join(legacyDirectory, 'v1.pdf'), '%PDF-1.4\nversion 1');
+  await fs.writeFile(path.join(legacyDirectory, 'v1.tex'), 'Legacy source 1');
+  await fs.writeFile(path.join(legacyDirectory, 'v3.tex'), 'Legacy source 3 without PDF');
+  await fs.writeFile(path.join(uneditableDirectory, 'resume.pdf'), '%PDF-1.4\nstandalone draft');
+  await fs.writeFile(path.join(editableDirectory, 'resume.tex'), 'Editable source without PDF');
+  const { server } = createCompanionServer({ config: { dataDir, resumeRepoDir, revisionsDir } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = async (url) => {
+    const response = await fetch(base + url);
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  async function load(id, body = {}) {
+    const response = await fetch(`${base}/api/resumes/${id}/load`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const value = await response.json();
+    assert.equal(response.status, 200, value.error);
+    return value;
+  }
+
+  const { items } = JSON.parse(await get('/api/resumes'));
+  const legacy = items.find(({ kind }) => kind === 'legacy');
+  const latest = await load(legacy.id);
+  assert.equal(latest.kind, 'draft');
+  assert.equal(latest.viewingVersion, 3);
+  assert.equal(latest.draft.readOnly, true);
+  assert.equal(latest.draft.companyName, 'City');
+  assert.equal(latest.draft.jobTitle, 'Software Engineer');
+  assert.equal(latest.draft.hasPdf, false);
+  assert.equal(latest.draft.downloadUrl, null);
+  assert.equal(await get(latest.draft.texUrl), 'Legacy source 3 without PDF');
+  assert.ok(!JSON.stringify(latest).includes(temp));
+  assert.deepEqual(latest.draft.revisions.map(({ version, hasPdf, hasTex }) => ({ version, hasPdf, hasTex })), [
+    { version: 1, hasPdf: true, hasTex: true },
+    { version: 3, hasPdf: false, hasTex: true },
+  ]);
+  const previous = await load(legacy.id, { version: 1 });
+  assert.equal(previous.viewingVersion, 1);
+  assert.equal(previous.draft.activeVersion, 3);
+  assert.equal(previous.draft.activeHasPdf, false);
+  assert.equal(previous.draft.hasPdf, true);
+  assert.equal(await get(previous.draft.downloadUrl), '%PDF-1.4\nversion 1');
+  assert.equal(await get(previous.draft.texUrl), 'Legacy source 1');
+  assert.equal(await get(previous.draft.activeTexUrl), 'Legacy source 3 without PDF');
+
+  const uneditable = items.find(({ positionSlug }) => positionSlug === 'library-analyst');
+  const standalone = await load(uneditable.id);
+  assert.equal(standalone.draft.readOnly, true);
+  assert.equal(standalone.draft.hasTex, false);
+  assert.equal(await get(standalone.draft.downloadUrl), '%PDF-1.4\nstandalone draft');
+  assert.ok(!JSON.stringify(standalone).includes(temp));
+  const blockedRestore = await fetch(`${base}/api/resumes/${uneditable.id}/revisions/1/restore`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+  assert.equal(blockedRestore.status, 409);
+  assert.match((await blockedRestore.json()).error, /read-only/);
+
+  const editable = items.find(({ positionSlug }) => positionSlug === 'community-coordinator');
+  const inlineTex = await load(editable.id, { version: 1 });
+  assert.equal(inlineTex.draft.readOnly, false);
+  assert.equal(inlineTex.draft.masterUsed, 'resume.tex');
+  assert.equal(inlineTex.draft.hasPdf, false);
+  assert.equal(inlineTex.draft.hasTex, true);
+  assert.equal(await get(inlineTex.draft.texUrl), 'Editable source without PDF');
 });

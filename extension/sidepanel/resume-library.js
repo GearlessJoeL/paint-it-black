@@ -20,11 +20,6 @@ function displayDate(date) {
     ? new Date(date).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '';
 }
 
-function exportName(item, format, version) {
-  const basename = (item.filename || item.name || 'resume').replace(/\.(?:pdf|tex)$/i, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-');
-  return `${basename || 'resume'}${version ? `-v${version}` : ''}.${format}`;
-}
-
 function availablePdfs(archive) {
   const versions = (archive.versions || []).filter(({ hasPdf }) => hasPdf).slice().sort((a, b) => b.version - a.version);
   if (archive.kind === 'legacy' && versions.length) return versions.map(({ version }) => String(version));
@@ -38,7 +33,7 @@ function archiveLabel(archive) {
   return [origin, displayDate(archive.updatedAt)].filter(Boolean).join(' · ') || 'Saved archive';
 }
 
-export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, exportFile, onDeleted }) {
+export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, onDeleted }) {
   const byId = (id) => document.getElementById(id);
   const view = byId('resumes-view');
   const toggle = byId('btn-open-resumes');
@@ -265,19 +260,13 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, ex
 
   async function retrieve(position) {
     const archive = selectedArchive(position);
-    const revision = preview?.key === position.key ? preview.version : '';
+    const revision = preview?.key === position.key && preview.archiveId === archive.id ? preview.version : '';
     await mutate(async () => {
-      if (archive.canLoad && !revision) {
-        announce('Retrieving resume…');
-        const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body: {} });
-        await activate(result);
-        setOpen(false);
-        return;
-      }
-      const pdfs = availablePdfs(archive);
-      const format = pdfs.length ? 'pdf' : 'tex';
-      const version = revision || pdfs[0];
-      await exportFile(`${baseUrl}${resumeFilePath(archive.id, format, version)}`, exportName(archive, format, version));
+      announce('Opening resume…');
+      const body = revision ? { version: Number(revision) } : {};
+      const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body });
+      await activate(result);
+      setOpen(false);
     });
   }
 

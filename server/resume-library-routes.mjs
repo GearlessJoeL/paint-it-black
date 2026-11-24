@@ -35,6 +35,23 @@ function versionNumber(value) {
   return version;
 }
 
+function archivedVersion(value) {
+  if (value === undefined) return undefined;
+  if (!Number.isSafeInteger(value) || value < 1) fail(400, 'Invalid resume version.');
+  return value;
+}
+
+function archivedFiles(id, files, version) {
+  const directory = `/api/resumes/${id}`;
+  const query = version ? `?version=${version}` : '';
+  return {
+    hasPdf: Boolean(files.pdf),
+    hasTex: Boolean(files.tex),
+    pdfUrl: files.pdf ? `${directory}/pdf${query}` : null,
+    texUrl: files.tex ? `${directory}/tex${query}` : null,
+  };
+}
+
 async function openAsset(asset) {
   if (!asset) fail(404, 'This resume file is unavailable.');
   const file = await fs.open(asset.path, constants.O_RDONLY | constants.O_NOFOLLOW).catch((error) => {
@@ -97,13 +114,60 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
       resumeLibraryRoots: [...new Set([config.resumeRepoDir, ...(config.resumeLibraryRoots || [])])] }, registry });
   }
 
-  async function loadItem(item, settings) {
-    if (!item.canLoad) fail(409, 'This resume is available for preview and export. Its editable source is unavailable.');
-    if (item.kind === 'draft') {
-      const draft = await scopedService(item.workspace).getTailoredDetails(item.folderSlug);
-      if (!draft) fail(409, 'This draft could not be opened. Refresh the resume list.');
-      return { kind: 'draft', resumeId: item.id, draft: presentDraft({ ...draft, masterUsed: item.masterFilename }, item.workspace) };
+  async function loadArchive(item, requestedVersion) {
+    const version = archivedVersion(requestedVersion);
+    const versions = new Map(item.versions.map((revision) => [revision.version, revision]));
+    const activeVersion = item.activeVersion ?? item.versions.at(-1)?.version ?? 1;
+    const viewingVersion = version ?? activeVersion;
+    const activeSnapshot = item.kind === 'legacy' ? versions.get(activeVersion) : null;
+    const selectedSnapshot = version === undefined ? activeSnapshot : versions.get(version);
+    if (version !== undefined && !selectedSnapshot && version !== activeVersion) {
+      fail(404, 'This resume version is unavailable. Refresh the resume list.');
     }
+    const active = archivedFiles(item.id, activeSnapshot?.files || item.files, activeSnapshot?.version);
+    const selected = selectedSnapshot
+      ? archivedFiles(item.id, selectedSnapshot.files, viewingVersion)
+      : active;
+
+    const details = item.kind === 'draft' && item.canLoad
+      ? await scopedService(item.workspace).getTailoredDetails(item.folderSlug) : null;
+    const recordedRevisions = new Map((details?.revisions || []).map((entry) => [entry.version, entry]));
+    const revisions = item.versions.map(({ version: number, files }) => ({
+      ...recordedRevisions.get(number), version: number, ...archivedFiles(item.id, files, number),
+    }));
+    const draft = {
+      ...details,
+      ...(details && { masterUsed: item.masterFilename }),
+      resumeId: item.id,
+      folderSlug: item.folderSlug || item.positionSlug,
+      jobId: details?.jobId || item.id,
+      name: item.name,
+      companyName: item.companyName,
+      jobTitle: item.jobTitle,
+      pdfFilename: details?.pdfFilename || item.filename.replace(/\.(?:pdf|tex)$/i, '.pdf'),
+      readOnly: !details,
+      activeVersion,
+      activeHasPdf: active.hasPdf,
+      activeHasTex: active.hasTex,
+      activePdfUrl: active.pdfUrl,
+      activeTexUrl: active.texUrl,
+      viewingVersion,
+      revisions,
+      ...selected,
+      downloadUrl: selected.pdfUrl,
+      tailoredDownloadUrl: selected.pdfUrl,
+    };
+    if (details && selectedSnapshot) {
+      draft.texPath = selectedSnapshot.files.tex?.path || null;
+      draft.pdfPath = selectedSnapshot.files.pdf?.path || null;
+      draft.pdfSizeBytes = selectedSnapshot.files.pdf?.size ?? null;
+    }
+    return { kind: 'draft', resumeId: item.id, viewingVersion, draft };
+  }
+
+  async function loadItem(item, settings) {
+    if (item.kind === 'draft' || item.kind === 'legacy') return loadArchive(item, settings.version);
+    if (!item.canLoad) fail(409, 'This resume is available for preview and export. Its editable source is unavailable.');
     if (item.kind === 'master') {
       return { kind: 'master', resumeId: item.id, masterFilename: item.masterFilename, name: item.name };
     }
@@ -157,6 +221,7 @@ export function createResumeLibraryRoutes({ config, registry, service, resumeSet
         if (!item) fail(404, 'This resume is no longer in the library.');
         if (!restore) return loadItem(item, body);
         if (item.kind !== 'draft') fail(400, 'Choose a version of a tailored draft.');
+        if (!item.canLoad) fail(409, 'This draft is read-only. Its editable source is unavailable.');
         const version = versionNumber(restore[2]);
         const draft = await scopedService(item.workspace).restoreRevision(item.folderSlug, version);
         return presentDraft(draft, item.workspace);

@@ -10,7 +10,7 @@ import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-
 import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
-import { draftPdfPath, draftRestorePath } from '../resume-artifacts.js';
+import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { wireResumeLibrary } from './resume-library.js';
 import {
   API_PROVIDER_LABELS,
@@ -63,6 +63,8 @@ const state = {
   browsingResumes: false,
   resumeId: '',
   archiveTabUrl: '',
+  inlineResumeOpen: false,
+  inlineResumeRequest: null,
   lastResult: null,
   viewingVersion: null,
   messages: [], // { role: 'user'|'assistant', text, intent?, result?, missingKeywords?, impactGaps? }
@@ -112,6 +114,12 @@ const els = {
 
   editorJobStrip: document.getElementById('editor-job-strip'),
   editorChat: document.getElementById('editor-chat'),
+  editorContextNote: document.getElementById('editor-context-note'),
+  editorInlinePreview: document.getElementById('editor-inline-preview'),
+  editorInlineVersion: document.getElementById('editor-inline-version'),
+  editorInlineStatus: document.getElementById('editor-inline-status'),
+  editorInlineStage: document.getElementById('editor-inline-stage'),
+  btnCloseInlinePreview: document.getElementById('btn-close-inline-preview'),
   resumeActionDialog: document.getElementById('resume-action-dialog'),
 
   settingsDialog: document.getElementById('settings-dialog'),
@@ -405,6 +413,7 @@ async function persistActiveSession() {
         jobDescription: els.jdTextarea.value,
         resumeId: state.resumeId,
         archiveTabUrl: state.archiveTabUrl,
+        inlineResumeOpen: state.inlineResumeOpen,
         lastResult: state.lastResult,
         viewingVersion: state.viewingVersion,
         messages: state.messages.slice(-40),
@@ -452,6 +461,8 @@ async function resetSession() {
   state.jobTitleManual = false;
   state.resumeId = '';
   state.archiveTabUrl = '';
+  state.inlineResumeOpen = false;
+  clearInlineResumePreview();
   state.lastResult = null;
   state.viewingVersion = null;
   state.messages = [];
@@ -504,8 +515,86 @@ async function publishPreviewSession({
 }
 
 function getCurrentPreviewUrl(result, version = null) {
-  if (!result) return '';
-  return `${normalizeServerUrl(state.settings.serverUrl)}${draftPdfPath(result, version)}`;
+  const { pdf } = draftViewAssets(result, version);
+  return pdf ? `${normalizeServerUrl(state.settings.serverUrl)}${pdf}` : '';
+}
+
+function activeDraftVersion(result) {
+  return result?.activeVersion || (Array.isArray(result?.revisions) ? result.revisions.at(-1)?.version : null) || 1;
+}
+
+function draftViewAssets(result, version) {
+  if (!result) return {};
+  const activeVersion = activeDraftVersion(result);
+  const selected = version || activeVersion;
+  const revision = Array.isArray(result.revisions) && result.revisions.find((entry) => entry.version === selected);
+  const active = selected === activeVersion;
+  let { hasPdf, hasTex, pdfUrl, texUrl } = revision || {};
+  if (active) {
+    hasPdf = result.activeHasPdf ?? hasPdf ?? result.hasPdf;
+    hasTex = result.activeHasTex ?? hasTex ?? result.hasTex;
+    pdfUrl = result.activePdfUrl || pdfUrl;
+    texUrl = result.activeTexUrl || texUrl;
+  }
+  if (selected === result.retrievedVersion) {
+    ({ hasPdf, hasTex, downloadUrl: pdfUrl, texUrl } = result);
+  }
+  return {
+    pdf: hasPdf === false ? '' : pdfUrl || draftPdfPath(result, selected),
+    tex: hasTex === false ? '' : texUrl || (hasTex && result.resumeId ? resumeFilePath(result.resumeId, 'tex', active ? null : selected) : ''),
+  };
+}
+
+function clearInlineResumePreview() {
+  state.inlineResumeRequest?.abort();
+  state.inlineResumeRequest = null;
+  els.editorInlinePreview.hidden = true;
+  els.editorInlineStage.replaceChildren();
+}
+
+async function renderInlineResumePreview() {
+  clearInlineResumePreview();
+  if (!state.inlineResumeOpen || state.browsingResumes || !state.lastResult) return;
+
+  const version = state.viewingVersion || activeDraftVersion(state.lastResult);
+  const { pdf, tex } = draftViewAssets(state.lastResult, version);
+  els.editorInlinePreview.hidden = false;
+  els.editorInlineVersion.textContent = `v${version}${tex && !pdf ? ' · LaTeX' : ''}`;
+  els.editorInlineStatus.removeAttribute('data-error');
+  if (!pdf && !tex) {
+    els.editorInlineStatus.textContent = 'No local preview is available for this revision.';
+    return;
+  }
+
+  const controller = new AbortController();
+  state.inlineResumeRequest = controller;
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
+  const url = `${normalizeServerUrl(state.settings.serverUrl)}${pdf || tex}`;
+  els.editorInlineStatus.textContent = pdf ? 'Rendering PDF…' : 'Loading LaTeX…';
+  try {
+    if (pdf) {
+      const { renderPdfPreview } = await import('./pdf-preview.js');
+      signal.throwIfAborted();
+      await renderPdfPreview({ pdfUrl: url, containerEl: els.editorInlineStage, signal, forceReload: true });
+    } else {
+      const response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const source = await response.text();
+      signal.throwIfAborted();
+      const pre = document.createElement('pre');
+      pre.textContent = source;
+      els.editorInlineStage.append(pre);
+    }
+    signal.throwIfAborted();
+    els.editorInlineStatus.textContent = '';
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      els.editorInlineStatus.setAttribute('data-error', '');
+      els.editorInlineStatus.textContent = `Could not load the resume preview. ${error.message}`;
+    }
+  } finally {
+    if (state.inlineResumeRequest === controller) state.inlineResumeRequest = null;
+  }
 }
 
 function getActiveAgentDisplayName() {
@@ -1063,23 +1152,26 @@ function renderActiveDraftStrip() {
     els.btnSavePdf.hidden = true;
     els.draftStrip.hidden = true;
     els.btnGenerate.textContent = 'Generate Resume';
+    setBusy(Boolean(state.activeAbortController));
     return;
   }
 
-  els.btnOpenPreview.hidden = result.hasPdf === false;
-  els.btnSavePdf.hidden = result.hasPdf === false;
-  els.btnGenerate.textContent = 'Regenerate Fresh';
-  els.draftStrip.hidden = false;
-
-  const warn = result.overfullHboxCount > 0 ? ` · ${result.overfullHboxCount} overfull` : '';
-  els.draftPageBadge.textContent = result.hasPdf === false ? 'LaTeX only' : `${result.pageCount ?? 1}p${warn}`;
-  els.draftPageBadge.classList.toggle('is-warn', result.hasPdf !== false && result.pageCount !== 1);
-
   const revisions = Array.isArray(result.revisions) ? result.revisions : [];
-  const activeVersion = result.activeVersion || (revisions.length ? revisions.at(-1).version : 1);
-  if (!state.viewingVersion || !revisions.some((r) => r.version === state.viewingVersion)) {
+  const activeVersion = activeDraftVersion(result);
+  if (state.viewingVersion !== activeVersion && !revisions.some((r) => r.version === state.viewingVersion)) {
     state.viewingVersion = activeVersion;
   }
+  const { pdf, tex } = draftViewAssets(result, state.viewingVersion);
+  els.btnOpenPreview.hidden = !pdf;
+  els.btnSavePdf.hidden = !pdf;
+  els.btnGenerate.textContent = 'Regenerate Fresh';
+  els.draftStrip.hidden = false;
+  const viewedRevision = revisions.find(({ version }) => version === state.viewingVersion);
+  const pageCount = viewedRevision?.pageCount ?? result.pageCount;
+  const overfullCount = viewedRevision?.overfullHboxCount ?? result.overfullHboxCount ?? 0;
+  const warn = overfullCount > 0 ? ` · ${overfullCount} overfull` : '';
+  els.draftPageBadge.textContent = pdf ? `${pageCount ?? 1}p${warn}` : tex ? 'LaTeX only' : 'No preview';
+  els.draftPageBadge.classList.toggle('is-warn', Boolean(pdf && pageCount !== 1));
 
   els.revisionBar.replaceChildren();
   for (const rev of revisions) {
@@ -1091,7 +1183,12 @@ function renderActiveDraftStrip() {
     btn.addEventListener('click', async () => {
       state.viewingVersion = rev.version;
       renderActiveDraftStrip();
-      if (state.lastResult?.hasPdf === false) return;
+      await persistActiveSession();
+      if (state.inlineResumeOpen) {
+        void renderInlineResumePreview();
+        return;
+      }
+      if (!draftViewAssets(state.lastResult, rev.version).pdf) return;
       await publishPreviewSession({
         result: state.lastResult,
         viewingVersion: rev.version,
@@ -1101,11 +1198,26 @@ function renderActiveDraftStrip() {
     els.revisionBar.append(btn);
   }
 
-  const isOlder = revisions.length > 0 && state.viewingVersion !== activeVersion;
-  els.btnRestoreRevision.hidden = !isOlder;
-  if (isOlder) {
+  els.btnRestoreRevision.hidden = !canRestoreViewingRevision();
+  if (!els.btnRestoreRevision.hidden) {
     els.btnRestoreRevision.textContent = `Use v${state.viewingVersion}`;
   }
+  setBusy(Boolean(state.activeAbortController));
+}
+
+function canRestoreViewingRevision() {
+  const result = state.lastResult;
+  if (!result || result.readOnly || !state.viewingVersion || state.viewingVersion === activeDraftVersion(result)) return false;
+  const revision = Array.isArray(result.revisions) && result.revisions.find(({ version }) => version === state.viewingVersion);
+  return Boolean(revision && revision.hasPdf !== false && revision.hasTex !== false);
+}
+
+function editorRestriction() {
+  const result = state.lastResult;
+  if (result?.readOnly) return 'This archived resume is read-only. Refresh the job tab to start a new draft.';
+  if (!result || !state.viewingVersion || state.viewingVersion === activeDraftVersion(result)) return '';
+  const current = `Return to v${activeDraftVersion(result)} to edit`;
+  return canRestoreViewingRevision() ? `${current}, or use v${state.viewingVersion} as active.` : `${current}.`;
 }
 
 /**
@@ -1289,19 +1401,21 @@ function createMessageElement(msg) {
     wrap.append(actions);
   }
 
-  if (msg.result && msg.result.hasPdf !== false) {
+  const messageVersion = msg.result?.retrievedVersion || msg.result?.activeVersion || 1;
+  if (msg.result && draftViewAssets(msg.result, messageVersion).pdf) {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
 
     const previewBtn = document.createElement('button');
     previewBtn.type = 'button';
     previewBtn.className = 'btn btn-secondary btn-xs';
-    previewBtn.textContent = `Preview v${msg.result.activeVersion || 1}`;
+    previewBtn.textContent = `Preview v${messageVersion}`;
     previewBtn.addEventListener('click', async () => {
       state.lastResult = msg.result;
       state.resumeId = msg.result.resumeId || '';
-      state.viewingVersion = msg.result.activeVersion || 1;
+      state.viewingVersion = messageVersion;
       renderActiveDraftStrip();
+      if (state.inlineResumeOpen) void renderInlineResumePreview();
       await openPreviewFromGesture();
     });
 
@@ -1310,7 +1424,7 @@ function createMessageElement(msg) {
     saveBtn.className = 'btn btn-ghost btn-xs';
     saveBtn.textContent = 'Save PDF';
     saveBtn.addEventListener('click', async () => {
-      await saveCurrentPdf(msg.result, msg.result.activeVersion || 1);
+      await saveCurrentPdf(msg.result, messageVersion);
     });
 
     actions.append(previewBtn, saveBtn);
@@ -1373,9 +1487,16 @@ function appendStreamingPlaceholder(initialText) {
 }
 
 function setBusy(busy) {
-  els.btnGenerate.disabled = busy;
+  const restriction = editorRestriction();
+  els.btnGenerate.disabled = busy || Boolean(restriction);
   els.btnSend.hidden = busy;
+  els.btnSend.disabled = Boolean(restriction);
+  els.chatInput.readOnly = Boolean(restriction);
   els.btnStop.hidden = !busy;
+  els.btnRestoreRevision.disabled = busy;
+  for (const button of els.revisionBar.querySelectorAll('button')) button.disabled = busy;
+  els.editorContextNote.textContent = restriction;
+  els.editorContextNote.hidden = !restriction;
 }
 
 async function triggerSaveAsDialog(url, filename) {
@@ -1411,8 +1532,8 @@ async function savePdfToSelectedFolder(downloadUrl, filename, { interactive = fa
 }
 
 async function saveCurrentPdf(result = state.lastResult, version = state.viewingVersion) {
-  if (!result || result.hasPdf === false) return;
   const url = getCurrentPreviewUrl(result, version);
+  if (!url) return;
 
   if (state.folder?.handle) {
     try {
@@ -1436,7 +1557,7 @@ async function openPreviewFromGesture() {
     showToast('Generate a resume or load one from Resumes first.', 'info');
     return;
   }
-  if (state.lastResult.hasPdf === false) return;
+  if (!draftViewAssets(state.lastResult, state.viewingVersion).pdf) return;
   try {
     const res = await publishPreviewSession({
       result: state.lastResult,
@@ -1611,6 +1732,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     state.jobTitleManual = false;
     updateJobDisplay();
     renderActiveDraftStrip();
+    if (state.inlineResumeOpen) void renderInlineResumePreview();
 
     const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload)}`;
     if (state.folder?.handle && state.folder.permission === 'granted') {
@@ -1649,7 +1771,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       progress: 100,
       statusMessage: '',
       bumpNonce: true,
-      openWindow: !state.browsingResumes,
+      openWindow: !state.browsingResumes && !state.inlineResumeOpen,
       focusWindow: intent === 'generate',
     });
 
@@ -1686,6 +1808,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
 }
 
 async function handleOneClickGenerate() {
+  if (state.activeAbortController || editorRestriction()) return;
   const jd = els.jdTextarea.value.trim();
   if (jd.length < 30) {
     els.jobEditor.hidden = false;
@@ -1704,7 +1827,7 @@ async function handleOneClickGenerate() {
   await streamEndpoint({
     endpoint: '/api/tailor',
     initialStatus: `Tailoring resume with ${getActiveAgentDisplayName()}…`,
-    notifyPopup: Boolean(state.lastResult && state.lastResult.hasPdf !== false),
+    notifyPopup: Boolean(draftViewAssets(state.lastResult, state.viewingVersion).pdf),
     retryAction: { type: 'generate' },
     requestBody: {
       sessionKey: state.sessionKey,
@@ -1725,7 +1848,7 @@ async function handleOneClickGenerate() {
 
 async function handleChatSubmit(event) {
   event.preventDefault();
-  if (state.activeAbortController) return;
+  if (state.activeAbortController || editorRestriction()) return;
 
   const text = els.chatInput.value.trim();
   if (!text) return;
@@ -1742,7 +1865,7 @@ async function handleChatSubmit(event) {
   await streamEndpoint({
     endpoint: '/api/chat',
     initialStatus: `Thinking with ${getActiveAgentDisplayName()}…`,
-    notifyPopup: Boolean(state.lastResult && state.lastResult.hasPdf !== false),
+    notifyPopup: Boolean(draftViewAssets(state.lastResult, state.viewingVersion).pdf),
     retryAction: { type: 'chat', text },
     requestBody: {
       sessionKey: state.sessionKey,
@@ -1780,9 +1903,12 @@ function setEditorVisible(visible) {
   els.editorJobStrip.hidden = !visible;
   els.editorChat.hidden = !visible;
   if (!visible) {
+    clearInlineResumePreview();
     state.navCheckSeq += 1;
     clearTimeout(state.navDebounceTimer);
     clearTimeout(state.navRetryTimer);
+  } else {
+    void renderInlineResumePreview();
   }
 }
 
@@ -1810,18 +1936,19 @@ async function activateResume(result) {
   const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   const archiveTabUrl = isTrackableWebUrl(activeTab?.url) ? normalizeJobUrl(activeTab.url) : '';
   if (result.kind === 'draft') {
-    const details = { ...result.draft, resumeId: result.resumeId };
+    const version = result.viewingVersion || result.draft.viewingVersion || activeDraftVersion(result.draft);
+    const details = { ...result.draft, resumeId: result.resumeId, retrievedVersion: version };
     await resetSession();
-    const version = details.activeVersion || 1;
     await restoreSavedSessionIntoState({
       resumeId: result.resumeId,
       archiveTabUrl,
+      inlineResumeOpen: true,
       sessionUrl: normalizeJobUrl(details.sourceUrl || '') || `resume:${result.resumeId}`,
       lastResult: details,
       viewingVersion: version,
       messages: [{
         role: 'assistant', intent: 'qa', result: details,
-        text: `Loaded \`${details.pdfFilename}\` (v${version}). Ask a question or tell me what to change.`,
+        text: `Loaded \`${details.pdfFilename}\` (v${version}).`,
         missingKeywords: details.missingKeywords || [],
         impactGaps: details.impactGaps || [],
       }],
@@ -2032,7 +2159,6 @@ function wireEvents() {
     getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
     activate: activateResume,
     setEditorVisible,
-    exportFile: triggerSaveAsDialog,
     onDeleted: handleDeletedResume,
   });
   els.btnOpenSetup.addEventListener('click', () => {
@@ -2072,12 +2198,18 @@ function wireEvents() {
 
   els.btnGenerate.addEventListener('click', handleOneClickGenerate);
   els.btnOpenPreview.addEventListener('click', openPreviewFromGesture);
+  els.btnCloseInlinePreview.addEventListener('click', async () => {
+    state.inlineResumeOpen = false;
+    clearInlineResumePreview();
+    els.chatInput.focus();
+    await persistActiveSession();
+  });
   els.btnSavePdf.addEventListener('click', async () => {
     await saveCurrentPdf();
   });
 
   els.btnRestoreRevision.addEventListener('click', async () => {
-    if (!(state.lastResult?.folderSlug || state.lastResult?.resumeId) || !state.viewingVersion) return;
+    if (state.activeAbortController || !canRestoreViewingRevision()) return;
     const baseUrl = normalizeServerUrl(state.settings.serverUrl);
     try {
       const res = await fetch(
@@ -2090,6 +2222,7 @@ function wireEvents() {
       state.resumeId = restored.resumeId || '';
       state.viewingVersion = restored.activeVersion;
       renderActiveDraftStrip();
+      if (state.inlineResumeOpen) void renderInlineResumePreview();
       await persistActiveSession();
       await publishPreviewSession({
         result: restored,
@@ -2355,6 +2488,7 @@ function wireEvents() {
       state.resumeId = next.result.resumeId || '';
       state.viewingVersion = next.viewingVersion || next.result.activeVersion || 1;
       renderActiveDraftStrip();
+      if (state.inlineResumeOpen) void renderInlineResumePreview();
       persistActiveSession();
     }
   });
@@ -2394,6 +2528,7 @@ async function restoreSavedSessionIntoState(savedSession) {
   state.lastResult = savedSession.lastResult || null;
   state.resumeId = savedSession.resumeId || savedSession.lastResult?.resumeId || '';
   state.archiveTabUrl = savedSession.archiveTabUrl || '';
+  state.inlineResumeOpen = savedSession.inlineResumeOpen === true;
   state.viewingVersion =
     savedSession.viewingVersion || savedSession.lastResult?.activeVersion || null;
   state.sessionUrl =
@@ -2413,6 +2548,7 @@ async function restoreSavedSessionIntoState(savedSession) {
   updateJobDisplay();
   renderActiveDraftStrip();
   renderChatThread();
+  if (state.inlineResumeOpen) void renderInlineResumePreview();
   if (state.resumeId && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
 }
 

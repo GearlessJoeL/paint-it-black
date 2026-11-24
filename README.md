@@ -89,9 +89,10 @@ Open a job posting, click the Paint It Black toolbar icon, and select **Generate
 Review the draft, ask for edits in the sidebar, and click **Save PDF** when it's ready.
 
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
-**Quick View** previews the PDF in the list. **Retrieve** opens an editable draft
-or saves the selected archived version. **Delete** permanently removes the selected
-archive and its versions after confirmation. Use setup to choose or replace your master resume.
+**Quick View** previews the PDF in the list. **Retrieve** opens the selected resume
+in the main editor, where you can save a PDF when needed. **Delete** permanently
+removes the selected archive and its versions after confirmation. Use setup to
+choose or replace your master resume.
 
 To connect a local model server, choose **Local URL** in side panel **Settings**.
 Enter the server URL, click **Load models**, choose a model, and use **Test connection**
