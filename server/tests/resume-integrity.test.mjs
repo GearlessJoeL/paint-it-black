@@ -37,11 +37,11 @@ function redactLockedFields(tex) {
     .replace('Maple Bay, Ontario', '[ADDRESS]');
 }
 
-async function createFixture(t, responses) {
+async function createFixture(t, responses, master = MASTER) {
   const resumeRepoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-integrity-'));
   t.after(() => fs.rm(resumeRepoDir, { recursive: true, force: true }));
   const masterPath = path.join(resumeRepoDir, 'resume.tex');
-  await fs.writeFile(masterPath, MASTER);
+  await fs.writeFile(masterPath, master);
 
   const prompts = [];
   const registry = new AgentRegistry();
@@ -158,4 +158,38 @@ test('chat regeneration does not apply shifted draft bullet IDs to the master', 
   assert.ok(!draft.includes(FIRST_BULLET));
   assert.ok(draft.includes(SECOND_BULLET));
   assert.equal((await service.listRevisions(result.folderSlug)).length, 1);
+});
+
+test('chat saves self-reported Highlights in a new revision and keeps it when a later edit is rejected', async (t) => {
+  const oldHighlight = 'Wrote clear lab documentation.';
+  const master = MASTER.replace('\\section{Experience}', String.raw`\section{Highlights of Qualifications}
+\resumeItem{${oldHighlight}}
+\section{Experience}`);
+  const editedHighlight = 'Published urban mapping research using GIS and served as a lab assistant for 2+ years.';
+  const { service, prompts } = await createFixture(t, [
+    { slots: [{ id: 'B2', latex: 'Built a Python pipeline to automate test data preparation.' }] },
+    { intent: 'edit', slots: [{ id: 'B1', latex: editedHighlight }] },
+    { intent: 'edit', slots: [{ id: 'B2', latex: editedHighlight }] },
+  ], master);
+  const initial = await service.runTailorJob(POSTING);
+  const message = 'I have publication on urban mapping/GIS, served as a lab assistant for more than 2 years. Add that to highlights.';
+  const input = {
+    ...POSTING, jobDescription: POSTING.jobDescription + ' GIS experience is useful.',
+    folderSlug: initial.folderSlug, message,
+  };
+  const updated = await service.runChatTurn(input);
+  assert.equal(updated.activeVersion, 2);
+  assert.equal(updated.pageCount, 1);
+  assert.match(prompts[1], /CURRENT DRAFT SLOTS/);
+  assert.match(prompts[1], /existing Highlights or Summary section/);
+  assert.doesNotMatch(prompts[1], /alex@example.test/);
+  const saved = await fs.readFile(updated.texPath, 'utf8');
+  const pdf = await fs.readFile(updated.pdfPath);
+  assert.ok(saved.includes(editedHighlight));
+  assert.match(saved, /Built a Python pipeline to automate test data preparation/);
+  assert.match(saved, /Example State University, B\.S\. in Computer Science/);
+  await assert.rejects(service.runChatTurn(input), { code: 'RESUME_EDITS_REJECTED' });
+  assert.equal(await fs.readFile(updated.texPath, 'utf8'), saved);
+  assert.deepEqual(await fs.readFile(updated.pdfPath), pdf);
+  assert.equal((await service.listRevisions(updated.folderSlug)).length, 2);
 });

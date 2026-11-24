@@ -1349,7 +1349,9 @@ function createMessageElement(msg) {
     if (msg.intent === 'qa') badge.textContent = 'Q&A';
     else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'generate') badge.textContent = `Generated v${msg.result?.activeVersion || 1}`;
-    else if (msg.intent === 'error') badge.textContent = 'Error';
+    else if (msg.intent === 'error') {
+      badge.textContent = msg.errorCode === 'RESUME_EDITS_REJECTED' ? 'Edit not applied' : 'Error';
+    }
 
     header.append(label, badge);
     wrap.append(header);
@@ -1377,7 +1379,7 @@ function createMessageElement(msg) {
     wrap.append(impact);
   }
 
-  if (msg.intent === 'error') {
+  if (msg.intent === 'error' && msg.reconnect) {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
 
@@ -1387,8 +1389,9 @@ function createMessageElement(msg) {
     retryBtn.textContent = msg.retryAction ? 'Reconnect & Retry' : 'Reconnect';
     retryBtn.addEventListener('click', async () => {
       if (state.activeAbortController) return;
+      const sessionToken = state.sessionToken;
       const ok = await reconnectLocalClients({ silent: Boolean(msg.retryAction) });
-      if (!ok || !msg.retryAction) return;
+      if (!ok || state.sessionToken !== sessionToken || !msg.retryAction) return;
       if (msg.retryAction.type === 'generate') {
         await handleOneClickGenerate();
       } else if (msg.retryAction.type === 'chat' && msg.retryAction.text) {
@@ -1595,6 +1598,13 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
   const payload = state.resumeId ? { ...requestBody, resumeId: state.resumeId } : requestBody;
   const progressHandle = appendStreamingPlaceholder(initialStatus);
   const abortController = new AbortController();
+  let reconnect = false;
+  const handleTransportFailure = (error) => {
+    abortController.signal.throwIfAborted();
+    if (!(error instanceof TypeError)) throw error;
+    reconnect = true;
+    throw new Error('Connection to the companion failed. Check its URL and make sure it is running.');
+  };
   state.activeAbortController = abortController;
   setBusy(true);
 
@@ -1615,7 +1625,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       signal: abortController.signal,
-    });
+    }).catch(handleTransportFailure);
 
     if (state.sessionToken !== mySessionToken) return;
 
@@ -1677,7 +1687,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     };
 
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch(handleTransportFailure);
       if (state.sessionToken !== mySessionToken) return;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -1791,7 +1801,8 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
         role: 'assistant',
         intent: 'error',
         text: err.message,
-        retryAction,
+        errorCode: err.code,
+        ...(reconnect ? { reconnect, retryAction } : {}),
       });
       renderChatThread();
       await persistActiveSession();

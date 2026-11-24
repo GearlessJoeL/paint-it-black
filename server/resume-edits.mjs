@@ -5,6 +5,7 @@ import {
   extractLockedQualifications,
   hasNewRedactionPlaceholders,
   isInlineResumeLatex,
+  isResumeOverviewSection,
   resumeDocumentRange,
   resumeSections,
   sanitizeLatexCommands,
@@ -25,22 +26,28 @@ function phrase(text) {
 }
 
 function numericClaims(text) {
-  const visible = plainWords(String(text ?? '').replace(/\\times\b/g, '×'));
-  const numbers = /(?<![\p{L}\p{N}.,])([$€£¥])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?)(?:(?:\s*(%|×|x\b|percent\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|minutes?\b|mins?\b|hours?\b|hrs?\b|days?\b|weeks?\b|months?\b|years?\b))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/gu;
+  const visible = plainWords(String(text ?? '').replace(/\\times\b/g, '×')).replace(/[{}]/g, '').replace(/~/g, ' ');
+  const numbers = /(?<![\p{L}\p{N}.,])([$€£¥])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?)(\+)?(?:(?:\s*(%|×|x\b|percent\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|minutes?\b|mins?\b|hours?\b|hrs?\b|days?\b|weeks?\b|months?\b|years?\b|yrs?\b))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/gu;
   const units = {
     percent: '%', x: '×', milliseconds: 'ms', millisecond: 'ms',
     seconds: 'second', secs: 'second', sec: 'second',
     minutes: 'minute', mins: 'minute', min: 'minute',
     hours: 'hour', hrs: 'hour', hr: 'hour',
-    days: 'day', weeks: 'week', months: 'month', years: 'year',
+    days: 'day', weeks: 'week', months: 'month', years: 'year', yr: 'year', yrs: 'year',
+  };
+  const bounds = {
+    'more than': '>', over: '>', 'at least': '>=', 'up to': '<=', under: '<', 'less than': '<',
   };
   const quantities = [...visible.matchAll(numbers)].map((match) => {
-    const [, currency = '', raw, unit, attached] = match;
+    const [, currency = '', raw, plus, unit, attached] = match;
     const amount = raw.replace(/,(?=\d{3}(?:[,.]|$))/g, '').replace(',', '.');
     const suffix = unit || attached || '';
+    const prefix = visible.slice(Math.max(0, match.index - 24), match.index)
+      .match(/\b(more than|over|at least|up to|under|less than)\s+$/)?.[1];
     return {
       value: currency + Number(amount),
       unit: units[suffix] || suffix,
+      bound: bounds[prefix] || (plus ? '>=' : ''),
       start: match.index,
       end: match.index + match[0].length,
     };
@@ -48,7 +55,7 @@ function numericClaims(text) {
   return new Set(quantities.map((quantity, index) => {
     const next = quantities[index + 1];
     const range = next && /^(?:\s+(?:to|and)\s+|\s*[-–—至到]+\s*)$/u.test(visible.slice(quantity.end, next.start));
-    return quantity.value + (quantity.unit || (range ? next.unit : ''));
+    return quantity.bound + quantity.value + (quantity.unit || (range ? next.unit : ''));
   }));
 }
 
@@ -79,14 +86,42 @@ function jobRequirementTerms(description) {
   return terms;
 }
 
-function userStatements(value) {
-  return String(value ?? '').split(/(?<=[.!?。！？])\s+|[\r\n。！？]+/)
-    .map((statement) => statement.trim())
-    .filter((statement) => {
-      if (/[?？]$|\b(?:no|not|never|didn't|might have|could have)\b|没有|沒有|从未|從未|可能/iu.test(statement)) return false;
-      return /^(?:(?:at|in|for)\s+[^,]+,\s*)?(?:i|we)\s+(?:built|used|managed|led|worked|reduced|improved|increased|cut|trained|completed|earned|coordinated|created|maintained|processed|handled|served|supported|delivered|organized|wrote|tested|saved|implemented|designed|developed|deployed|have used)\b/i.test(statement) ||
-        /^(?:在[^，,]+[，,]\s*)?我(?:曾经|曾|已经)?(?:使用|负责|協調|协调|管理|完成|建立|培训|培訓|处理|處理|缩短|縮短|减少|減少|提高|带领|帶領|开发|開發)/u.test(statement);
-    });
+export function resumeRequestClauses(value) {
+  return String(value ?? '').split(/(?<=[.!?])\s+|(?<=[。！？])\s*|[\r\n]+|(?:[,;]\s*|\s+(?:and|then)\s+)(?=(?:please\s+)?(?:add|include|mention|incorporate|put|insert|append)\b)/iu)
+    .map((clause) => clause.trim()).filter(Boolean);
+}
+
+export function overviewRequestTitle(clause) {
+  const request = clause.match(/^(?:please\s+)?(?:add|include|mention|incorporate|put)\s+(.+?)\s+(?:to|in|into|under)\s+(?:the\s+|my\s+)?(.+?)\s*\.?$/i);
+  if (!request || /\b(?:new|a|an)\s+(?:bullet|section|heading|entry)\b/i.test(request[1])) return '';
+  const title = request[2].replace(/^existing\s+|\s+section$/gi, '').trim();
+  return isResumeOverviewSection(title) ? title : '';
+}
+
+function overviewEvidenceTarget(clauses, source) {
+  const titles = [...new Set(clauses.map(overviewRequestTitle).filter(Boolean).map(phrase))];
+  if (titles.length !== 1) return { requested: titles.length > 0 };
+  const [title] = titles;
+  const sections = resumeSections(source).filter((section) => isResumeOverviewSection(section.title));
+  const exact = sections.filter((section) => phrase(section.title) === title);
+  const matches = exact.length || ![' highlights ', ' summary '].includes(title)
+    ? exact : sections.filter((section) => phrase(section.title).includes(title));
+  return { requested: true, section: matches.length === 1 ? matches[0] : null };
+}
+
+function userStatements(clauses) {
+  const englishPrefix = /^(?:(?:at|in|for)\s+[^,]+,\s*)?(?:i|we)\s+/i;
+  const action = /^(?:(?:have|had)\s+)?(?:built|used|managed|led|worked|reduced|improved|increased|cut|trained|completed|earned|coordinated|created|maintained|processed|handled|served|supported|delivered|organized|wrote|tested|saved|implemented|designed|developed|deployed|published|authored|co-?authored|researched|conducted|presented|received|hold)\b/i;
+  const qualification = /^(?:have|had)\s+(?:(?:(?:more than|over|at least)\s+)?\d|(?:(?:a|an|several)\s+)?(?:publications?|papers?|experience|certifications?)\b)/i;
+  return clauses.filter((statement) => {
+    if (/[?？]$|\b(?:no|not|never|didn.t|don.t|might|could have|may have|if)\b|没有|沒有|从未|從未|可能/iu.test(statement)) return false;
+    const prefix = statement.match(englishPrefix);
+    if (prefix) {
+      const claim = statement.slice(prefix[0].length);
+      return action.test(claim) || qualification.test(claim);
+    }
+    return /^(?:在[^，,]+[，,]\s*)?我(?:曾经|曾|已经)?(?:使用|负责|協調|协调|管理|完成|建立|培训|培訓|处理|處理|缩短|縮短|减少|減少|提高|带领|帶領|开发|開發)/u.test(statement);
+  });
 }
 
 function scopedUserStatements(statements, slot, bullets) {
@@ -103,6 +138,13 @@ function scopedUserStatements(statements, slot, bullets) {
   return context.map((statement) => statement.replace(/^(?:at|in|for)\s+[^,]+,\s*/i, '').replace(/^在[^，,]+[，,]\s*/u, ''));
 }
 
+export class ResumeEditRejected extends Error {
+  constructor(message) {
+    super(message);
+    this.code = 'RESUME_EDITS_REJECTED';
+  }
+}
+
 export function applyResumeEdits({
   baseTex, projectedTex = baseTex, payload, evidenceTex = baseTex, userEvidence = '', jobDescription = '',
   restorePrivateText = (text) => text,
@@ -117,7 +159,9 @@ export function applyResumeEdits({
   const byId = new Map(base.map((slot) => [slot.id, slot]));
   const projectedById = new Map(projected.map((slot) => [slot.id, slot]));
   const bullets = base.filter(({ kind }) => kind === 'bullet');
-  const statements = userStatements(userEvidence);
+  const clauses = resumeRequestClauses(userEvidence);
+  const statements = userStatements(clauses);
+  const overviewTarget = overviewEvidenceTarget(clauses, baseTex);
   const originalSlots = extractLatexSlots(evidenceTex).slots;
   const evidence = new Map(originalSlots.map((slot) => [slot.id, slot]));
   const full = sanitizeLatexCommands(payload?.tailoredLatex);
@@ -126,10 +170,10 @@ export function applyResumeEdits({
   if (usedFullFallback) {
     updates = extractCompatibleSlotUpdates(projectedTex, full);
     if (!updates) {
-      throw new Error('The model changed the resume structure instead of editing the available text fields.');
+      throw new ResumeEditRejected('The model changed the resume structure. Ask it to revise the wording of an existing section or bullet instead. No changes were saved.');
     }
   }
-  if (!updates) throw new Error('The model returned no usable targeted resume edits.');
+  if (!updates) throw new ResumeEditRejected('The model returned no usable targeted resume edits. Name the section or bullet you want to revise. No changes were saved.');
 
   const missing = (Array.isArray(payload?.missingKeywords) ? payload.missingKeywords : [])
     .filter((entry) => typeof entry === 'string').slice(0, 40)
@@ -140,6 +184,7 @@ export function applyResumeEdits({
     extractLockedQualifications(evidenceTex),
   ];
   const skippedIds = new Set();
+  const rejectedReasons = new Set();
   const accepted = [];
   for (const item of updates) {
     const id = String(item?.id || '').trim();
@@ -150,18 +195,26 @@ export function applyResumeEdits({
     if (expectedTokens.length !== suppliedTokens.length ||
         expectedTokens.some((token, index) => token !== suppliedTokens[index])) {
       skippedIds.add(id);
+      rejectedReasons.add('private');
       continue;
     }
     const proposed = restorePrivateText(draft);
     const source = evidence.get(id);
+    const overview = before && isResumeOverviewSection(before.label.split(' · ')[0]);
+    const target = overviewTarget.section;
+    const targetMatches = before && target && before.start >= target.bodyStart && before.end <= target.bodyEnd;
+    const userSupport = overviewTarget.requested
+      ? (targetMatches ? scopedUserStatements(statements, null, bullets) : [])
+      : scopedUserStatements(statements, before, bullets);
     const support = [
       before?.content || '',
       source?.label === before?.label ? source?.content || '' : '',
-      ...scopedUserStatements(statements, before, bullets),
+      ...userSupport,
     ];
-    if (before?.kind === 'intro' || before?.kind === 'skills') support.push(...candidateEvidence);
+    if (overview || before?.kind === 'skills') support.push(...candidateEvidence);
     const supportedNumbers = new Set(support.flatMap((text) => [...numericClaims(text)]));
-    const unsupportedNumber = [...numericClaims(proposed)].some((claim) => !supportedNumbers.has(claim));
+    const unsupportedNumber = [...numericClaims(proposed)].some((claim) =>
+      !supportedNumbers.has(claim) && !(claim.startsWith('>=') && supportedNumbers.has('>' + claim.slice(2))));
     const proposedWords = phrase(proposed);
     const unsupportedGap = missing.some((term) => proposedWords.includes(term) && !support.some((text) => phrase(text).includes(term)));
     const supportedTerms = new Set(support.flatMap(technicalTerms).map((term) => term.toLowerCase()));
@@ -169,9 +222,14 @@ export function applyResumeEdits({
       const normalized = term.toLowerCase();
       return jobTerms.has(normalized) && !supportedTerms.has(normalized);
     });
-    if (!before || !proposed || !isInlineResumeLatex(proposed) || hasNewRedactionPlaceholders(before.content, proposed) ||
-        unsupportedNumber || unsupportedGap || unsupportedJobTerm) {
+    const privatePlaceholder = before && hasNewRedactionPlaceholders(before.content, proposed);
+    const invalidField = !before || !proposed || !isInlineResumeLatex(proposed);
+    const unsupported = unsupportedNumber || unsupportedGap || unsupportedJobTerm;
+    if (invalidField || privatePlaceholder || unsupported) {
       skippedIds.add(id);
+      if (privatePlaceholder) rejectedReasons.add('private');
+      if (invalidField) rejectedReasons.add('field');
+      if (unsupported) rejectedReasons.add('evidence');
       continue;
     }
     accepted.push({ id, latex: proposed });
@@ -179,7 +237,13 @@ export function applyResumeEdits({
 
   const result = applyLatexSlots(baseTex, accepted);
   if (updates.length && !result.appliedCount) {
-    throw new Error('The model returned no usable resume edits. Protected, redacted, or unsupported details were skipped.');
+    if (result.skippedIds.length) rejectedReasons.add('field');
+    const guidance = rejectedReasons.size === 1 && rejectedReasons.has('evidence')
+      ? 'The proposed change included a number or skill without supporting evidence for that section. State the exact fact and which section or role it belongs to.'
+      : rejectedReasons.size === 1 && rejectedReasons.has('private')
+        ? 'The proposed change altered a private field. Ask for a wording change to an existing bullet or section.'
+        : 'The proposed change could not be applied to the existing text fields. Name the section or bullet and describe the change in plain text.';
+    throw new ResumeEditRejected(`The model returned no usable resume edits. ${guidance} No changes were saved.`);
   }
   const changes = extractLatexSlots(result.latex).slots.flatMap(({ id, kind, label, content }) => {
     const original = byId.get(id);

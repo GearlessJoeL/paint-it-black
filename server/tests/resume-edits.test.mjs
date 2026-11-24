@@ -107,6 +107,33 @@ test('plain summary and skills sections can reuse candidate-wide visible qualifi
   assert.equal(result.latex, source.replace('Planificación de programas comunitarios.', 'Planificación de programas comunitarios y certificación en CPR.'));
 });
 
+test('explicit facts and duration bounds can update bulleted highlights without transferring to a role', () => {
+  const baseTex = RESUME.replace('\\section{Experiencia laboral}', String.raw`\section{Highlights of Qualifications}
+\begin{itemize}
+\item Coordinated community services.
+\end{itemize}
+\section{Experiencia laboral}`);
+  const jobDescription = 'Applicants should have experience with GIS and SQL.';
+  const userEvidence = 'I have publication on urban mapping/GIS, served as a lab assistant for more than 2 years. Add that to highlights.';
+  const supported = 'Published research on urban mapping and GIS. Served as a lab assistant for 2+ years.';
+  const edit = (latex, id = 'B1', message = userEvidence) => applyResumeEdits({
+    baseTex, userEvidence: message, jobDescription,
+    payload: { slots: [{ id, latex }], missingKeywords: ['GIS'] },
+  });
+  assert.equal(edit(supported).latex, baseTex.replace('Coordinated community services.', supported));
+  assert.equal(edit('Published research on urban mapping and GIS. Served as a lab assistant for over 2 years.').appliedCount, 1);
+  const unsupported = { code: 'RESUME_EDITS_REJECTED', message: /without supporting evidence/ };
+  assert.throws(() => edit(supported, 'B2'), unsupported);
+  assert.throws(() => edit(supported.replace('2+', '3+')), unsupported);
+  assert.throws(() => edit(supported.replace('2+', '2')), unsupported);
+  assert.throws(() => edit(supported.replace('GIS', 'GIS and SQL')), unsupported);
+  assert.throws(() => edit(supported, 'B1', 'I have a publication on urban mapping, add GIS and 2+ years to highlights.'), unsupported);
+  assert.throws(() => edit(supported, 'B1', 'I might have a publication on GIS or served for more than 2 years. Add that to highlights.'), unsupported);
+  const minimum = 'I have a publication on GIS and served for at least 2 years. Add that to highlights.';
+  assert.equal(edit(supported, 'B1', minimum).appliedCount, 1);
+  assert.throws(() => edit(supported.replace('2+', 'more than 2'), 'B1', minimum), unsupported);
+});
+
 test('explicit local corrections are scoped to the named field or structural edit', () => {
   const corrected = applyAuthorizedResumeEdit(RESUME, 'Change my email to m_new@example.test');
   assert.equal(corrected.latex, RESUME.replaceAll('marta@example.test', String.raw`m\_new@example.test`));

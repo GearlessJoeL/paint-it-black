@@ -24,7 +24,7 @@ import {
   selectMasterResume,
   shouldUseLatexSlots,
 } from './prompt-builder.mjs';
-import { applyAuthorizedResumeEdit, applyResumeEdits } from './resume-edits.mjs';
+import { ResumeEditRejected, applyAuthorizedResumeEdit, applyResumeEdits } from './resume-edits.mjs';
 import { createResumePrivacy } from './resume-privacy.mjs';
 import {
   archivePdfFilename,
@@ -1257,7 +1257,7 @@ export class TailorService {
       return chatPayload;
     }
     if (!authorizedEdit && !rawFullTex && !hasSlotEdits) {
-      throw new Error('The model returned no usable resume edit. No replacement was saved.');
+      throw new ResumeEditRejected('The model returned no edit for the existing resume fields. Name the section or bullet to revise. No changes were saved.');
     }
 
     // Modification or Generation path -> resolve LaTeX, compile 1-page PDF + auto-repair + archive

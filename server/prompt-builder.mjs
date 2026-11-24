@@ -1,4 +1,5 @@
 import { extractLatexSlots, extractLockedQualifications } from './latex-slots.mjs';
+import { overviewRequestTitle, resumeRequestClauses } from './resume-edits.mjs';
 import { createResumePrivacy, isReferenceSectionTitle } from './resume-privacy.mjs';
 
 const PARTTIME_KEYWORDS = [
@@ -292,6 +293,7 @@ function lockedQualificationsContext(masterLatex, privacy) {
 const PRIVATE_MARKER_RULE = '- Private markers represent details kept locally. Preserve markers in the supplied structure and do not add them to new content or summaries.';
 const FULL_EDIT_RULE = '- If using tailoredLatex, return the supplied document structure with only wording changes inside existing editable fields. Leave section headings, entries, protected values, and template commands as supplied.';
 const LOCAL_STRUCTURE_RULE = '- Rewrite wording in existing editable fields only. The companion handles supported structural changes and protected-field corrections locally. For a structural request that cannot be applied, explain the limitation without proposing or claiming a document change.';
+const CHAT_EVIDENCE_RULE = '- When the user states a fact and asks to include it in an existing Highlights or Summary section, incorporate it in an existing editable field there. Preserve the scope, quantities, and qualifiers the user provided. Keep claims from the posting or earlier assistant messages out of the resume unless the candidate confirms them.';
 
 const STRUCTURAL_ACTION_RE =
   /\b(remove|delete|drop|hide|omit|cut|strip|eliminate|add|insert|include|create|append|prepend|put|move|reorder|swap|rename|replace|change|edit|update|modify|adjust|tighten|reduce|increase|expand|shrink)\b/i;
@@ -309,7 +311,8 @@ export function needsFullLatexEdit(instruction = '') {
   if (/\b(?:full|complete|raw)\s+latex\b|\\section|\\resumeSubheading|\\resumeItem/i.test(text)) {
     return true;
   }
-  return STRUCTURAL_ACTION_RE.test(text) && STRUCTURAL_TARGET_RE.test(text);
+  return resumeRequestClauses(text).some((clause) =>
+    !overviewRequestTitle(clause) && STRUCTURAL_ACTION_RE.test(clause) && STRUCTURAL_TARGET_RE.test(clause));
 }
 
 export function shouldUseLatexSlots(slots, instruction) {
@@ -565,6 +568,7 @@ export function buildChatPrompt({
       LOCAL_STRUCTURE_RULE,
       '- Choose `intent`: `"qa"` (questions/advice/cover letter/outreach — no PDF edit, set `slots: []`, `tailoredLatex: ""`), `"edit"` (modify current draft), or `"generate"` (rebuild from scratch or when no draft exists yet).',
       '- NEVER invent facts/skills absent from master UNLESS explicitly provided or confirmed by the user in this conversation (e.g. a new role, project, or details the user asked you to add).',
+      CHAT_EVIDENCE_RULE,
       ...(useSlots
         ? ['- For edits, return ONLY changed `[id]` slots in `slots` (leave `tailoredLatex: ""`). Keep strictly 1 page and single LaTeX backslashes.']
         : [
@@ -605,6 +609,7 @@ export function buildChatPrompt({
     PRIVATE_MARKER_RULE,
     LOCAL_STRUCTURE_RULE,
     '- Never fabricate facts/metrics/skills missing from master UNLESS explicitly provided or confirmed by the user in this conversation.',
+    CHAT_EVIDENCE_RULE,
     ...(useSlots
       ? ['- For `"edit"`/`"generate"`, prefer compact `slots: [{id, latex}]` (leave `tailoredLatex: ""`) with single LaTeX backslashes.']
       : [

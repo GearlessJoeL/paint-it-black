@@ -6,11 +6,11 @@ const QUALIFICATION_SECTION_RE =
 const SKILLS_SECTION_RE =
   /^(?:(?:(?:technical|core|professional|relevant) )?skills(?: (?:and|&) tools)?|tools (?:and|&) skills|competencies|competences(?: techniques| et outils)?|habilidades(?: tecnicas| y herramientas)?|competencias|技能(?:与工具)?|專業技能|专业技能|スキル)$/u;
 const SUMMARY_SECTION_RE =
-  /^(?:summary|(?:professional |career )profile|professional summary|profile summary|summary of qualifications|highlights of qualifications|objective|career objective|profil|resume professionnel|perfil|resumen profesional|个人简介|個人簡介|职业概述|概要)$/u;
+  /^(?:summary|(?:professional |career )profile|professional summary|profile summary|summary of qualifications|(?:professional |career |qualifications? )?highlights(?: of qualifications)?|objective|career objective|profil|resume professionnel|perfil|resumen profesional|个人简介|個人簡介|职业概述|概要)$/u;
 const EDITABLE_BULLET_SECTIONS = [
   /^(?:(?:(?:work|professional|relevant|research|clinical|teaching|volunteer|leadership) )?experience|employment(?: history)?|work history|career history)$/u,
   /^(?:(?:selected|relevant|professional|academic|personal) )?projects?$/u,
-  /^(?:(?:professional|career|qualifications?) highlights|highlights(?: of qualifications)?|achievements|accomplishments)$/u,
+  /^(?:achievements|accomplishments)$/u,
   /^(?:volunteering|volunteer work|community involvement|community service|leadership|activities|extracurricular activities)$/u,
   /^(?:experiences?(?: professionnelles?)?|projets?|benevolat|experiencia(?: laboral| profesional)?|proyectos?|voluntariado)$/u,
   /^(?:工作经历|工作經歷|工作经验|工作經驗|项目经历|項目經歷|志愿服务|志願服務|職歴|職務経歴|プロジェクト)$/u,
@@ -106,6 +106,10 @@ function normalizedSectionTitle(title) {
     .replace(/\\&/g, '&')
     .replace(/\s*\(\d{4}(?:\s*(?:--?|[–—])\s*\d{4})?\)\s*$/, '')
     .normalize('NFKD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+export function isResumeOverviewSection(title) {
+  return SUMMARY_SECTION_RE.test(normalizedSectionTitle(title));
 }
 
 function linkTargets(text) {
