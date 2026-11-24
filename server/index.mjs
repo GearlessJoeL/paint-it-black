@@ -7,6 +7,7 @@ import { buildToolEnv, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
+import { testAgentConnection } from './test-connection.mjs';
 
 function isAllowedOrigin(origin) {
   if (!origin) return true; // Direct local CLI / curl / non-browser client
@@ -131,6 +132,52 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         const forceRefresh = url.searchParams.get('refresh') === '1';
         const health = await service.getHealth({ forceRefresh });
         sendJson(res, 200, health);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/models/local') {
+        const body = await readJsonBody(req, 16 * 1024);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            ['baseUrl', 'apiKey'].some((key) => body[key] !== undefined && typeof body[key] !== 'string')) {
+          throw new Error('Provide a model server URL and optional API key.');
+        }
+        const api = registry.get('api');
+        if (!api?.discoverLocalModels) {
+          sendJson(res, 503, { error: 'Local model discovery is unavailable. Enter a model ID manually.' });
+          return;
+        }
+        const controller = new AbortController();
+        res.once('close', () => controller.abort());
+        const models = await api.discoverLocalModels({
+          baseUrl: body.baseUrl, apiKey: body.apiKey, signal: controller.signal,
+        }).catch((error) => {
+          if (!controller.signal.aborted) throw error;
+          return [];
+        });
+        if (!controller.signal.aborted) sendJson(res, 200, { models });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/test-connection') {
+        const body = await readJsonBody(req, 16 * 1024);
+        const disconnected = new AbortController();
+        res.once('close', () => disconnected.abort());
+        const timeout = AbortSignal.timeout(45_000);
+        const signal = AbortSignal.any([disconnected.signal, timeout]);
+        const onTimeout = () => {
+          if (!res.destroyed && !res.writableEnded) {
+            sendJson(res, 504, { error: 'The connection test timed out. Check that the backend is running and try again.' });
+          }
+        };
+        timeout.addEventListener('abort', onTimeout, { once: true });
+        try {
+          await testAgentConnection(registry, body, signal);
+          if (!signal.aborted) sendJson(res, 200, { ok: true });
+        } catch (error) {
+          if (!signal.aborted) throw error;
+        } finally {
+          timeout.removeEventListener('abort', onTimeout);
+        }
         return;
       }
 

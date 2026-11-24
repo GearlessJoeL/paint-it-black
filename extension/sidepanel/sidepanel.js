@@ -7,20 +7,18 @@ import {
   writePdfToFolder,
 } from './folder-store.js';
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-options.js';
-
-const DEFAULT_SETTINGS = {
-  serverUrl: 'http://127.0.0.1:8787',
-  agentId: 'antigravity',
-  model: '',
-  customModel: '',
-  effort: 'low',
-  apiProvider: 'openai',
-  apiKey: '',
-  apiBaseUrl: '',
-  masterResume: 'auto',
-  autoSaveAs: true,
-  fastMode: true,
-};
+import { discoverLocalModels } from '../local-models.js';
+import { createApiModelPicker } from '../model-picker.js';
+import { testAgentConnection } from '../agent-connection.js';
+import {
+  API_PROVIDER_LABELS,
+  DEFAULT_SETTINGS,
+  getHostedApiSettings,
+  getLocalApiSettings,
+  normalizeServerUrl,
+  saveSettings,
+  settingsWithDefaults,
+} from '../settings-store.js';
 
 const TRACKING_QUERY_PARAMS = new Set([
   'utm_source',
@@ -47,6 +45,7 @@ const TRACKING_QUERY_PARAMS = new Set([
 const state = {
   settings: { ...DEFAULT_SETTINGS },
   health: null,
+  healthCheckId: 0,
   hostWindowId: null,
   sessionKey: crypto.randomUUID(),
   sessionUrl: '',
@@ -56,6 +55,8 @@ const state = {
   companyManual: false,
   jobTitleManual: false,
   folder: null,
+  localModelRequest: null,
+  localModelResult: null,
   activeAbortController: null,
   lastResult: null,
   viewingVersion: null,
@@ -109,33 +110,38 @@ const els = {
   historyList: document.getElementById('history-list'),
 
   settingsDialog: document.getElementById('settings-dialog'),
-  settingsForm: document.getElementById('settings-form'),
+  btnAdvancedSettings: document.getElementById('btn-advanced-settings'),
   agentSelect: document.getElementById('agent-select'),
   cliModelField: document.getElementById('cli-model-field'),
   modelSelect: document.getElementById('model-select'),
   modelDiscoveryHint: document.getElementById('model-discovery-hint'),
-  apiSettingsGroup: document.getElementById('api-settings-group'),
-  apiProviderSelect: document.getElementById('api-provider-select'),
-  apiKeyInput: document.getElementById('api-key-input'),
-  apiKeyHint: document.getElementById('api-key-hint'),
-  apiBaseUrlLabel: document.getElementById('api-base-url-label'),
-  apiBaseUrlInput: document.getElementById('api-base-url-input'),
+  apiModelField: document.getElementById('api-model-field'),
+  apiModelSelect: document.getElementById('api-model-select'),
   apiModelInput: document.getElementById('api-model-input'),
-  apiModelSuggestions: document.getElementById('api-model-suggestions'),
+  apiModelHint: document.getElementById('api-model-hint'),
+  localApiFields: document.getElementById('local-api-fields'),
+  localApiBaseUrl: document.getElementById('local-api-base-url'),
+  localApiKey: document.getElementById('local-api-key'),
+  btnRefreshLocalModels: document.getElementById('btn-refresh-local-models'),
   settingEffort: document.getElementById('setting-effort'),
+  btnTestConnection: document.getElementById('btn-test-connection'),
+  connectionTestStatus: document.getElementById('connection-test-status'),
   selectedFolderName: document.getElementById('selected-folder-name'),
   btnPickFolder: document.getElementById('btn-pick-folder'),
   btnClearFolder: document.getElementById('btn-clear-folder'),
-  autoSaveAs: document.getElementById('auto-save-as'),
-  settingFastMode: document.getElementById('setting-fast-mode'),
-  settingServerUrl: document.getElementById('setting-server-url'),
-  settingRepoPath: document.getElementById('setting-repo-path'),
 
   toast: document.getElementById('app-toast'),
   toastMessage: document.getElementById('toast-message'),
   toastDismiss: document.getElementById('toast-dismiss'),
   srAnnouncer: document.getElementById('sr-announcer'),
 };
+
+const apiModelPicker = createApiModelPicker({
+  select: els.apiModelSelect,
+  input: els.apiModelInput,
+  manual: document.getElementById('api-model-manual'),
+  back: document.getElementById('api-model-back'),
+});
 
 const TITLE_NOISE_RE =
   /\s*[\(\[]\s*(?:remote(?:\s+work)?|hybrid|on[-\s]?site|canada|usa?|uk|toronto|vancouver|montreal|ontario|north\s+america|req(?:uisition)?\s*#?\s*\w+|job\s*id\s*[:#]?\s*\w+|\d{4})[^)\]]*[\)\]]/gi;
@@ -174,10 +180,6 @@ function slugifyClient(raw, fallback, maxLen, { stripCorp = false, stripTitleNoi
     slug = slug.replace(/-+$/g, '');
   }
   return slug || fallback;
-}
-
-function normalizeServerUrl(url) {
-  return String(url || DEFAULT_SETTINGS.serverUrl).trim().replace(/\/+$/, '');
 }
 
 function isMacClient() {
@@ -576,26 +578,11 @@ function renderFolderState() {
 
 async function loadSettings() {
   const stored = await chrome.storage.local.get(['settings', 'cachedHealthAgents']);
-  state.settings = { ...DEFAULT_SETTINGS, ...(stored.settings || {}), masterResume: 'auto' };
+  state.settings = settingsWithDefaults(stored.settings);
   if (!state.health && Array.isArray(stored.cachedHealthAgents) && stored.cachedHealthAgents.length > 0) {
     state.health = { agents: stored.cachedHealthAgents };
     renderAgentsAndModels(stored.cachedHealthAgents);
   }
-  els.autoSaveAs.checked = Boolean(state.settings.autoSaveAs);
-  els.settingServerUrl.value = state.settings.serverUrl;
-  els.settingEffort.value = state.settings.effort || '';
-  els.settingFastMode.checked = Boolean(state.settings.fastMode);
-  els.apiProviderSelect.value = state.settings.apiProvider || 'openai';
-  els.apiKeyInput.value = state.settings.apiKey || '';
-  els.apiBaseUrlInput.value = state.settings.apiBaseUrl || '';
-  els.apiModelInput.value = getSavedApiModel(state.settings);
-
-  renderComposerPills();
-}
-
-async function saveSettings(partial) {
-  state.settings = { ...state.settings, ...partial };
-  await chrome.storage.local.set({ settings: state.settings });
   renderComposerPills();
 }
 
@@ -685,38 +672,107 @@ function updateEffortOptionsForSelection(preferredEffort = els.settingEffort.val
     : 'low';
 }
 
+function isApiSelection(backend) {
+  return backend === 'api' || backend === 'local';
+}
+
+function selectedBackend(settings) {
+  return settings.agentId === 'api' && settings.apiProvider === 'local' ? 'local' : settings.agentId;
+}
+
+function localConnectionDraft() {
+  return {
+    apiProvider: 'local',
+    apiBaseUrl: els.localApiBaseUrl.value.trim().replace(/\/+$/, ''),
+    apiKey: els.localApiKey.value.trim(),
+  };
+}
+
+function validateLocalApiUrl() {
+  const field = els.localApiBaseUrl;
+  const value = field.value.trim();
+  field.setCustomValidity('');
+  if (value) {
+    let url;
+    try { url = new URL(value); } catch { /* Report the same inline error for invalid URLs. */ }
+    if (!url || !['http:', 'https:'].includes(url.protocol) ||
+        url.username || url.password || url.href.includes('?') || url.href.includes('#')) {
+      field.setCustomValidity('Enter an HTTP or HTTPS URL with the local server port.');
+    }
+  }
+  return field.reportValidity();
+}
+
 function renderApiModelOptions(apiAgent) {
-  const provider = els.apiProviderSelect.value || 'openai';
+  const local = els.agentSelect.value === 'local';
+  const provider = local ? 'local' : getHostedApiSettings(state.settings).apiProvider;
   const providerMeta = apiAgent?.providers?.[provider];
-  const envHasKey = Boolean(apiAgent?.envKeys?.[provider]);
-  const envVarName = providerMeta?.envVar || `${provider.toUpperCase()}_API_KEY`;
-
-  els.apiModelSuggestions.replaceChildren(...(providerMeta?.models || []).map(
-    (model) => new Option(model.label || model.id, model.id),
-  ));
-
-  if (provider === 'local') {
-    els.apiKeyInput.placeholder = 'Optional for local endpoints';
-    els.apiKeyHint.textContent = 'Enter a key only if your local server requires one.';
-    els.apiBaseUrlLabel.textContent = 'Local server Base URL';
-    els.apiBaseUrlInput.placeholder = providerMeta?.baseUrl || 'http://127.0.0.1:11434/v1';
+  const providerLabel = API_PROVIDER_LABELS[provider] || provider;
+  const models = local ? state.localModelResult?.models || [] : providerMeta?.models || [];
+  const defaultLabel = local
+    ? (models.length === 1 ? 'Auto (only available model)' : 'Select a model')
+    : 'Provider default';
+  apiModelPicker.setModels(models, defaultLabel);
+  els.btnRefreshLocalModels.disabled = Boolean(state.localModelRequest);
+  if (!local) {
+    els.apiModelHint.textContent = `Choose a ${providerLabel} model or enter its ID.`;
+  } else if (state.localModelRequest) {
+    els.apiModelHint.textContent = 'Loading models from your local server…';
+  } else if (state.localModelResult?.error) {
+    els.apiModelHint.textContent = `${state.localModelResult.error} You can enter a model ID manually.`;
+  } else if (models.length === 1) {
+    els.apiModelHint.textContent = 'One model found on your local server.';
+  } else if (models.length > 0) {
+    els.apiModelHint.textContent = `Choose from ${models.length} models on your server, or enter a model ID.`;
+  } else if (state.localModelResult) {
+    els.apiModelHint.textContent = 'No models listed. Load a model on your local server and try again, or enter its ID.';
   } else {
-    els.apiKeyInput.placeholder = envHasKey ? `Using server ${envVarName}` : 'Enter API key';
-    els.apiKeyHint.textContent = envHasKey
-      ? `Leave blank to use ${envVarName} from the companion.`
-      : 'Stored locally in Chrome and sent to the companion and selected provider.';
-    els.apiBaseUrlLabel.textContent = 'Base URL (optional)';
-    els.apiBaseUrlInput.placeholder = providerMeta?.baseUrl || 'Use provider default';
+    els.apiModelHint.textContent = 'Load models from the URL above, or enter a model ID.';
+  }
+}
+
+function hasChangedApiModelSource(before, after) {
+  return before.apiProvider !== after.apiProvider || before.apiBaseUrl !== after.apiBaseUrl;
+}
+
+function cancelLocalModelRefresh() {
+  state.localModelRequest?.abort();
+  state.localModelRequest = null;
+  state.localModelResult = null;
+}
+
+async function refreshLocalModels() {
+  cancelLocalModelRefresh();
+  if (!els.settingsDialog.open || els.agentSelect.value !== 'local' || !validateLocalApiUrl()) return;
+  const request = new AbortController();
+  state.localModelRequest = request;
+  const { apiBaseUrl, apiKey } = localConnectionDraft();
+  const { serverUrl } = state.settings;
+  const render = () => renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+  render();
+  try {
+    const models = await discoverLocalModels({ serverUrl, baseUrl: apiBaseUrl, apiKey, signal: request.signal });
+    if (state.localModelRequest === request) state.localModelResult = { models };
+  } catch (error) {
+    if (state.localModelRequest === request) state.localModelResult = { error: error.message };
+  } finally {
+    if (state.localModelRequest === request) {
+      state.localModelRequest = null;
+      render();
+    }
   }
 }
 
 function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffort = state.settings.effort) {
   const agents = state.health?.agents || [];
-  const selectedAgent = agents.find((a) => a.id === agentId);
-  const isApi = agentId === 'api';
+  const isApi = isApiSelection(agentId);
+  const local = agentId === 'local';
+  const selectedAgent = agents.find((a) => a.id === (isApi ? 'api' : agentId));
+  els.localApiFields.hidden = !local;
+  els.localApiBaseUrl.disabled = !local;
+  els.localApiKey.disabled = !local;
   els.cliModelField.hidden = isApi;
-  els.apiSettingsGroup.hidden = !isApi;
-  els.apiBaseUrlInput.disabled = !isApi;
+  els.apiModelField.hidden = !isApi;
   if (isApi) {
     renderApiModelOptions(selectedAgent);
     updateEffortOptionsForSelection(preferredEffort);
@@ -781,19 +837,23 @@ function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffor
 
 function renderAgentsAndModels(agents = []) {
   const preserveUiSelection = els.settingsDialog.open;
-  const activeAgentVal = preserveUiSelection ? els.agentSelect.value : state.settings.agentId;
+  const activeAgentVal = preserveUiSelection ? els.agentSelect.value : selectedBackend(state.settings);
   const activeModelVal = preserveUiSelection ? els.modelSelect.value : state.settings.model;
   const activeEffortVal = preserveUiSelection ? els.settingEffort.value : state.settings.effort;
 
   els.agentSelect.replaceChildren();
   for (const agent of agents) {
+    if (agent.id === 'api') {
+      els.agentSelect.append(new Option('Direct API', 'api'), new Option('Local URL', 'local'));
+      continue;
+    }
     const opt = document.createElement('option');
     opt.value = agent.id;
     const tag = agent.installed === false ? ' (not installed)' : '';
     opt.textContent = `${agent.label}${tag}`;
     els.agentSelect.append(opt);
   }
-  if (agents.some((a) => a.id === activeAgentVal)) {
+  if ([...els.agentSelect.options].some((option) => option.value === activeAgentVal)) {
     els.agentSelect.value = activeAgentVal;
   }
   renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', activeModelVal, activeEffortVal);
@@ -813,7 +873,7 @@ function triggerServerWarmup() {
   }).catch(() => {});
 }
 
-async function applyHealthResponse(health) {
+function applyHealthResponse(health) {
   if (!health) {
     state.health = null;
     const envName = isMacClient() ? 'macOS Terminal' : 'WSL';
@@ -826,14 +886,14 @@ async function applyHealthResponse(health) {
   }
 
   state.health = health;
-  els.settingRepoPath.textContent = health.resumeRepoDir || '~/code/resume';
   if (Array.isArray(health.agents) && health.agents.length > 0) {
     renderAgentsAndModels(health.agents);
     const agyAgent = health.agents.find((a) => a.id === 'antigravity');
     if (agyAgent?.models?.length > 0) {
-      await chrome.storage.local.set({ cachedHealthAgents: health.agents }).catch(() => {});
+      chrome.storage.local.set({ cachedHealthAgents: health.agents }).catch(() => {});
     }
   }
+  renderComposerPills();
 
   const activeAgent = health.agents?.find((a) => a.id === state.settings.agentId) || health.agents?.[0];
   if (health.resumeConfigured === false || health.masters?.length === 0) {
@@ -872,7 +932,7 @@ async function applyHealthResponse(health) {
     setConnectionStatus(
       'auth-needed',
       'API key',
-      `Open Settings to paste an API key for ${providerName} (or set ${envVar} on the server).`,
+      `Open Advanced settings to add a ${providerName} API key, or set ${envVar} on the companion.`,
     );
     return false;
   }
@@ -900,6 +960,7 @@ async function applyHealthResponse(health) {
 
 async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } = {}) {
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+  const checkId = ++state.healthCheckId;
   setConnectionStatus('checking', 'Checking…');
 
   const fetchHealth = async () => {
@@ -913,7 +974,7 @@ async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } 
   try {
     health = await fetchHealth();
   } catch {
-    if (allowAutoWake && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
+    if (checkId === state.healthCheckId && allowAutoWake && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
       setConnectionStatus('checking', 'Waking…');
       try {
         const wakeRes = await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' });
@@ -926,11 +987,12 @@ async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } 
     }
   }
 
-  return applyHealthResponse(health);
+  return checkId === state.healthCheckId && applyHealthResponse(health);
 }
 
 async function reconnectLocalClients({ silent = false } = {}) {
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+  const checkId = ++state.healthCheckId;
   els.btnReconnect.disabled = true;
   els.btnReconnect.classList.add('is-spinning');
   setConnectionStatus('checking', 'Reconnecting…');
@@ -960,7 +1022,7 @@ async function reconnectLocalClients({ silent = false } = {}) {
     try {
       health = await callReconnect();
     } catch {
-      if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
+      if (checkId === state.healthCheckId && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
         setConnectionStatus('checking', 'Waking…');
         try {
           const wakeRes = await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' });
@@ -973,7 +1035,8 @@ async function reconnectLocalClients({ silent = false } = {}) {
       }
     }
 
-    const isReady = await applyHealthResponse(health);
+    if (checkId !== state.healthCheckId) return false;
+    const isReady = applyHealthResponse(health);
     if (!silent) {
       if (isReady) {
         showToast(`Reconnected (${getActiveAgentDisplayName()} ready).`, 'success');
@@ -1582,7 +1645,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       focusWindow: intent === 'generate',
     });
 
-    if (els.autoSaveAs.checked && intent === 'generate') {
+    if (state.settings.autoSaveAs && intent === 'generate') {
       await triggerSaveAsDialog(fullDownloadUrl, donePayload.pdfFilename);
     }
   } catch (err) {
@@ -2107,77 +2170,215 @@ function wireEvents() {
     els.historyDialog.returnValue = '';
   });
 
-  const apiDraftFields = [els.apiModelInput, els.apiKeyInput, els.apiBaseUrlInput];
-  const apiDrafts = new Map();
-  let editingProvider = '';
+  const readQuickSettings = () => {
+    const backend = els.agentSelect.value || DEFAULT_SETTINGS.agentId;
+    const isApi = isApiSelection(backend);
+    return {
+      backend,
+      agentId: isApi ? 'api' : backend,
+      model: isApi ? '' : els.modelSelect.value,
+      customModel: isApi ? apiModelPicker.value : '',
+      effort: els.settingEffort.value,
+    };
+  };
+  let initialQuickSettings;
+  let connectionBaselines;
+  let modelDrafts;
+  let editingBackend;
+  let connectionRequest;
+  const setConnectionTestStatus = (message = '', error = false) => {
+    els.connectionTestStatus.textContent = message;
+    els.connectionTestStatus.toggleAttribute('data-error', error);
+  };
+  const resetConnectionTest = () => {
+    connectionRequest?.abort();
+    connectionRequest = null;
+    els.btnTestConnection.disabled = false;
+    setConnectionTestStatus();
+  };
   const openSettings = () => {
-    els.settingServerUrl.value = state.settings.serverUrl;
-    els.settingEffort.value = state.settings.effort || '';
-    els.settingFastMode.checked = Boolean(state.settings.fastMode);
-    els.autoSaveAs.checked = Boolean(state.settings.autoSaveAs);
-    els.apiProviderSelect.value = state.settings.apiProvider || 'openai';
-    editingProvider = els.apiProviderSelect.value;
-    apiDrafts.clear();
-    els.apiKeyInput.value = state.settings.apiKey || '';
-    els.apiBaseUrlInput.value = state.settings.apiBaseUrl || '';
-    els.apiModelInput.value = getSavedApiModel(state.settings);
-    if ([...els.agentSelect.options].some((o) => o.value === state.settings.agentId)) {
-      els.agentSelect.value = state.settings.agentId;
+    connectionBaselines = {
+      api: getHostedApiSettings(state.settings),
+      local: getLocalApiSettings(state.settings),
+    };
+    modelDrafts = {
+      api: connectionBaselines.api.customModel,
+      local: connectionBaselines.local.customModel,
+    };
+    const backend = selectedBackend(state.settings);
+    if ([...els.agentSelect.options].some((o) => o.value === backend)) {
+      els.agentSelect.value = backend;
     }
+    editingBackend = els.agentSelect.value;
+    els.localApiBaseUrl.setCustomValidity('');
+    els.localApiBaseUrl.value = connectionBaselines.local.apiBaseUrl;
+    els.localApiKey.value = connectionBaselines.local.apiKey;
+    apiModelPicker.setValue(modelDrafts[editingBackend]);
     renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', state.settings.model, state.settings.effort);
+    initialQuickSettings = readQuickSettings();
     els.settingsDialog.showModal();
+    void refreshLocalModels();
 
-    const selectedHealth = state.health?.agents?.find((a) => a.id === els.agentSelect.value);
-    if (!state.health || (selectedHealth?.id !== 'api' && !selectedHealth?.models?.length)) {
+    const selectedHealth = state.health?.agents?.find((a) => a.id === (isApiSelection(editingBackend) ? 'api' : editingBackend));
+    if (!state.health || (!isApiSelection(editingBackend) && !selectedHealth?.models?.length)) {
       checkServerHealth({ forceRefresh: true }).catch(() => {});
     }
   };
 
   els.agentSelect.addEventListener('change', () => {
+    if (isApiSelection(editingBackend)) modelDrafts[editingBackend] = apiModelPicker.value;
+    editingBackend = els.agentSelect.value;
+    if (isApiSelection(editingBackend)) apiModelPicker.setValue(modelDrafts[editingBackend]);
     renderModelOptionsForAgent(els.agentSelect.value, '', els.settingEffort.value || 'low');
+    void refreshLocalModels();
   });
+  els.btnRefreshLocalModels.addEventListener('click', refreshLocalModels);
+  for (const field of [els.localApiBaseUrl, els.localApiKey]) {
+    field.addEventListener('input', () => {
+      els.localApiBaseUrl.setCustomValidity('');
+      cancelLocalModelRefresh();
+      renderApiModelOptions();
+      resetConnectionTest();
+    });
+  }
   els.modelSelect.addEventListener('change', () => {
     updateEffortOptionsForSelection(els.settingEffort.value || state.settings.effort || 'low');
-  });
-  els.apiProviderSelect.addEventListener('change', () => {
-    apiDrafts.set(editingProvider, apiDraftFields.map((field) => field.value));
-    editingProvider = els.apiProviderSelect.value;
-    const draft = apiDrafts.get(editingProvider);
-    apiDraftFields.forEach((field, index) => { field.value = draft?.[index] || ''; });
-    renderModelOptionsForAgent('api', '', els.settingEffort.value || 'low');
   });
 
   els.btnOpenSettings.addEventListener('click', openSettings);
   els.btnModelInline.addEventListener('click', openSettings);
+  els.settingsDialog.addEventListener('input', (event) => {
+    if ([els.agentSelect, els.modelSelect, els.apiModelSelect, els.apiModelInput, els.settingEffort].includes(event.target)) {
+      resetConnectionTest();
+    }
+  });
+  els.btnTestConnection.addEventListener('click', async () => {
+    const { backend, agentId, model, customModel, effort } = readQuickSettings();
+    if (backend === 'local' && !validateLocalApiUrl()) return;
+    const { apiProvider, apiKey, apiBaseUrl } = backend === 'local'
+      ? localConnectionDraft() : getHostedApiSettings(state.settings);
+    resetConnectionTest();
+    const request = new AbortController();
+    connectionRequest = request;
+    els.btnTestConnection.disabled = true;
+    setConnectionTestStatus('Testing the selected connection…');
+    try {
+      await testAgentConnection({
+        serverUrl: state.settings.serverUrl, agentId, model: agentId === 'api' ? customModel : model, effort,
+        ...(agentId === 'api' ? { apiProvider, apiKey, apiBaseUrl } : {}),
+        signal: request.signal,
+      });
+      if (connectionRequest === request) setConnectionTestStatus('Connection successful.');
+    } catch (error) {
+      if (connectionRequest === request) setConnectionTestStatus(error.message, true);
+    } finally {
+      if (connectionRequest === request) {
+        connectionRequest = null;
+        els.btnTestConnection.disabled = false;
+      }
+    }
+  });
+  els.btnAdvancedSettings.addEventListener('click', async () => {
+    try {
+      await chrome.runtime.openOptionsPage();
+    } catch {
+      showToast('Could not open Advanced settings.', 'error');
+    }
+  });
 
+  els.settingsDialog.addEventListener('submit', (event) => {
+    if (event.submitter?.value === 'save' && els.agentSelect.value === 'local' && !validateLocalApiUrl()) {
+      event.preventDefault();
+    }
+  });
   els.settingsDialog.addEventListener('close', async () => {
     const val = els.settingsDialog.returnValue;
     els.settingsDialog.returnValue = '';
-    apiDrafts.clear();
+    cancelLocalModelRefresh();
+    resetConnectionTest();
     if (val !== 'save') return;
 
-    const agentId = els.agentSelect.value || 'antigravity';
-    await saveSettings({
-      serverUrl: normalizeServerUrl(els.settingServerUrl.value) || DEFAULT_SETTINGS.serverUrl,
-      agentId,
-      model: agentId === 'api' ? '' : els.modelSelect.value || '',
-      customModel: els.apiModelInput.value.trim(),
-      effort: els.settingEffort.value || '',
-      apiProvider: els.apiProviderSelect.value || 'openai',
-      apiKey: els.apiKeyInput.value.trim(),
-      apiBaseUrl: els.apiBaseUrlInput.value.trim().replace(/\/+$/, ''),
-      autoSaveAs: els.autoSaveAs.checked,
-      fastMode: els.settingFastMode.checked,
-    });
-    showToast('Settings saved.', 'success');
-    await checkServerHealth();
-    triggerServerWarmup();
+    const draft = readQuickSettings();
+    const selectionChanged = draft.backend !== initialQuickSettings.backend;
+    const patch = {};
+    if (selectionChanged) patch.agentId = draft.agentId;
+    if (selectionChanged || draft.model !== initialQuickSettings.model) patch.model = draft.model;
+    if (draft.effort !== initialQuickSettings.effort) patch.effort = draft.effort;
+    const baseline = connectionBaselines[draft.backend];
+    const connectionEdits = {};
+    if (baseline && draft.customModel !== baseline.customModel) connectionEdits.customModel = draft.customModel;
+    if (draft.backend === 'local') {
+      const local = localConnectionDraft();
+      for (const key of ['apiBaseUrl', 'apiKey']) {
+        if (local[key] !== baseline[key]) connectionEdits[key] = local[key];
+      }
+    }
+    let settingsConflict = false;
+    try {
+      await saveSettings((current) => {
+        const hasConnectionEdits = Object.keys(connectionEdits).length > 0;
+        if (!selectionChanged && selectedBackend(current) !== draft.backend &&
+            (Object.keys(patch).length > 0 || hasConnectionEdits)) {
+          settingsConflict = true;
+          return {};
+        }
+        if (!baseline) return patch;
+        const connection = draft.backend === 'local' ? getLocalApiSettings(current) : getHostedApiSettings(current);
+        if (hasConnectionEdits && (hasChangedApiModelSource(baseline, connection) ||
+            (draft.backend === 'local' && baseline.apiKey !== connection.apiKey))) {
+          settingsConflict = true;
+          return {};
+        }
+        if (selectionChanged) patch.apiProvider = connection.apiProvider;
+        return { ...patch, ...connectionEdits };
+      });
+      if (settingsConflict) {
+        showToast('Connection settings changed in another tab. Reopen Settings to review them.', 'info');
+      } else {
+        showToast('Settings saved.', 'success');
+      }
+    } catch {
+      showToast('Could not save settings.', 'error');
+    }
   });
 
   els.toastDismiss.addEventListener('click', () => hideToast(true));
 
-  // Sync revision selection / restore from floating Preview Popup Window
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes.settings) {
+      const previous = state.settings;
+      state.settings = settingsWithDefaults(changes.settings.newValue);
+      if (els.settingsDialog.open) {
+        const previousHosted = getHostedApiSettings(previous);
+        const hosted = getHostedApiSettings(state.settings);
+        const hostedSourceChanged = hasChangedApiModelSource(previousHosted, hosted);
+        if (hostedSourceChanged) {
+          connectionBaselines.api = hosted;
+          modelDrafts.api = hosted.customModel;
+          if (editingBackend === 'api') {
+            apiModelPicker.setValue(hosted.customModel);
+            renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+          }
+        }
+        if (previous.serverUrl !== state.settings.serverUrl ||
+            (editingBackend === 'api' && (hostedSourceChanged || previousHosted.apiKey !== hosted.apiKey))) {
+          resetConnectionTest();
+          if (editingBackend === 'local') void refreshLocalModels();
+        }
+      }
+      renderComposerPills();
+      if (['serverUrl', 'agentId', 'apiProvider', 'apiKey', 'apiBaseUrl', 'setupComplete']
+        .some((key) => previous[key] !== state.settings[key])) {
+        checkServerHealth().then((ready) => {
+          if (ready) triggerServerWarmup();
+        }).catch(() => {});
+      } else if (['model', 'effort'].some((key) => previous[key] !== state.settings[key])) {
+        triggerServerWarmup();
+      }
+      return;
+    }
+
+    // Sync revision selection and restoration from the floating preview.
     if (areaName !== 'session' || !changes.previewSession?.newValue) return;
     const next = changes.previewSession.newValue;
     if (!next.result) return;
