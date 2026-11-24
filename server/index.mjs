@@ -8,7 +8,7 @@ import { createDefaultRegistry } from './agents/registry.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
 import { createResumeLibraryRoutes } from './resume-library-routes.mjs';
-import { testAgentConnection } from './test-connection.mjs';
+import { ConnectionTestError, testAgentConnection } from './test-connection.mjs';
 
 function isAllowedOrigin(origin) {
   if (!origin) return true; // Direct local CLI / curl / non-browser client
@@ -163,14 +163,18 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       }
 
       if (req.method === 'POST' && pathname === '/api/test-connection') {
-        const body = await readJsonBody(req, 16 * 1024);
+        const body = await readJsonBody(req, 16 * 1024).catch(() => null);
+        if (body === null) {
+          if (!res.destroyed) sendJson(res, 400, { error: 'Send valid connection settings and try again.' });
+          return;
+        }
         const disconnected = new AbortController();
         res.once('close', () => disconnected.abort());
         const timeout = AbortSignal.timeout(45_000);
         const signal = AbortSignal.any([disconnected.signal, timeout]);
         const onTimeout = () => {
           if (!res.destroyed && !res.writableEnded) {
-            sendJson(res, 504, { error: 'The connection test timed out. Check that the backend is running and try again.' });
+            sendJson(res, 504, { error: 'The connection test timed out. Try a lower reasoning effort or check that the selected backend is responding.' });
           }
         };
         timeout.addEventListener('abort', onTimeout, { once: true });
@@ -178,7 +182,12 @@ export function createCompanionServer({ config: customConfig, registry: customRe
           await testAgentConnection(registry, body, signal);
           if (!signal.aborted) sendJson(res, 200, { ok: true });
         } catch (error) {
-          if (!signal.aborted) throw error;
+          if (!signal.aborted) {
+            const expected = error instanceof ConnectionTestError;
+            sendJson(res, expected ? 400 : 500, {
+              error: expected ? error.message : 'The companion could not run the connection test. Restart it and try again.',
+            });
+          }
         } finally {
           timeout.removeEventListener('abort', onTimeout);
         }

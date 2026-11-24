@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DirectApiAdapter } from '../agents/api-key.mjs';
+import { AntigravityCliAdapter } from '../agents/antigravity.mjs';
 import { CodexCliAdapter } from '../agents/codex.mjs';
 import { AgentRegistry } from '../agents/registry.mjs';
 import { createCompanionServer } from '../index.mjs';
@@ -149,4 +150,81 @@ if (args.join(' ') === 'mcp list --json -c features.plugins=false') {
   ]) {
     assert.ok(args.includes(flag), flag);
   }
+});
+
+test('Antigravity connects with its selected effort using supported settings and blocks configured hooks', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-agy-test-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const binaryPath = path.join(home, 'agy');
+  const invocation = path.join(home, 'invocation.json');
+  const plugins = path.join(home, 'plugins.json');
+  await fs.writeFile(plugins, '[]');
+  await fs.writeFile(binaryPath, `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'models') {
+  console.log('gemini-4-hydrogen-xhigh  Gemini 4 Hydrogen (Extra High)');
+} else if (args.join(' ') === 'plugin list --json') {
+  console.log(fs.readFileSync(process.env.TEST_PLUGINS, 'utf8'));
+} else {
+  fs.writeFileSync(process.env.TEST_INVOCATION, JSON.stringify(args));
+  const model = args[args.indexOf('--model') + 1];
+  const options = JSON.parse(args[args.indexOf('--settings') + 1]);
+  if ('hooks' in options || model === 'incompatible-cli') {
+    console.error('Error: --settings: unknown setting "hooks"; private settings output');
+    process.exitCode = 1;
+  } else {
+    const result = { status: 'SUCCESS', structured_output: { ok: true } };
+    if (model === 'missing-model') {
+      result.status = 'ERROR';
+      result.error = 'invalid model selection: private server path and key';
+    }
+    if (model === 'failed-exit') process.exitCode = 1;
+    console.log(JSON.stringify({ event: 'result', result }));
+  }
+}
+`, { mode: 0o755 });
+
+  const adapter = new AntigravityCliAdapter({
+    binaryPath,
+    env: { ...process.env, HOME: home, TEST_INVOCATION: invocation, TEST_PLUGINS: plugins },
+  });
+  const connect = await connectRoute(t, adapter);
+  const settings = { agentId: 'antigravity', model: 'gemini-4-hydrogen', effort: 'xhigh' };
+  async function rejected(selection, expected) {
+    const response = await connect(selection);
+    assert.equal(response.status, 400);
+    const { error } = await response.json();
+    assert.match(error, expected);
+    assert.doesNotMatch(error, /private|missing-model|incompatible-cli|failed-exit/i);
+  }
+
+  const response = await connect(settings);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  const args = JSON.parse(await fs.readFile(invocation, 'utf8'));
+  const options = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-hydrogen-xhigh');
+  assert.ok(args.includes('--sandbox'));
+  assert.ok(args.includes('--disable-slash-commands'));
+  assert.equal(options.toolPermission, 'strict');
+  assert.ok(options.permissions.deny.includes('mcp(*)'));
+  assert.equal(Object.hasOwn(options, 'hooks'), false);
+
+  await rejected({ ...settings, model: 'incompatible-cli' }, /Update Paint It Black and Antigravity CLI/);
+  await rejected({ ...settings, model: 'missing-model' }, /Reconnect to refresh the model list/);
+  await rejected({ ...settings, model: 'failed-exit' }, /could not complete the test/);
+  await fs.unlink(invocation);
+
+  const hooksDir = path.join(home, '.gemini', 'config');
+  await fs.mkdir(hooksDir, { recursive: true });
+  const hookFile = path.join(hooksDir, 'hooks.json');
+  await fs.writeFile(hookFile, JSON.stringify({ example: { SessionStart: [{ command: 'private' }] } }));
+  await rejected(settings, /Turn them off in Antigravity’s Hooks panel/);
+  await fs.writeFile(hookFile, JSON.stringify({ example: { enabled: false } }));
+  await fs.writeFile(plugins, JSON.stringify([{ enabled: true, hooks: ['private'] }]));
+  await rejected(settings, /Disable that plugin/);
+  await assert.rejects(fs.access(invocation), { code: 'ENOENT' });
+  await fs.writeFile(plugins, JSON.stringify([{ enabled: false, hooks: ['private'] }, { enabled: true }]));
+  assert.equal((await connect(settings)).status, 200);
 });
