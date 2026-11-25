@@ -4,11 +4,14 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
 import { ResumeLibrary } from './resume-library.mjs';
+import { createResumeEditor, RESUME_EDITOR_ORIGIN } from './resume-editor.mjs';
 import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mjs';
 import { resumeItemId } from './resume-workspaces.mjs';
 import { TailorService } from './tailor-service.mjs';
 
 const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|delete|pdf|tex)$/;
+const DETAILS_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})$/;
+const EDITOR_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/editor(?:\/(render|save))?$/;
 const VERSION_RESTORE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/revisions\/(\d+)\/restore$/;
 const TAILOR_METHODS = {
   '/api/chat': 'runChatTurn', '/api/regenerate': 'runRegenerateJob', '/api/tailor': 'runTailorJob',
@@ -18,13 +21,27 @@ function fail(statusCode, message) {
   throw Object.assign(new Error(message), { statusCode });
 }
 
+function requireEditorRequest(req) {
+  if (req.headers.origin !== RESUME_EDITOR_ORIGIN) fail(403, 'Open the TeX editor in Paint It Black.');
+  if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+    fail(415, 'Send editor requests as JSON.');
+  }
+}
+
 function presentDraft(draft, workspace) {
   if (!draft?.folderSlug) return draft;
   const resumeId = resumeItemId('draft', workspace, draft.folderSlug);
-  const downloadUrl = `/api/resumes/${resumeId}/pdf`;
+  const directory = `/api/resumes/${resumeId}`;
+  const hasPdf = draft.hasPdf !== false;
+  const hasTex = draft.hasTex !== false;
+  const downloadUrl = hasPdf ? `${directory}/pdf` : null;
+  const texUrl = hasTex ? `${directory}/tex` : null;
   return {
-    ...draft, resumeId, downloadUrl, tailoredDownloadUrl: downloadUrl,
-    revisions: (draft.revisions || []).map((revision) => ({ ...revision, pdfUrl: `${downloadUrl}?version=${revision.version}` })),
+    ...draft, resumeId, downloadUrl, tailoredDownloadUrl: downloadUrl, texUrl, hasPdf, hasTex,
+    activePdfUrl: downloadUrl, activeTexUrl: texUrl, activeHasPdf: hasPdf, activeHasTex: hasTex,
+    revisions: (draft.revisions || []).map((revision) => ({
+      ...revision, ...archivedFiles(resumeId, { pdf: revision.hasPdf !== false, tex: revision.hasTex !== false }, revision.version),
+    })),
   };
 }
 
@@ -90,7 +107,7 @@ async function sendAsset(res, asset, type, inline) {
   }
 }
 
-export function createResumeLibraryRoutes({ config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody }) {
+export function createResumeLibraryRoutes({ config, registry, service, experienceLibrary, resumeSetup, manualTexCompiler, sendJson, readJsonBody }) {
   const library = new ResumeLibrary({ config, activateMaster: (item) =>
     activateResumeMaster(config, item.workspace, { filename: item.masterFilename }) });
   const activeWorkspaces = new Set();
@@ -137,6 +154,33 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       await file.close();
     }
   }
+
+  const editor = createResumeEditor({
+    compiler: manualTexCompiler, library, experienceLibrary, readExperienceMaster,
+    async readSource(asset) {
+      const { file, size } = await openAsset(asset);
+      try {
+        if (size > MAX_RESUME_UPLOAD_BYTES) fail(413, 'This TeX source is too large to display.');
+        const bytes = Buffer.alloc(size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
+        }
+        if (offset !== size) fail(409, 'The TeX source changed while it was being read.', 'RESUME_VERSION_CONFLICT');
+        return bytes.subarray(0, size);
+      } finally {
+        await file.close();
+      }
+    },
+    publish(resumeId, save) {
+      return inWorkspace(resumeId, async (item, workspace) => {
+        if (item?.kind !== 'draft' || !item.canLoad) fail(409, 'This draft is no longer editable.');
+        return presentDraft(await save(await scopedService(workspace), item), workspace);
+      });
+    },
+  });
 
   async function loadArchive(item, requestedVersion) {
     const version = archivedVersion(requestedVersion);
@@ -223,6 +267,30 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       return true;
     }
 
+    const details = DETAILS_ROUTE.exec(url.pathname);
+    if (req.method === 'POST' && details) {
+      requireEditorRequest(req);
+      const body = await readJsonBody(req, 16 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid resume details request.');
+      const item = await library.lookup(details[1]);
+      if (!item || !['draft', 'legacy'].includes(item.kind)) fail(404, 'This archived resume is unavailable.');
+      sendJson(res, 200, await loadArchive(item, archivedVersion(body.version)));
+      return true;
+    }
+
+    const edit = EDITOR_ROUTE.exec(url.pathname);
+    if (req.method === 'POST' && edit) {
+      requireEditorRequest(req);
+      const [ , resumeId, operation ] = edit;
+      const body = await readJsonBody(req, operation === 'render' ? 4 * 1024 * 1024 : 16 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid editor request.');
+      const abort = new AbortController();
+      res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+      const result = await editor[operation || 'read'](resumeId, body, abort.signal);
+      if (!res.destroyed) sendJson(res, 200, result);
+      return true;
+    }
+
     const restore = VERSION_RESTORE_ROUTE.exec(url.pathname);
     const action = ACTION_ROUTE.exec(url.pathname);
     if (req.method === 'GET' && action && ['pdf', 'tex'].includes(action[2])) {
@@ -256,14 +324,27 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     fail(404, 'Resume library route not found.');
   }
 
-  async function runJob(pathname, body, options) {
+  async function inWorkspace(resumeId, task) {
     if (mutatingLibrary) fail(409, 'Wait for the resume library operation to finish.');
     pendingJobs += 1;
     let workspace;
     let reserved = false;
     try {
-      if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid resume request.');
-      const item = body.resumeId ? await library.lookup(body.resumeId) : null;
+      const item = resumeId ? await library.lookup(resumeId) : null;
+      workspace = item?.workspace || await fs.realpath(config.resumeRepoDir).catch(() => path.resolve(config.resumeRepoDir));
+      if (activeWorkspaces.has(workspace)) fail(409, 'A resume operation is already running in this workspace.');
+      activeWorkspaces.add(workspace);
+      reserved = true;
+      return await task(item, workspace);
+    } finally {
+      if (reserved) activeWorkspaces.delete(workspace);
+      pendingJobs -= 1;
+    }
+  }
+
+  async function runJob(pathname, body, options) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid resume request.');
+    return inWorkspace(body.resumeId, async (item, workspace) => {
       if (body.resumeId && (!item?.canLoad || !['draft', 'master'].includes(item.kind))) {
         fail(409, 'The selected resume source is unavailable. Load it again from Resumes.');
       }
@@ -271,24 +352,17 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
           !listMasterResumes(config.resumeRepoDir).some(({ filename }) => filename === config.resumeMasterFilename)) {
         fail(409, 'The active master is unavailable. Choose another resume.');
       }
-      workspace = item?.workspace || await fs.realpath(config.resumeRepoDir).catch(() => path.resolve(config.resumeRepoDir));
-      if (activeWorkspaces.has(workspace)) fail(409, 'A resume operation is already running in this workspace.');
-      activeWorkspaces.add(workspace);
-      reserved = true;
       const request = item ? { ...body, masterResume: item.masterFilename,
         folderSlug: item.kind === 'draft' ? item.folderSlug : '' } : body;
       const tailor = item ? await scopedService(workspace) : service;
-      return await tailor[TAILOR_METHODS[pathname]](request, {
+      return tailor[TAILOR_METHODS[pathname]](request, {
         signal: options.signal,
         emit: (event, payload) => options.emit(event, event === 'done' ? presentDraft(payload, workspace) : payload),
       });
-    } finally {
-      if (reserved) activeWorkspaces.delete(workspace);
-      pendingJobs -= 1;
-    }
+    });
   }
 
-  return { handle, runJob, readExperienceMaster, withLibraryMutation: exclusive,
+  return { handle, runJob, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
     importResume: (body) => exclusive(() => importResume(body)),
     restoreRevision: (slug, version) => exclusive(() => service.restoreRevision(slug, version)) };
 }
