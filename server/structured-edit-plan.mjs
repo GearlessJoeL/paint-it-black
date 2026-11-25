@@ -90,6 +90,7 @@ export function prepareStructuredEdit({ tex, masterTex, revisionId, userTurns, p
     id: target.id,
     operation: target.operation,
     textKind: target.textKind,
+    ...(target.roleId && { roleId: target.roleId }),
     label: privacy.sanitizeText([target.section, roleLabel(target.role)].filter(Boolean).join(' · ')),
     text: privacy.sanitizeText(target.text),
   }));
