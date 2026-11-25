@@ -1458,11 +1458,165 @@ function appendSaveExperience(container, outcome) {
   container.append(button, feedback);
 }
 
-function appendEditOutcomes(container, msg) {
-  const outcomes = msg.editOutcomes;
-  if (!Array.isArray(outcomes) || !outcomes.length) return;
+function draftFeedback(text, { preserveDraft = false } = {}) {
+  if (state.activeAbortController || editorRestriction()) return;
+  const draft = els.chatInput.value;
+  const trimmed = draft.trimEnd();
+  const suggestion = text.trimEnd();
+  const alreadyDrafted = trimmed === suggestion || trimmed.endsWith(`\n${suggestion}`);
+  if (!alreadyDrafted && (!preserveDraft || !trimmed)) {
+    els.chatInput.value = draft ? `${draft}${draft.endsWith('\n') ? '' : '\n'}${text}` : text;
+    els.chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  els.chatInput.focus();
+  els.chatInput.setSelectionRange(els.chatInput.value.length, els.chatInput.value.length);
+}
+
+async function applyDraftResult(donePayload, baseUrl, { mySessionToken = state.sessionToken, intent = 'edit', existingMessage = null } = {}) {
+  if (!sameDraftIdentity(state.lastResult, donePayload) || currentResumeServerUrl() !== baseUrl ||
+      compareDraftRevisions(donePayload, state.lastResult) >= 0) {
+    state.lastResult = donePayload;
+    state.resumeId = donePayload.resumeId || '';
+    state.resumeServerUrl = baseUrl;
+    state.viewingVersion = activeDraftVersion(donePayload);
+  }
+
+  if (donePayload.companyName) {
+    els.companyInput.value = donePayload.companyName;
+  }
+  if (donePayload.jobTitle) {
+    els.jobTitleInput.value = donePayload.jobTitle;
+  }
+  state.companyManual = false;
+  state.jobTitleManual = false;
+  updateJobDisplay();
+  renderActiveDraftStrip();
+  if (state.inlineResumeOpen) void renderInlineResumePreview();
+
+  const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, activeDraftVersion(donePayload))}`;
+  if (state.folder?.handle && state.folder.permission === 'granted') {
+    try {
+      await savePdfToSelectedFolder(fullDownloadUrl, donePayload.pdfFilename, { interactive: false });
+    } catch {
+      // non-fatal; user can still click Save PDF
+    }
+  }
+
+  if (state.sessionToken !== mySessionToken) return;
+
+  const summaryText =
+    donePayload.reply ||
+    (donePayload.changeSummary?.length
+      ? donePayload.changeSummary.map((c) => `- ${c}`).join('\n')
+      : donePayload.editOutcomes?.length ? '' : `Generated \`${donePayload.pdfFilename}\` (${donePayload.pageCount ?? 1} page).`);
+
+  if (existingMessage) {
+    existingMessage.intent = intent;
+    existingMessage.text = summaryText;
+    existingMessage.result = donePayload;
+    existingMessage.editOutcomes = donePayload.editOutcomes;
+    existingMessage.missingKeywords = donePayload.missingKeywords || [];
+    existingMessage.impactGaps = donePayload.impactGaps || [];
+    delete existingMessage.confirmToken;
+  } else {
+    state.messages.push({
+      role: 'assistant',
+      intent,
+      text: summaryText,
+      result: donePayload,
+      editOutcomes: donePayload.editOutcomes,
+      missingKeywords: donePayload.missingKeywords || [],
+      impactGaps: donePayload.impactGaps || [],
+    });
+  }
+  renderChatThread();
+  await persistActiveSession();
+  if (state.sessionToken !== mySessionToken) return;
+
+  await publishPreviewSession({
+    viewingVersion: state.viewingVersion,
+    status: 'ready',
+    progress: 100,
+    statusMessage: '',
+    bumpNonce: true,
+    openWindow: !state.browsingResumes && !state.inlineResumeOpen,
+    focusWindow: intent === 'generate',
+  });
+
+  if (state.settings.autoSaveAs && intent === 'generate' && !state.browsingResumes) {
+    await triggerSaveAsDialog(fullDownloadUrl, donePayload.pdfFilename);
+  }
+}
+
+function appendConfirmEditAction(container, msg) {
+  const token = msg.confirmToken;
+  if (!token || msg.intent !== 'confirm') return;
+  const actions = document.createElement('div');
+  actions.className = 'msg-edit-confirm';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-primary btn-xs';
+  button.textContent = 'Apply to resume';
+  button.disabled = Boolean(state.activeAbortController || editorRestriction());
+  const feedback = document.createElement('p');
+  feedback.setAttribute('role', 'status');
+
+  button.addEventListener('click', async () => {
+    if (button.disabled || state.activeAbortController || editorRestriction()) return;
+    const mySessionToken = state.sessionToken;
+    const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+    button.disabled = true;
+    feedback.textContent = 'Compiling and saving…';
+    try {
+      const response = await fetch(`${baseUrl}/api/chat/confirm-edit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'omit',
+        redirect: 'error',
+        body: JSON.stringify({ token, sessionKey: state.sessionKey }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      const data = await response.json().catch(() => null);
+      if (state.sessionToken !== mySessionToken) return;
+      if (response.status === 409) {
+        feedback.textContent = data?.error || 'This edit preview expired or the resume changed. Send your edit request again.';
+        delete msg.confirmToken;
+        return;
+      }
+      if (!response.ok || !data) throw new Error(data?.error || 'Apply failed');
+      if (data.clarify) {
+        msg.intent = 'clarify';
+        msg.text = data.clarify.reply || '';
+        msg.editOutcomes = data.clarify.editOutcomes || [];
+        delete msg.confirmToken;
+        renderChatThread();
+        await persistActiveSession();
+        return;
+      }
+      if (!data.ok || !data.result) throw new Error('Apply failed');
+      await applyDraftResult(data.result, baseUrl, {
+        mySessionToken,
+        intent: data.result.intent || 'edit',
+        existingMessage: msg,
+      });
+    } catch (error) {
+      feedback.textContent = error?.message || 'Could not apply the edit. Try again.';
+      button.disabled = Boolean(state.activeAbortController || editorRestriction());
+    }
+  });
+  actions.append(button, feedback);
+  container.append(actions);
+}
+
+function appendEditOutcomes(container, msg, outcomes) {
+  if (!outcomes.length) return;
   const canReply = msg === state.messages.at(-1);
-  const statusLabels = { applied: 'Applied', rejected: 'Not applied', needs_clarification: 'Needs clarification' };
+  const statusLabels = {
+    applied: 'Applied',
+    rejected: 'Not applied',
+    needs_clarification: 'Needs clarification',
+    needs_confirm: 'Ready to apply',
+  };
   const list = document.createElement('ul');
   list.className = 'msg-edit-outcomes';
   list.setAttribute('aria-label', 'Edit outcomes');
@@ -1482,7 +1636,7 @@ function appendEditOutcomes(container, msg) {
     if (target.textContent && !(msg.intent === 'clarify' && target.textContent === 'Resume')) heading.append(target);
     if (heading.childElementCount) row.append(heading);
 
-    const appliedWording = outcome.status === 'applied' ? outcome.text : '';
+    const appliedWording = outcome.status === 'applied' || outcome.status === 'needs_confirm' ? outcome.text : '';
     for (const detail of new Set([outcome.message, outcome.question, appliedWording])) {
       if (typeof detail !== 'string' || !detail.trim() || detail === msg.text) continue;
       const paragraph = document.createElement('p');
@@ -1490,28 +1644,26 @@ function appendEditOutcomes(container, msg) {
       row.append(paragraph);
     }
 
-    if (canReply && outcome.status === 'needs_clarification' && Array.isArray(outcome.choices)) {
+    if (canReply && outcome.status === 'needs_clarification') {
       const choices = document.createElement('div');
       choices.className = 'msg-edit-choices';
-      for (const choice of outcome.choices) {
-        const reply = choice?.text;
-        if (typeof reply !== 'string' || !reply.trim()) continue;
+      const appendChoice = (label, reply, options) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'btn btn-secondary btn-xs';
         button.disabled = Boolean(state.activeAbortController || editorRestriction());
-        button.textContent = typeof choice?.label === 'string' ? choice.label : reply;
-        button.addEventListener('click', () => {
-          if (state.activeAbortController || editorRestriction()) return;
-          const draft = els.chatInput.value.trimEnd();
-          if (draft !== reply && !draft.endsWith(`\n${reply}`)) {
-            els.chatInput.value = draft ? `${draft}\n${reply}` : reply;
-          }
-          els.chatInput.focus();
-          els.chatInput.setSelectionRange(els.chatInput.value.length, els.chatInput.value.length);
-          els.chatInput.dispatchEvent(new Event('input', { bubbles: true }));
-        });
+        button.textContent = label;
+        button.addEventListener('click', () => draftFeedback(reply, options));
         choices.append(button);
+      };
+      for (const choice of Array.isArray(outcome.choices) ? outcome.choices : []) {
+        const reply = choice?.text;
+        if (typeof reply !== 'string' || !reply.trim()) continue;
+        appendChoice(typeof choice.label === 'string' && choice.label.trim() ? choice.label : reply, reply);
+      }
+      if (outcome.kind === 'layout') {
+        appendChoice('Edit feedback', 'Please retry my last edit. Keep the new facts and shorten the wording to fit one page.',
+          { preserveDraft: true });
       }
       if (choices.childElementCount) row.append(choices);
     }
@@ -1521,6 +1673,7 @@ function appendEditOutcomes(container, msg) {
     if (row.childElementCount) list.append(row);
   }
   if (list.childElementCount) container.append(list);
+  appendConfirmEditAction(container, msg);
 }
 
 function createMessageElement(msg) {
@@ -1532,6 +1685,11 @@ function createMessageElement(msg) {
     return wrap;
   }
 
+  const outcomes = Array.isArray(msg.editOutcomes) ? msg.editOutcomes : [];
+  const hasLayoutOutcome = outcomes.some((outcome) => outcome?.kind === 'layout');
+  const legacyOverflow = msg.intent === 'clarify' && !hasLayoutOutcome &&
+    msg.text === 'The added text does not fit on one page. Choose an existing bullet to shorten or ask for a shorter addition.';
+
   if (msg.intent) {
     const header = document.createElement('div');
     header.className = 'msg-header';
@@ -1542,8 +1700,10 @@ function createMessageElement(msg) {
     badge.className = 'msg-intent';
     badge.dataset.intent = msg.intent;
     if (msg.intent === 'qa') badge.textContent = 'Q&A';
-    else if (msg.intent === 'clarify') badge.textContent = 'Needs clarification';
-    else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
+    else if (msg.intent === 'confirm') badge.textContent = 'Review edit';
+    else if (msg.intent === 'clarify') {
+      badge.textContent = hasLayoutOutcome || legacyOverflow ? 'Doesn’t fit one page' : 'Needs clarification';
+    } else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'generate') badge.textContent = `Generated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'error') {
       badge.textContent = msg.errorCode === 'RESUME_EDITS_REJECTED' ? 'Edit not applied' : 'Error';
@@ -1559,7 +1719,7 @@ function createMessageElement(msg) {
     renderFormattedText(body, msg.text);
     wrap.append(body);
   }
-  appendEditOutcomes(wrap, msg);
+  appendEditOutcomes(wrap, msg, legacyOverflow ? [...outcomes, { kind: 'layout', status: 'needs_clarification' }] : outcomes);
 
   if (Array.isArray(msg.missingKeywords) && msg.missingKeywords.length > 0) {
     const gaps = document.createElement('p');
@@ -1919,16 +2079,17 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
 
     progressHandle.remove();
 
-    // Answers and clarification requests leave the current draft in place.
+    // Answers, confirmation previews, and clarification requests leave the current draft in place.
     if (chatPayload) {
       if (notifyPopup && state.lastResult) {
         await publishPreviewSession({ status: 'ready', progress: 100, statusMessage: '' });
       }
       state.messages.push({
         role: 'assistant',
-        intent: chatPayload.intent === 'clarify' ? 'clarify' : 'qa',
+        intent: ['clarify', 'confirm'].includes(chatPayload.intent) ? chatPayload.intent : 'qa',
         text: chatPayload.reply || '',
         editOutcomes: chatPayload.editOutcomes,
+        ...(chatPayload.confirmToken ? { confirmToken: chatPayload.confirmToken } : {}),
       });
       renderChatThread();
       await persistActiveSession();
@@ -1940,71 +2101,8 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       throw new Error('Server stream closed without returning a result.');
     }
 
-    if (!sameDraftIdentity(state.lastResult, donePayload) || currentResumeServerUrl() !== baseUrl ||
-        compareDraftRevisions(donePayload, state.lastResult) >= 0) {
-      state.lastResult = donePayload;
-      state.resumeId = donePayload.resumeId || '';
-      state.resumeServerUrl = baseUrl;
-      state.viewingVersion = activeDraftVersion(donePayload);
-    }
-
-    if (donePayload.companyName) {
-      els.companyInput.value = donePayload.companyName;
-    }
-    if (donePayload.jobTitle) {
-      els.jobTitleInput.value = donePayload.jobTitle;
-    }
-    state.companyManual = false;
-    state.jobTitleManual = false;
-    updateJobDisplay();
-    renderActiveDraftStrip();
-    if (state.inlineResumeOpen) void renderInlineResumePreview();
-
-    const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, activeDraftVersion(donePayload))}`;
-    if (state.folder?.handle && state.folder.permission === 'granted') {
-      try {
-        await savePdfToSelectedFolder(fullDownloadUrl, donePayload.pdfFilename, { interactive: false });
-      } catch {
-        // non-fatal; user can still click Save PDF
-      }
-    }
-
-    if (state.sessionToken !== mySessionToken) return;
-
     const intent = donePayload.intent || (endpoint === '/api/tailor' ? 'generate' : 'edit');
-    const summaryText =
-      donePayload.reply ||
-      (donePayload.changeSummary?.length
-        ? donePayload.changeSummary.map((c) => `- ${c}`).join('\n')
-        : donePayload.editOutcomes?.length ? '' : `Generated \`${donePayload.pdfFilename}\` (${donePayload.pageCount ?? 1} page).`);
-
-    state.messages.push({
-      role: 'assistant',
-      intent,
-      text: summaryText,
-      result: donePayload,
-      editOutcomes: donePayload.editOutcomes,
-      missingKeywords: donePayload.missingKeywords || [],
-      impactGaps: donePayload.impactGaps || [],
-    });
-    renderChatThread();
-    await persistActiveSession();
-    if (state.sessionToken !== mySessionToken) return;
-
-    // Open or live-refresh floating preview window while leaving sidebar open
-    await publishPreviewSession({
-      viewingVersion: state.viewingVersion,
-      status: 'ready',
-      progress: 100,
-      statusMessage: '',
-      bumpNonce: true,
-      openWindow: !state.browsingResumes && !state.inlineResumeOpen,
-      focusWindow: intent === 'generate',
-    });
-
-    if (state.settings.autoSaveAs && intent === 'generate' && !state.browsingResumes) {
-      await triggerSaveAsDialog(fullDownloadUrl, donePayload.pdfFilename);
-    }
+    await applyDraftResult(donePayload, baseUrl, { mySessionToken, intent });
   } catch (err) {
     progressHandle.remove();
     if (state.sessionToken !== mySessionToken) return;

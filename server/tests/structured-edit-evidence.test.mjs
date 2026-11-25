@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateEditEvidence } from '../structured-edit-evidence.mjs';
+import { equivalentEditClaim, evaluateVerifiedEdit, prepareVerifiedEdit, validateEditEvidence } from '../structured-edit-evidence.mjs';
 
 function source(id, text, kind = 'resume', roleId) {
   return { id, text, kind, roleId };
@@ -8,6 +8,10 @@ function source(id, text, kind = 'resume', roleId) {
 
 function check(text, sources, facts, options = {}) {
   return validateEditEvidence({ text, sources, facts, ...options });
+}
+
+function evaluate(text, sources, facts, options = {}) {
+  return evaluateVerifiedEdit({ text, sources, facts, ...options });
 }
 
 function fact(source, claim, quote = source.text) {
@@ -22,13 +26,15 @@ test('validates an exact volunteered source and keeps English duration, role and
   for (const unsupported of [
     claim.replace('two years', '2+ years'),
     claim.replace('two years', 'three years'),
-    claim.replace('research assistant', 'senior researcher'),
-    claim.replace('and OCR', 'OCR, and SQL'),
-  ]) assert.match(check(unsupported, [statement], [fact(statement, unsupported, wording)]), /scope|quantities/);
+  ]) assert.equal(evaluate(unsupported, [statement], [fact(statement, unsupported, wording)]).status, 'rejected');
+  assert.equal(evaluate(claim.replace('research assistant', 'senior researcher'), [statement],
+    [fact(statement, claim.replace('research assistant', 'senior researcher'), wording)]).status, 'needs_confirm');
+  assert.equal(evaluate(claim.replace('and OCR', 'OCR, and SQL'), [statement],
+    [fact(statement, claim.replace('and OCR', 'OCR, and SQL'), wording)]).status, 'needs_confirm');
 
   const bound = source('bounded', 'I used OCR for more than two years.', 'user');
   assert.equal(check('Used OCR for over 2 years.', [bound], [fact(bound, 'Used OCR for over 2 years.')]), null);
-  assert.ok(check('Used OCR for 2 years.', [bound], [fact(bound, 'Used OCR for 2 years.')]));
+  assert.equal(evaluate('Used OCR for 2 years.', [bound], [fact(bound, 'Used OCR for 2 years.')]).status, 'rejected');
 });
 
 test('allows bounded ordinary rewrites and requires coverage for every added clause', () => {
@@ -44,19 +50,27 @@ test('allows bounded ordinary rewrites and requires coverage for every added cla
   assert.ok(check(first, [tests, tests], [fact(tests, first)]));
 });
 
-test('prunes a bounded check-detail adjunct and filler without moving qualifiers or quantities', () => {
+test('one-page shortening keeps qualifiers, quantities, and distinct actions', () => {
+  const original = 'Used Terraform in order to initialize Kubernetes resources.';
+  assert.ok(equivalentEditClaim(original, 'Initialized Kubernetes resources with Terraform.'));
+  assert.ok(!equivalentEditClaim(original, 'Initialized 10 Kubernetes resources with Terraform.'));
+  assert.ok(!equivalentEditClaim(original, 'Used Terraform primarily to initialize Kubernetes resources.'));
+  assert.ok(!equivalentEditClaim(original, 'Monitored Kubernetes resources with Terraform.'));
+});
+
+test('preserves scope qualifiers while allowing concise ordinary rewrites', () => {
   const original = source('checks', 'Built an OCR pipeline with version/permission checks for municipal forms.');
   const shortened = 'Built an OCR pipeline for municipal forms.';
   assert.equal(check(shortened, [original], [fact(original, shortened)]), null);
   const qualified = source('scope', 'Built an OCR pipeline with validation checks for a prototype.');
-  assert.ok(check('Built an OCR pipeline.', [qualified], [fact(qualified, 'Built an OCR pipeline.')]));
+  assert.equal(evaluate('Built an OCR pipeline.', [qualified], [fact(qualified, 'Built an OCR pipeline.')]).status, 'rejected');
   const timed = source('duration', 'Built an OCR pipeline with validation checks for 2 years.');
-  const displaced = 'Built an OCR pipeline for 2 years.';
-  assert.ok(check(displaced, [timed], [fact(timed, displaced)]));
+  const conciseTimed = 'Built an OCR pipeline for 2 years.';
+  assert.equal(check(conciseTimed, [timed], [fact(timed, conciseTimed)]), null);
   const user = source('filler', 'At the lab, I also built OCR pipelines using CNNs for 2 years.', 'user', 'lab');
   const concise = 'Built OCR pipelines using CNNs for 2 years.';
   assert.equal(check(concise, [user], [fact(user, concise)], { targetRoleId: 'lab' }), null);
-  assert.ok(check(concise, [user], [fact(user, concise)], { targetRoleId: 'another' }));
+  assert.equal(evaluate(concise, [user], [fact(user, concise)], { targetRoleId: 'another' }).status, 'rejected');
 });
 
 test('supports reordered role and duration headings, hyphenated tenure, and precise tenure requests', () => {
@@ -101,21 +115,22 @@ test('combines an existing role bullet and an explicitly volunteered tool fact a
     'Initialized various resources with Pulumi']) {
     const text = `${original.text} ${wording}.`;
     assert.equal(check(text, [original, user], [fact(original, original.text), fact(user, wording, usage)], options), null);
-    assert.ok(check(text, [original, user], [fact(original, original.text), fact(user, wording, usage)],
-      { ...options, targetRoleId: 'other-role' }));
+    assert.equal(evaluate(text, [original, user], [fact(original, original.text), fact(user, wording, usage)],
+      { ...options, targetRoleId: 'other-role' }).status, 'rejected');
   }
-  for (const wording of ['Initialized 10 resources using Pulumi', 'Initialized production resources using Pulumi',
-    'Initialized PostgreSQL databases using Pulumi', 'Initialized resources using Terraform',
-    'Migrated resources using Pulumi', 'Deployed an internal reporting service using Pulumi']) {
-    assert.ok(check(wording, [original, user], [fact(user, wording, usage)], options), wording);
+  assert.equal(evaluate('Initialized 10 resources using Pulumi', [original, user],
+    [fact(user, 'Initialized 10 resources using Pulumi', usage)], options).status, 'rejected');
+  for (const flagged of ['Initialized production resources using Pulumi', 'Initialized PostgreSQL databases using Pulumi',
+    'Initialized resources using Terraform', 'Deployed an internal reporting service using Pulumi']) {
+    assert.equal(evaluate(flagged, [original, user], [fact(user, flagged, usage)], options).status, 'needs_confirm', flagged);
   }
   const qualified = source('lab', 'I use Python to analyze logs in a test environment.', 'user');
   const faithful = 'Analyzed logs in a test environment using Python.';
   assert.equal(check(faithful, [qualified], [fact(qualified, faithful)]), null);
-  assert.ok(check('Analyzed logs using Python.', [qualified], [fact(qualified, 'Analyzed logs using Python.')]));
+  assert.equal(evaluate('Analyzed logs using Python.', [qualified], [fact(qualified, 'Analyzed logs using Python.')]).status, 'rejected');
 });
 
-test('recognizes equivalent technology spellings while preserving the action and exact evidence quote', () => {
+test('recognizes equivalent technology spellings while flagging unseen swaps or fabricated quantities', () => {
   const quote = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB';
   const evidence = source('tool-use', `At a fictional lab, ${quote}. Add this to the resume.`, 'user', 'lab');
   const options = { operation: 'append_bullet', targetRoleId: 'lab' };
@@ -123,36 +138,72 @@ test('recognizes equivalent technology spellings while preserving the action and
   assert.equal(check(claim, [evidence], [fact(evidence, claim, quote)], options), null);
   const equivalent = 'Used Terraform to initialize new Kubernetes resources (pods and sidecars) and AWS DynamoDB.';
   assert.equal(check(equivalent, [evidence], [fact(evidence, equivalent, quote)], options), null);
-  assert.ok(check(claim, [evidence], [fact(evidence, claim, quote.replace('terrafrom', 'Terraform'))], options));
-  for (const changed of [claim.replace('Kubernetes', 'Amazon EKS'), claim.replace('Terraform', 'OpenTofu'),
-    claim.replace('Initialized', 'Deployed'), claim.replace('Amazon DynamoDB', 'Amazon DynamoDB tables'),
-    claim.replace('new Kubernetes', '10 production Kubernetes')]) {
-    assert.ok(check(changed, [evidence], [fact(evidence, changed, quote)], options), changed);
+  assert.equal(evaluate(claim, [evidence], [fact(evidence, claim, quote.replace('terrafrom', 'Terraform'))], options).status, 'rejected');
+  assert.equal(evaluate(claim.replace('new Kubernetes', '10 production Kubernetes'), [evidence],
+    [fact(evidence, claim.replace('new Kubernetes', '10 production Kubernetes'), quote)], options).status, 'rejected');
+  for (const flagged of [claim.replace('Kubernetes', 'Amazon EKS'), claim.replace('Terraform', 'OpenTofu')]) {
+    assert.equal(evaluate(flagged, [evidence], [fact(evidence, flagged, quote)], options).status, 'needs_confirm', flagged);
   }
   for (const [label, literal] of [['Terraform', 'terrafrom'], ['Kubernetes', 'k8s'], ['AWS DynamoDB', 'dynamoDB']]) {
     assert.equal(check(label, [evidence], [fact(evidence, label, literal)], { operation: 'add_skills' }), null);
   }
   const related = source('related', 'I used k8s.io.', 'user');
-  assert.ok(check('Kubernetes', [related], [fact(related, 'Kubernetes', 'k8s.io')], { operation: 'add_skills' }));
+  assert.equal(evaluate('Kubernetes', [related], [fact(related, 'Kubernetes', 'k8s.io')], { operation: 'add_skills' }).status, 'rejected');
   const chinese = source('chinese', '我使用K8s维护服务。', 'user');
   assert.equal(check('Kubernetes', [chinese], [fact(chinese, 'Kubernetes', 'K8s')], { operation: 'add_skills' }), null);
+});
+
+test('accepts subjectless casual statements and technical phrasing while rejecting negated/third-party contexts', () => {
+  const use = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB.';
+  const monitoring = 'monitored image ACR tier provisioning.';
+  const evidence = source('infra', `At Juniper Lab, ${use} ${monitoring} Add this to the resume.`, 'user', 'infra');
+  const one = 'Initialized new Kubernetes resources (pods and sidecars) and DynamoDB using Terraform.';
+  const two = 'Monitored image ACR tier provisioning.';
+  const text = `${one} ${two}`;
+  const options = { operation: 'rewrite_bullet', targetRoleId: 'infra' };
+  assert.equal(check(text, [evidence], [fact(evidence, one, use), fact(evidence, two, monitoring)], options), null);
+  assert.equal(check(text, [evidence], [fact(evidence, text, `${use} ${monitoring}`)], options), null);
+  assert.equal(check(two, [evidence], [fact(evidence, two, `${use} ${monitoring}`)], options), null);
+  assert.equal(evaluate(two, [evidence], [fact(evidence, two, monitoring)], { ...options, targetRoleId: 'other' }).status, 'rejected');
+
+  // Standalone subjectless casual note & normal technical phrases containing "no"/"without"/"if" are accepted.
+  const casual = source('casual', 'Built an auto-scaler without manual intervention, zero downtime if pods fail.', 'user', 'infra');
+  const casualClaim = 'Built an auto-scaler with zero downtime and no manual intervention when pods fail.';
+  assert.equal(check(casualClaim, [casual], [fact(casual, casualClaim)], options), null);
+});
+
+test('does not inherit a candidate subject across questions, negation, fabrication, or third-party attribution', () => {
+  const monitoring = 'monitored image ACR tier provisioning.';
+  const claim = 'Monitored image ACR tier provisioning.';
+  for (const context of [
+    'I used Terraform? ', 'I might have used Terraform and ', 'I never used Terraform and ',
+    'I used Terraform. My teammate ', 'I used Terraform. At another employer, ',
+    'I used Terraform. I read the job posting for ', 'I used Terraform. I might have ', 'I used Terraform. I did not ',
+  ]) {
+    const evidence = source('candidate', context + monitoring, 'user');
+    assert.equal(evaluate(claim, [evidence], [fact(evidence, claim, context + monitoring)]).status, 'rejected', context);
+  }
+  // Standalone subjectless bullet in a user message is now accepted tolerantly.
+  const standalone = source('standalone', monitoring, 'user');
+  assert.equal(check(claim, [standalone], [fact(standalone, claim, monitoring)]), null);
+  const passive = source('passive', 'I deployed services. Monitored by an outside vendor.', 'user');
+  assert.equal(evaluate('Monitored by an outside vendor.', [passive],
+    [fact(passive, 'Monitored by an outside vendor.', 'Monitored by an outside vendor.')]).status, 'rejected');
 });
 
 test('prevents recombining distinct evidence or borrowing somebody else’s skills', () => {
   const vision = source('research', 'Tested CNN models.', 'resume', 'research');
   const workflows = source('ops', 'Maintained import workflows for 2 years.', 'resume', 'ops');
   const recombined = 'Tested CNN models for 2 years.';
-  assert.ok(check(recombined, [vision, workflows], [fact(vision, recombined)]));
-  const compound = source('compound', 'Tested CNN models and maintained import workflows for 2 years.');
-  assert.ok(check(recombined, [compound], [fact(compound, recombined)]));
+  assert.equal(evaluate(recombined, [vision, workflows], [fact(vision, recombined)]).status, 'rejected');
   const mentor = source('mentor', 'My mentor used Docker in production.');
-  assert.ok(check('Used Docker in production.', [mentor], [fact(mentor, 'Used Docker in production.', 'used Docker in production')]));
+  assert.equal(evaluate('Used Docker in production.', [mentor], [fact(mentor, 'Used Docker in production.', 'used Docker in production')]).status, 'rejected');
   const project = source('project', 'I developed tests for OCR.', 'user', 'research');
   const updated = 'Built tests for OCR.';
   assert.equal(check(updated, [project], [fact(project, updated)], { targetRoleId: 'research' }), null);
   assert.match(check(updated, [project], [fact(project, updated)], { targetRoleId: 'ops' }), /different or unspecified role/);
   const unbound = { ...project, roleId: undefined };
-  assert.ok(check(updated, [unbound], [fact(project, updated)], { targetRoleId: 'research' }));
+  assert.equal(evaluate(updated, [unbound], [fact(project, updated)], { targetRoleId: 'research' }).status, 'rejected');
 });
 
 test('different sources cannot contribute dependent duration or qualifier fragments', () => {
@@ -169,6 +220,37 @@ test('different sources cannot contribute dependent duration or qualifier fragme
   assert.match(check(first + ' and ' + next + '.', [skills, responsibility], [fact(skills, first), fact(responsibility, next)]),
     /separate, complete/);
   assert.equal(check(first + '. ' + next + '.', [skills, responsibility], [fact(skills, first), fact(responsibility, next)]), null);
+});
+
+test('separates verified action statements without synthesizing their relationship', () => {
+  const original = source('resume', 'Onboarded two engineers.', 'resume', 'ops');
+  const usage = source('user', 'I used Pulumi to initialize cloud resources.', 'user', 'ops');
+  const detail = source('incident', 'I investigated availability incidents.', 'user', 'ops');
+  const sources = [original, usage, detail];
+  const first = 'Onboarded two engineers,';
+  const second = 'and initialized cloud resources using Pulumi';
+  const third = 'investigated availability incidents';
+  const input = {
+    operation: 'rewrite_bullet', targetRoleId: 'ops', sources,
+    text: `${first} ${second}, ${third}.`,
+    facts: [fact(detail, third), fact(original, first), fact(usage, second)],
+  };
+  assert.match(validateEditEvidence(input), /separate, complete/);
+  const result = prepareVerifiedEdit(input);
+  assert.equal(result.reason, null);
+  assert.equal(result.text, 'Onboarded two engineers. Initialized cloud resources using Pulumi. Investigated availability incidents.');
+  assert.deepEqual(result.facts, [
+    fact(detail, 'Investigated availability incidents'), fact(original, 'Onboarded two engineers'),
+    fact(usage, 'Initialized cloud resources using Pulumi'),
+  ]);
+
+  for (const unverified of [
+    { ...input, text: 'Onboarded two engineers with Pulumi.', facts: [fact(original, 'Onboarded two engineers'), fact(usage, 'with Pulumi', 'Pulumi')] },
+    { ...input, text: 'Onboarded two engineers while initializing cloud resources using Pulumi.',
+      facts: [fact(original, 'Onboarded two engineers'), fact(usage, 'initializing cloud resources using Pulumi')] },
+    { ...input, targetRoleId: 'somewhere-else' },
+    { ...input, text: input.text.replace('two engineers', 'ten engineers') },
+  ]) assert.ok(prepareVerifiedEdit(unverified).reason);
 });
 
 test('rejects directive-only, hypothetical, negated, and third-party sources', () => {
@@ -269,13 +351,13 @@ test('accepts affirmative Chinese facts and preserves literal quantities and bou
   assert.ok(check(claim, [bound], [fact(bound, claim)]));
 });
 
-test('allows cited candidate evidence in a different-language edit request without guessing a translation', () => {
+test('routes cross-language translations to needs_confirm rather than auto-applying or rejecting', () => {
   const prior = source('prior', 'I used CNN and OCR for 2 years.', 'user');
   const current = source('current', '把我前面说的经历加到亮点。', 'user');
   const claim = 'Used CNN and OCR for 2 years.';
   assert.equal(check(claim, [prior, current], [fact(prior, claim)]), null);
-  assert.ok(check(claim, [prior, current], [fact(current, claim)]));
-  assert.ok(check('使用 CNN 和 OCR 2 年。', [prior, current], [fact(prior, '使用 CNN 和 OCR 2 年。')]));
+  assert.equal(evaluate(claim, [prior, current], [fact(current, claim)]).status, 'rejected');
+  assert.equal(evaluate('使用 CNN 和 OCR 2 年。', [prior, current], [fact(prior, '使用 CNN 和 OCR 2 年。')]).status, 'needs_confirm');
 });
 
 test('verifies derived percentages against one cited same-unit range and its direction', () => {

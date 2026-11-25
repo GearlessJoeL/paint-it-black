@@ -270,6 +270,96 @@ test('structured chat accepts corrected tool names in a supported role bullet an
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
 });
 
+test('structured chat saves joined work facts as separate sentences when a skill is already listed', async (t) => {
+  const master = INFRASTRUCTURE_MASTER.replace('Docker, Linux', 'Docker, Linux, Terraform');
+  const { service, initial, state } = await fixture(t, { master });
+  const statement = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB';
+  const message = `At Juniper Lab, ${statement}. Add this to the resume.`;
+  const existing = 'Reviewed Linux service logs';
+  const resources = 'new Kubernetes resources (pods and sidecars) and Amazon DynamoDB using Terraform';
+  const added = `initialized ${resources}`;
+  const expected = `${existing}. Initialized ${resources}.`;
+
+  state.answer = (context) => {
+    const work = context.targets.find(({ operation, text }) => operation === 'rewrite_bullet' && text === `${existing}.`);
+    const skills = context.targets.find(({ operation, text }) => operation === 'add_skills' && text.startsWith('Infrastructure & DevOps:'));
+    const resume = context.sources.find(({ id }) => id === `resume:0:${work?.id}`);
+    const user = context.sources.find(({ text }) => text === message);
+    assert.ok(work && skills && resume && user);
+    assert.equal(user.roleId, work.roleId);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [
+        {
+          operation: 'rewrite_bullet', targetId: work.id, text: `${existing}, and ${added}.`, derivedMetric: null,
+          facts: [
+            { sourceId: resume.id, quote: resume.text, claim: existing },
+            { sourceId: user.id, quote: statement, claim: added },
+          ],
+        },
+        { operation: 'add_skills', targetId: skills.id, text: 'Terraform', derivedMetric: null,
+          facts: [{ sourceId: user.id, quote: 'terrafrom', claim: 'Terraform' }] },
+      ],
+    };
+  };
+
+  const updated = await service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-joined-work-facts',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-joined-tool-use', message });
+  assert.equal(updated.activeVersion, 2, JSON.stringify(updated.editOutcomes));
+  assert.equal(updated.pageCount, 1);
+  assert.equal(updated.editOutcomes.find(({ operation }) => operation === 'rewrite_bullet')?.status, 'applied');
+  const [latex, pdf] = await Promise.all([fs.readFile(updated.texPath, 'utf8'), fs.readFile(updated.pdfPath)]);
+  assert.ok(latex.includes(`\\item ${expected}`));
+  assert.match(latex, /Documented deployment procedures\./);
+  assert.match(latex, /Maintained Linux build runners\./);
+  const skillLine = latex.split('\n').find((line) => line.startsWith(String.raw`Infrastructure \& DevOps:`));
+  assert.equal(skillLine, String.raw`Infrastructure \& DevOps: Docker, Linux, Terraform`);
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+});
+
+test('structured chat saves a subjectless follow-up statement under the stated role', async (t) => {
+  const { service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  const initialization = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB.';
+  const monitoring = 'monitored image ACR tier provisioning.';
+  const message = `At Juniper Lab, ${initialization} ${monitoring} add this to the resume`;
+  const existing = 'Reviewed Linux service logs.';
+  const initialized = 'Initialized new Kubernetes resources (pods and sidecars) and Amazon DynamoDB with Terraform.';
+  const monitored = 'Monitored image ACR tier provisioning.';
+  const wording = `${existing} ${initialized} ${monitored}`;
+
+  state.answer = (context) => {
+    const work = context.targets.find(({ operation, text }) => operation === 'rewrite_bullet' && text === existing);
+    const resume = context.sources.find(({ id }) => id === `resume:0:${work?.id}`);
+    const user = context.sources.find(({ text }) => text === message);
+    assert.ok(work && resume && user);
+    assert.ok(work.roleId);
+    assert.equal(user.roleId, work.roleId);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'rewrite_bullet', targetId: work.id, text: wording, derivedMetric: null,
+        facts: [
+          { sourceId: resume.id, quote: resume.text, claim: existing },
+          { sourceId: user.id, quote: initialization, claim: initialized },
+          { sourceId: user.id, quote: monitoring, claim: monitored },
+        ],
+      }],
+    };
+  };
+
+  const updated = await service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-role-continuation',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-elliptical-work-facts', message });
+  assert.equal(updated.activeVersion, 2, JSON.stringify(updated.editOutcomes));
+  assert.equal(updated.pageCount, 1);
+  assert.deepEqual(updated.editOutcomes.map(({ status }) => status), ['applied']);
+  const [latex, pdf] = await Promise.all([fs.readFile(updated.texPath, 'utf8'), fs.readFile(updated.pdfPath)]);
+  assert.ok(latex.includes(String.raw`\resumeSubheading{Juniper Lab}{2024}{Infrastructure Intern}{Remote}`));
+  assert.ok(latex.includes(`\\item ${wording}`));
+  assert.match(latex, /Documented deployment procedures\./);
+  assert.match(latex, /Maintained Linux build runners\./);
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+});
+
 test('typed chat edits the underlying draft while saved experience stays local', async (t) => {
   const { service, initial, state } = await fixture(t, { confirmed: SAVED });
   const base = { ...POSTING, editProtocol: 1, sessionKey: 'fixture-local-experience', folderSlug: initial.folderSlug, baseVersion: 1 };
@@ -352,6 +442,87 @@ test('a confirmed experience cannot cover the result of a typed rewrite in the s
   assert.ok(state.prompts.every((prompt) => !prompt.includes(SAVED)));
 });
 
+async function checkOverflowingWorkEdit(t, { dropsMonitoring = false } = {}) {
+  const master = INFRASTRUCTURE_MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{5.8in}\n\\begin{document}');
+  const { service, initial, state } = await fixture(t, { master, maxRepairAttempts: 1 });
+  const usage = 'Terraform for Kubernetes pods and sidecars';
+  const verbose = `Used ${'also '.repeat(500)}${usage}.`;
+  const brief = `Used ${usage}.`;
+  const monitoring = 'Monitored ACR tier provisioning.';
+  const usageQuote = `I ${verbose.replace(/^Used/, 'used')}`;
+  const monitoringQuote = 'I monitored ACR tier provisioning.';
+  const message = `At Juniper Lab, ${usageQuote} ${monitoringQuote} Add these facts to Work Experience.`;
+  const [originalTex, firstCompiled] = await Promise.all([fs.readFile(initial.texPath), fs.readFile(initial.pdfPath)]);
+  const initialCallCount = state.calls;
+  const submit = (text, id) => service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-work-one-page',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: id, message: text });
+  const planned = (context, wording, keepMonitoring) => {
+    const source = context.sources.find(({ text }) => text === message);
+    const target = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    assert.ok(source && target);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{ operation: 'append_bullet', targetId: target.id, text: keepMonitoring ? `${wording} ${monitoring}` : wording,
+        derivedMetric: null,
+        facts: [
+          { sourceId: source.id, quote: usageQuote, claim: wording },
+          ...(keepMonitoring ? [{ sourceId: source.id, quote: monitoringQuote, claim: monitoring }] : []),
+        ],
+      }],
+    };
+  };
+  let originalContext;
+  state.answer = (context, prompt) => {
+    if (!originalContext) {
+      originalContext = context;
+      return planned(context, verbose, true);
+    }
+    assert.equal(context.revision, originalContext.revision);
+    assert.deepEqual(context.targets, originalContext.targets);
+    assert.match(prompt, /One-page layout retry/);
+    return planned(context, brief, !dropsMonitoring);
+  };
+
+  let updated = await submit(message, 'fixture-work-overflow');
+  assert.equal(state.calls - initialCallCount, 2, updated.reply);
+  if (dropsMonitoring) {
+    assert.equal(updated.intent, 'clarify');
+    const layout = updated.editOutcomes.find(({ kind }) => kind === 'layout');
+    assert.equal(layout?.status, 'needs_clarification');
+    const feedback = layout.choices.find(({ label }) => label === 'Shorten the additions')?.text;
+    assert.ok(feedback?.trim());
+    assert.deepEqual(await fs.readFile(initial.texPath), originalTex);
+    assert.deepEqual(await fs.readFile(initial.pdfPath), firstCompiled);
+    assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
+
+    state.answer = (context) => {
+      assert.ok(context.sources.some(({ text }) => text === feedback));
+      return planned(context, brief, true);
+    };
+    updated = await submit(feedback, 'fixture-one-page-feedback');
+    assert.equal(state.calls - initialCallCount, 3);
+  }
+  assert.equal(updated.activeVersion, 2, updated.reply);
+  assert.equal(updated.pageCount, 1);
+  assert.equal(updated.repairAttempts, dropsMonitoring ? 0 : 1);
+  assert.deepEqual(updated.editOutcomes.map(({ status }) => status), ['applied']);
+  const [latex, pdf] = await Promise.all([fs.readFile(updated.texPath, 'utf8'), fs.readFile(updated.pdfPath)]);
+  assert.ok(latex.includes(`\\item ${brief} ${monitoring}`));
+  assert.ok(latex.includes('Reviewed Linux service logs.'));
+  assert.doesNotMatch(latex, /\balso\b/);
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  assert.notDeepEqual(pdf, firstCompiled);
+  assert.equal((await service.listRevisions(initial.folderSlug)).length, 2);
+}
+
+test('typed chat shortens an overflowing work edit and saves a verified one-page revision', (t) => {
+  return checkOverflowingWorkEdit(t);
+});
+
+test('typed chat preserves the current revision until feedback yields a verified one-page edit', (t) => {
+  return checkOverflowingWorkEdit(t, { dropsMonitoring: true });
+});
+
 test('an append that exceeds one page leaves the original TeX, PDF, and revision in place', async (t) => {
   const master = MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{4.1in}\n\\begin{document}');
   const { service, initial, state } = await fixture(t, { master });
@@ -367,8 +538,11 @@ test('an append that exceeds one page leaves the original TeX, PDF, and revision
     folderSlug: initial.folderSlug, baseVersion: 1, message,
   });
   assert.equal(result.intent, 'clarify');
-  assert.match(result.reply, /one page/);
-  assert.equal(result.editOutcomes[0].status, 'rejected');
+  assert.match(result.reply, /one[- ]page/i);
+  const layout = result.editOutcomes.find(({ kind }) => kind === 'layout');
+  assert.equal(layout?.status, 'needs_clarification');
+  assert.ok(layout.choices.some(({ label, text }) => label.trim() && text.trim()));
+  assert.ok(result.editOutcomes.some(({ status }) => status === 'rejected'));
   assert.deepEqual(await fs.readFile(initial.texPath), oldTex);
   assert.deepEqual(await fs.readFile(initial.pdfPath), oldPdf);
   assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
@@ -407,4 +581,80 @@ test('clarification and intervening changes leave the latest archive revision un
   assert.deepEqual(await fs.readFile(initial.pdfPath), oldPdf);
   assert.equal(await fs.readFile(initial.texPath, 'utf8'), changed);
   assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
+});
+
+test('casual technical phrasing auto-applies while cross-language or needs_review edits confirm via one-click endpoint without extra LLM calls', async (t) => {
+  const { server, service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const sessionKey = 'fixture-confirm-session-01';
+  const base = { ...POSTING, editProtocol: 1, sessionKey, folderSlug: initial.folderSlug, baseVersion: 1 };
+
+  // 1. Casual fragment with technical "without"/"no" phrasing auto-applies immediately.
+  const casualMsg = 'Juniper Lab: built redis cache without manual intervention, no downtime if pods restart';
+  const casualClaim = 'Built Redis cache with zero manual intervention and no downtime when pods restart.';
+  state.answer = (context) => {
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const user = context.sources.find(({ text }) => text === casualMsg);
+    assert.ok(work && user);
+    assert.equal(user.roleId, work.roleId);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'append_bullet', targetId: work.id, text: casualClaim, derivedMetric: null,
+        riskLevel: 'low', reviewReason: '',
+        facts: [{ sourceId: user.id, quote: casualMsg, claim: casualClaim }],
+      }],
+    };
+  };
+  const v2 = await service.runChatTurn({ ...base, messageId: 'fixture-casual-001', message: casualMsg });
+  assert.equal(v2.activeVersion, 2);
+  assert.equal(v2.editOutcomes[0].status, 'applied');
+
+  // 2. Cross-language Chinese prompt -> English bullet triggers yellow-light confirmToken, confirmed via POST /api/chat/confirm-edit.
+  const zhMsg = '在 Juniper Lab 用 Terraform 搭了 k8s 集群';
+  const enClaim = 'Provisioned Kubernetes clusters using Terraform.';
+  state.answer = (context) => {
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const user = context.sources.find(({ text }) => text === zhMsg);
+    assert.ok(work && user);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'append_bullet', targetId: work.id, text: enClaim, derivedMetric: null,
+        riskLevel: 'needs_review', reviewReason: '已将中文描述规范化为英文简历句式，请确认后应用。',
+        facts: [{ sourceId: user.id, quote: zhMsg, claim: enClaim }],
+      }],
+    };
+  };
+  const pending = await service.runChatTurn({ ...base, baseVersion: 2, messageId: 'fixture-zh-002', message: zhMsg });
+  assert.equal(pending.intent, 'confirm');
+  assert.ok(pending.confirmToken);
+  assert.equal(pending.editOutcomes[0].status, 'needs_confirm');
+  assert.equal((await service.listRevisions(initial.folderSlug)).length, 2);
+
+  const callsBeforeConfirm = state.calls;
+  const confirmReq = (body) => fetch(baseUrl + '/api/chat/confirm-edit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await confirmReq({ token: pending.confirmToken, sessionKey: 'wrong-session-99' })).status, 409);
+  const confirmedRes = await confirmReq({ token: pending.confirmToken, sessionKey });
+  assert.equal(confirmedRes.status, 200);
+  const confirmed = await confirmedRes.json();
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.result.activeVersion, 3);
+  assert.equal(confirmed.result.editOutcomes[0].status, 'applied');
+  assert.equal(state.calls, callsBeforeConfirm);
+
+  // Idempotent duplicate click does not re-invoke the model or fail.
+  const duplicateRes = await confirmReq({ token: pending.confirmToken, sessionKey });
+  assert.equal(duplicateRes.status, 200);
+  assert.equal((await duplicateRes.json()).result.activeVersion, 3);
+  const latestTex = await fs.readFile(confirmed.result.texPath, 'utf8');
+  assert.ok(latestTex.includes(`\\item ${casualClaim}`));
+  assert.ok(latestTex.includes(`\\item ${enClaim}`));
 });

@@ -36,10 +36,12 @@ import {
   clarificationOutcome,
   offerSavedExperiences,
   prepareStructuredEdit,
+  preserveLayoutEdit,
   rejectUncommittedEdits,
   rememberChatMessage,
   resolveStructuredEdit,
 } from './structured-edit-plan.mjs';
+import { hashSnapshot, issuePendingEditToken, runPendingEditConfirmation } from './structured-edit-confirm.mjs';
 import {
   archivePdfFilename,
   localPathStat,
@@ -67,6 +69,13 @@ function revisionConflict() {
   return Object.assign(new Error('The active resume changed. Reopen the draft and try the edit again.'), {
     code: 'RESUME_VERSION_CONFLICT',
     statusCode: 409,
+  });
+}
+
+function resumePageOverflow(summary) {
+  return Object.assign(new Error('The resume does not fit on one page. No replacement was saved.'), {
+    code: 'RESUME_PAGE_OVERFLOW',
+    layout: { pageCount: summary.pageCount, overfull: summary.hasSevereOverfull },
   });
 }
 
@@ -818,7 +827,7 @@ export class TailorService {
       throw new Error(`LaTeX compilation failed after ${attempts} repair attempt(s): ${errorDetail}`);
     }
     if (!compileResult.logSummary.isOnePage) {
-      throw Object.assign(new Error('The resume does not fit on one page. No replacement was saved.'), { code: 'RESUME_PAGE_OVERFLOW' });
+      throw resumePageOverflow(compileResult.logSummary);
     }
 
     return { tailoredLatex: currentTex, compileResult, attempts, repairNotes };
@@ -1436,10 +1445,11 @@ export class TailorService {
     );
     const polishPasses = input.fastMode === false ? 2 : 1;
 
-    const prompt = prepared ? buildStructuredChatPrompt({
+    const structuredPromptOptions = prepared && {
       context: prepared.context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription,
       companyName: companyHint, jobTitle: jobTitleHint, history: input.history,
-    }) : buildChatPrompt({
+    };
+    const prompt = prepared ? buildStructuredChatPrompt(structuredPromptOptions) : buildChatPrompt({
       privacy,
       skillDoc,
       masterFilename,
@@ -1479,15 +1489,21 @@ export class TailorService {
     const rawFullTex = cleanLatexString(payload.tailoredLatex || '');
     const hasSlotEdits = Array.isArray(payload.slots) && payload.slots.length > 0;
 
-    const emitChat = (chatIntent, reply, editOutcomes) => {
+    const emitChat = (chatIntent, reply, editOutcomes, extra = {}) => {
       const result = {
         jobId,
         intent: chatIntent,
         reply,
         ...(editOutcomes?.length && { editOutcomes }),
+        ...extra,
         usage: agentResult.usage || null,
       };
-      emit('stage', { jobId, step: 'done', progress: 100, message: chatIntent === 'qa' ? 'Answered' : 'Review edit' });
+      emit('stage', {
+        jobId,
+        step: 'done',
+        progress: 100,
+        message: chatIntent === 'qa' ? 'Answered' : chatIntent === 'confirm' ? 'Ready to apply' : 'Review edit',
+      });
       emit('chat', result);
       return result;
     };
@@ -1505,6 +1521,47 @@ export class TailorService {
     const editPlan = prepared && intent === 'edit'
       ? resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload, privacy })
       : null;
+    if (editPlan?.pending) {
+      const pendingCompany = String(
+        (input.companyManual && input.companyName) || payload.companyName || companyHint || 'Company',
+      ).trim();
+      const pendingTitle = String(
+        (input.jobTitleManual && input.jobTitle) || payload.jobTitle || jobTitleHint || 'Role',
+      ).trim();
+      const confirmToken = issuePendingEditToken(this.registry, {
+        sessionKey: input.sessionKey,
+        resumeId: input.resumeId || '',
+        folderSlug,
+        baseVersion,
+        masterFilename,
+        masterHash: hashSnapshot(masterSource),
+        draftHash: hashSnapshot(currentDraft),
+        operations: editPlan.pending.operations,
+        outcomes: editPlan.pending.outcomes,
+        userMessage,
+        companyName: pendingCompany,
+        jobTitle: pendingTitle,
+        sourceUrl,
+        jobDescription,
+        prepared,
+        payload,
+        agentMeta: {
+          agentId: agent.id,
+          agentLabel: agent.label,
+          model: input.model || existingMeta.model || 'default',
+          usage: agentResult.usage || null,
+        },
+      });
+      if (!confirmToken) {
+        return emitChat('clarify', 'Could not prepare edit preview. Confirm your session and try again.', editPlan.pending.outcomes);
+      }
+      return emitChat(
+        'confirm',
+        'Review the formatted wording below and click Apply to update your resume.',
+        editPlan.pending.outcomes,
+        { confirmToken },
+      );
+    }
     if (editPlan && !editPlan.latex) {
       return emitChat('clarify', 'No changes were saved.', editPlan.outcomes);
     }
@@ -1522,13 +1579,6 @@ export class TailorService {
     const rawTex = editPlan?.latex || authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
       privacy, evidenceTex: masterLatex, jobDescription, userEvidence: userMessage, emit, jobId,
     });
-    if (editPlan) {
-      payload.reply = 'Saved the verified changes.';
-      const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
-      payload.changeSummary = editPlan.outcomes.filter(({ status }) => status === 'applied')
-        .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
-    }
-
     const isFreshGenerate = intent === 'generate' || !hasDraft;
     const companyName = String(
       (input.companyManual && input.companyName) ||
@@ -1627,8 +1677,14 @@ export class TailorService {
       emit,
     };
 
-    const finish = async (compiled, buildTexPath = null) => {
+    const finish = async (compiled, buildTexPath = null, plan = null) => {
       const { tailoredLatex, compileResult, attempts, repairNotes, experience = null } = compiled;
+      if (plan) {
+        payload.reply = attempts ? 'Saved the verified changes on one page.' : 'Saved the verified changes.';
+        const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
+        payload.changeSummary = plan.outcomes.filter(({ status }) => status === 'applied')
+          .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
+      }
       noteExperience(payload, experience);
       const reply = String(payload.reply || '').trim() || 'Done.';
       const staged = Boolean(buildTexPath);
@@ -1665,7 +1721,7 @@ export class TailorService {
             matchedKeywords: payload.matchedKeywords || existingMeta.matchedKeywords || [],
             missingKeywords: payload.missingKeywords || existingMeta.missingKeywords || [],
             changeSummary: payload.changeSummary || [],
-            editOutcomes: editPlan?.outcomes,
+            editOutcomes: plan?.outcomes,
             experience,
           },
         });
@@ -1708,7 +1764,7 @@ export class TailorService {
             ? payload.missingKeywords
             : existingMeta.missingKeywords || [],
           changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
-          editOutcomes: editPlan?.outcomes || [],
+          editOutcomes: plan?.outcomes || [],
           experience,
           impactGaps: Array.isArray(payload.impactGaps)
             ? payload.impactGaps
@@ -1735,9 +1791,9 @@ export class TailorService {
           await fs.writeFile(metadataPath, metadataText, 'utf8');
         }
         published = true;
-        if (editPlan) {
+        if (plan) {
           resultRecord.editOutcomes = offerSavedExperiences({
-            registry: this.registry, prepared, plan: editPlan, sessionKey: input.sessionKey,
+            registry: this.registry, prepared, plan, sessionKey: input.sessionKey,
             config: this.config, masterPath, masterTex: masterLatex, revision: snapshot.version,
           });
         }
@@ -1763,17 +1819,299 @@ export class TailorService {
     };
 
     if (!editPlan) return finish(await this.#compileWithAutoRepair(compileOptions));
-    try {
-      return await this.#withCompiledDraft(compileOptions, async (compiled, buildTexPath) => {
-        if (compiled.compileResult.logSummary.hasSevereOverfull) {
-          throw Object.assign(new Error('The edited text overflows the template.'), { code: 'RESUME_PAGE_OVERFLOW' });
-        }
-        return finish(compiled, buildTexPath);
+    const compileVerifiedEdit = (plan, repaired = false) =>
+      this.#withCompiledDraft({ ...compileOptions, tailoredLatex: plan.latex }, async (compiled, buildTexPath) => {
+        if (compiled.compileResult.logSummary.hasSevereOverfull) throw resumePageOverflow(compiled.compileResult.logSummary);
+        const result = repaired ? { ...compiled, attempts: 1, repairNotes: ['Tightened verified wording to fit one page.'] } : compiled;
+        return finish(result, buildTexPath, plan);
       });
+    let overflow;
+    try {
+      return await compileVerifiedEdit(editPlan);
     } catch (error) {
       if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
-      const reason = 'The added text does not fit on one page. Choose an existing bullet to shorten or ask for a shorter addition.';
-      return emitChat('clarify', reason, rejectUncommittedEdits(editPlan.outcomes, reason));
+      overflow = error.layout;
     }
+
+    if (this.config.maxRepairAttempts > 0) {
+      await checkBase();
+      emit('stage', { jobId, step: 'repair', progress: 78, message: 'Shortening verified edits to fit one page…' });
+      const repair = await this.#invokeAgent({
+        agent, sessionKey, apiConfig, signal, emit, jobId,
+        model: input.model || '', effort: input.effort || '',
+        fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
+        prompt: buildStructuredChatPrompt({ ...structuredPromptOptions,
+          layoutRetry: { ...overflow, approved: editPlan.approved.map(({ step }) => step) },
+        }),
+      }).catch(() => null);
+      signal?.throwIfAborted();
+      const retryPayload = repair?.data;
+      if (retryPayload?.intent === 'edit') {
+        const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy });
+        const fittingPlan = preserveLayoutEdit(editPlan, retry);
+        if (fittingPlan) {
+          await checkBase();
+          try {
+            return await compileVerifiedEdit(fittingPlan, true);
+          } catch (error) {
+            if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
+          }
+        }
+      }
+    }
+    const reason = 'The verified edits need more room to fit on one page. Add feedback about what to shorten and try again.';
+    return emitChat('clarify', reason, [{
+      operation: 'edit', target: 'Resume', status: 'needs_clarification', kind: 'layout',
+      choices: [
+        { label: 'Shorten the additions', text: 'Keep the requested facts and placement from my previous edit. Use shorter wording to fit them on one page.' },
+        { label: 'Choose a bullet to shorten', text: 'Keep the requested additions. To fit them on one page, shorten this existing bullet: ' },
+      ],
+    }, ...rejectUncommittedEdits(editPlan.outcomes, reason)]);
+  }
+
+  async confirmStructuredEdit(body, { signal, emit = () => {} } = {}) {
+    return runPendingEditConfirmation(this.registry, body, async (entry) => {
+      const jobId = crypto.randomUUID();
+      const startedAt = new Date().toISOString();
+      const resumeRepoDir = this.config.resumeRepoDir;
+      const masterPath = path.join(resumeRepoDir, entry.masterFilename);
+      const masterSource = await fs.readFile(masterPath, 'utf8').catch(() => null);
+      if (masterSource === null || hashSnapshot(masterSource) !== entry.masterHash) throw revisionConflict();
+      const { latex: masterLatex } = unwrapExperience(masterSource);
+
+      let folderSlug = entry.folderSlug;
+      let hasDraft = false;
+      let currentDraft = '';
+      let existingMeta = {};
+      let existingJobMd = '';
+      if (folderSlug) {
+        const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, folderSlug);
+        currentDraft = await readArchiveFile(path.join(targetDir, 'resume.tex'), 'utf8').catch(() => '');
+        existingMeta = await readArchiveMetadata(path.join(targetDir, 'metadata.json')) || {};
+        existingJobMd = await readArchiveFile(path.join(targetDir, 'job.md'), 'utf8').catch(() => '');
+        const activeVersion = existingMeta.activeVersion || (await this.listRevisions(folderSlug)).at(-1)?.version || 1;
+        if (!currentDraft.trim() || hashSnapshot(currentDraft) !== entry.draftHash || activeVersion !== entry.baseVersion) {
+          throw revisionConflict();
+        }
+        hasDraft = true;
+      }
+
+      const previousExperience = unwrapExperience(hasDraft ? currentDraft : '');
+      const baseTexForSlots = hasDraft ? previousExperience.latex : masterLatex;
+      const privacy = createResumePrivacy(masterLatex, previousExperience.latex);
+      const editPlan = resolveStructuredEdit({
+        tex: baseTexForSlots,
+        revisionId: entry.baseVersion,
+        prepared: entry.prepared,
+        payload: entry.payload,
+        privacy,
+        confirmed: true,
+      });
+      if (!editPlan?.latex) {
+        throw Object.assign(new Error('No changes could be applied to this version.'), { statusCode: 409 });
+      }
+
+      const isFreshGenerate = !hasDraft;
+      const names = buildOutputNames(entry.companyName, entry.jobTitle);
+      const resolvedSlug = hasDraft ? folderSlug : names.folderSlug;
+      const pdfFilename = archivePdfFilename(hasDraft ? existingMeta.pdfFilename : null, names.pdfFilename);
+      const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, resolvedSlug);
+      await assertArchiveFiles(targetDir, ['metadata.json', 'job.md', 'resume.tex', 'resume.pdf', pdfFilename]);
+      await preserveLegacyOwnership(this.config, resolvedSlug);
+      await fs.mkdir(targetDir, { recursive: true });
+
+      const jobMdPath = path.join(targetDir, 'job.md');
+      const texPath = path.join(targetDir, 'resume.tex');
+      const namedPdfPath = path.join(targetDir, pdfFilename);
+
+      const checkBase = async () => {
+        signal?.throwIfAborted();
+        if (await fs.readFile(masterPath, 'utf8').catch(() => null) !== masterSource) throw revisionConflict();
+        if (hasDraft) {
+          const nextTex = await readArchiveFile(texPath, 'utf8').catch(() => null);
+          const nextMeta = await readArchiveMetadata(path.join(targetDir, 'metadata.json'));
+          if (nextTex !== currentDraft || nextMeta?.activeVersion !== existingMeta.activeVersion) throw revisionConflict();
+        } else if (await localPathStat(texPath)) {
+          throw revisionConflict();
+        }
+      };
+      await checkBase();
+
+      const captureBaseline = async () => {
+        if (!hasDraft) return null;
+        const existingRevs = await this.listRevisions(resolvedSlug);
+        if (existingRevs.length === 0) {
+          const existingPdf = await this.resolveHistoryPdf(resolvedSlug);
+          if (existingPdf) {
+            return this.#saveRevisionSnapshot({
+              folderSlug: resolvedSlug,
+              texContent: currentDraft,
+              pdfPath: existingPdf.pdfPath,
+              meta: {
+                createdAt: existingMeta.createdAt || startedAt,
+                feedback: 'Baseline draft',
+                mode: 'baseline',
+                pageCount: existingMeta.pageCount ?? 1,
+                overfullHboxCount: existingMeta.overfullHboxCount ?? 0,
+                pdfFilename,
+                matchedKeywords: existingMeta.matchedKeywords || [],
+                missingKeywords: existingMeta.missingKeywords || [],
+                changeSummary: existingMeta.changeSummary || [],
+                editOutcomes: existingMeta.editOutcomes,
+                experience: experienceProvenance(previousExperience.usage),
+              },
+            });
+          }
+        }
+        return null;
+      };
+
+      const compileOptions = {
+        jobId,
+        targetDir,
+        texPath,
+        tailoredLatex: editPlan.latex,
+        masterLatex,
+        jobDescription: entry.jobDescription,
+        userEvidence: entry.userMessage,
+        privacy,
+        allowRepair: false,
+        experience: !isFreshGenerate ? { masterPath, previous: previousExperience } : { masterPath },
+        signal,
+        emit,
+      };
+
+      let compiledResult;
+      try {
+        compiledResult = await this.#withCompiledDraft(compileOptions, async (compiled, buildTexPath) => {
+          if (compiled.compileResult.logSummary.hasSevereOverfull) throw resumePageOverflow(compiled.compileResult.logSummary);
+          await checkBase();
+          const baseline = await captureBaseline();
+          const completedAt = new Date().toISOString();
+          const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
+          const changeSummary = editPlan.outcomes.filter(({ status }) => status === 'applied')
+            .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
+          const reply = 'Saved the verified changes.';
+          let snapshot;
+          let published = false;
+          try {
+            snapshot = await this.#saveRevisionSnapshot({
+              folderSlug: resolvedSlug,
+              texContent: compiled.tailoredLatex + '\n',
+              pdfPath: compiled.compileResult.pdfPath,
+              meta: {
+                createdAt: completedAt,
+                feedback: entry.userMessage,
+                mode: 'edit',
+                pageCount: compiled.compileResult.logSummary.pageCount,
+                overfullHboxCount: compiled.compileResult.logSummary.overfullHbox.length,
+                pdfFilename,
+                matchedKeywords: existingMeta.matchedKeywords || [],
+                missingKeywords: existingMeta.missingKeywords || [],
+                changeSummary,
+                editOutcomes: editPlan.outcomes,
+                experience: compiled.experience || null,
+              },
+            });
+            const resultRecord = {
+              ...existingMeta,
+              jobId,
+              intent: 'edit',
+              reply,
+              createdAt: existingMeta.createdAt || completedAt,
+              updatedAt: completedAt,
+              startedAt,
+              agentId: entry.agentMeta.agentId,
+              agentLabel: entry.agentMeta.agentLabel,
+              model: entry.agentMeta.model,
+              masterUsed: entry.masterFilename,
+              companyName: entry.companyName,
+              jobTitle: entry.jobTitle,
+              sourceUrl: entry.sourceUrl,
+              folderSlug: resolvedSlug,
+              pdfFilename,
+              wslDir: targetDir,
+              texPath,
+              jobMdPath,
+              pdfPath: namedPdfPath,
+              standardPdfPath: path.join(targetDir, 'resume.pdf'),
+              pdfSizeBytes: compiled.compileResult.pdfSizeBytes,
+              pageCount: compiled.compileResult.logSummary.pageCount,
+              isOnePage: compiled.compileResult.logSummary.isOnePage,
+              overfullHboxCount: compiled.compileResult.logSummary.overfullHbox.length,
+              maxOverfullHboxPt: compiled.compileResult.logSummary.maxOverfullHboxPt,
+              overfullVboxCount: compiled.compileResult.logSummary.overfullVbox.length,
+              repairAttempts: compiled.attempts,
+              repairNotes: compiled.repairNotes,
+              lastFeedback: entry.userMessage,
+              matchedKeywords: existingMeta.matchedKeywords || [],
+              missingKeywords: existingMeta.missingKeywords || [],
+              changeSummary,
+              editOutcomes: editPlan.outcomes,
+              experience: compiled.experience || null,
+              impactGaps: existingMeta.impactGaps || [],
+              usage: entry.agentMeta.usage,
+              activeVersion: snapshot.version,
+              revisions: snapshot.revisions,
+              downloadUrl: `/api/jobs/${jobId}/pdf`,
+              tailoredDownloadUrl: `/api/tailored/${resolvedSlug}/pdf`,
+            };
+            const jobMd = isFreshGenerate || !existingJobMd
+              ? buildJobMarkdown({
+                companyName: entry.companyName,
+                jobTitle: entry.jobTitle,
+                sourceUrl: entry.sourceUrl,
+                extractedKeywords: entry.payload?.extractedKeywords,
+                jobDescription: entry.jobDescription,
+              })
+              : null;
+            const files = new Map([
+              [texPath, { source: buildTexPath }],
+              [resultRecord.standardPdfPath, { source: compiled.compileResult.pdfPath }],
+              [namedPdfPath, { source: compiled.compileResult.pdfPath }],
+              [path.join(targetDir, 'metadata.json'), { text: JSON.stringify(resultRecord, null, 2) + '\n' }],
+            ]);
+            if (jobMd !== null) files.set(jobMdPath, { text: jobMd });
+            await publishArchiveFiles(files, checkBase);
+            published = true;
+            resultRecord.editOutcomes = offerSavedExperiences({
+              registry: this.registry,
+              prepared: entry.prepared,
+              plan: editPlan,
+              sessionKey: body.sessionKey,
+              config: this.config,
+              masterPath,
+              masterTex: masterLatex,
+              revision: snapshot.version,
+            });
+            this.jobs.set(jobId, resultRecord);
+            return resultRecord;
+          } catch (error) {
+            if (!published) {
+              await snapshot?.rollback();
+              await baseline?.rollback();
+            }
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
+        const reason = 'The confirmed edits need more room to fit on one page. Ask to shorten them and try again.';
+        return {
+          ok: false,
+          clarify: {
+            intent: 'clarify',
+            reply: reason,
+            editOutcomes: [{
+              operation: 'edit', target: 'Resume', status: 'needs_clarification', kind: 'layout',
+              choices: [
+                { label: 'Shorten the additions', text: 'Keep the requested facts and placement from my previous edit. Use shorter wording to fit them on one page.' },
+              ],
+            }, ...rejectUncommittedEdits(editPlan.outcomes, reason)],
+          },
+        };
+      }
+      return { ok: true, result: compiledResult };
+    });
   }
 }

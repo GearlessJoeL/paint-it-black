@@ -7,6 +7,7 @@ import { ResumeLibrary } from './resume-library.mjs';
 import { createResumeEditor, RESUME_EDITOR_ORIGIN } from './resume-editor.mjs';
 import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mjs';
 import { resumeItemId } from './resume-workspaces.mjs';
+import { peekPendingEdit } from './structured-edit-confirm.mjs';
 import { TailorService } from './tailor-service.mjs';
 
 const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|delete|pdf|tex)$/;
@@ -362,7 +363,22 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     });
   }
 
-  return { handle, runJob, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
+  async function confirmPendingEdit(body, options = {}) {
+    const { resumeId } = peekPendingEdit(service.registry, body);
+    return inWorkspace(resumeId, async (item, workspace) => {
+      if (resumeId && (!item?.canLoad || !['draft', 'master'].includes(item.kind))) {
+        fail(409, 'The selected resume source is unavailable. Load it again from Resumes.');
+      }
+      const tailor = item ? await scopedService(workspace) : service;
+      const response = await tailor.confirmStructuredEdit(body, options);
+      if (response?.ok && response.result) {
+        return { ...response, result: presentDraft(response.result, workspace) };
+      }
+      return response;
+    });
+  }
+
+  return { handle, runJob, confirmPendingEdit, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
     importResume: (body) => exclusive(() => importResume(body)),
     restoreRevision: (slug, version) => exclusive(() => service.restoreRevision(slug, version)) };
 }

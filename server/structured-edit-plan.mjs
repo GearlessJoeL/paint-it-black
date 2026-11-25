@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
-import { validateEditEvidence } from './structured-edit-evidence.mjs';
+import { equivalentEditClaim, evaluateVerifiedEdit, prepareVerifiedEdit } from './structured-edit-evidence.mjs';
 import { issueExperienceToken, structuredExperienceTargets } from './structured-edit-experiences.mjs';
 import { isResumeOverviewSection } from './latex-slots.mjs';
 
@@ -57,11 +57,21 @@ function normalizeLabel(value) {
     .replace(/\([^)]*\)/g, ' ').replace(/[^\p{L}\p{N}]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function stripLegalSuffix(value) {
+  return value.replace(/\b(?:inc|llc|ltd|corp|corporation|co|company)\b$/g, '').trim();
+}
+
 function matchingRole(text, targets) {
   const words = ' ' + normalizeLabel(text) + ' ';
-  const roles = new Set(targets.filter(({ role, roleId }) => roleId &&
-    [role?.organization, role?.title].map(normalizeLabel).some((name) => name.length > 2 && words.includes(' ' + name + ' ')))
-    .map(({ roleId }) => roleId));
+  const roles = new Set(targets.filter(({ role, roleId }) => {
+    if (!roleId) return false;
+    return [role?.organization, role?.title].some((raw) => {
+      const name = normalizeLabel(raw);
+      const short = stripLegalSuffix(name);
+      return (name.length > 2 && words.includes(' ' + name + ' ')) ||
+        (short.length > 2 && words.includes(' ' + short + ' '));
+    });
+  }).map(({ roleId }) => roleId));
   return roles.size === 1 ? [...roles][0] : null;
 }
 
@@ -101,7 +111,7 @@ function outcome(operation, target, status, message) {
   return { operation, target, status, message };
 }
 
-export function resolveStructuredEdit({ tex, revisionId, prepared, payload, privacy }) {
+export function resolveStructuredEdit({ tex, revisionId, prepared, payload, privacy, confirmed = false }) {
   const { document, sources } = prepared;
   const planned = payload.operations;
   if (payload.baseRevision !== document.revision || !Array.isArray(planned) ||
@@ -112,6 +122,8 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
   const approved = [];
   const outcomes = [];
   const usedTargets = new Set();
+  let needsConfirm = false;
+
   for (const step of planned) {
     const target = targets.get(step?.targetId);
     const operation = target?.operation || 'edit';
@@ -129,17 +141,23 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
     const safeSources = operation === 'rewrite_bullet' && !target.roleId && !isResumeOverviewSection(target.section)
       ? sources.filter(({ id }) => id === `resume:0:${target.id}`)
       : sources;
-    const reason = validateEditEvidence({
+    const verified = prepareVerifiedEdit({
       operation,
-      facts: step.facts, sources: safeSources, targetRoleId: target.roleId || null, text: step.text, derivedMetric: step.derivedMetric,
+      facts: step.facts,
+      sources: safeSources,
+      targetRoleId: target.roleId || null,
+      text: step.text,
+      derivedMetric: step.derivedMetric,
+      riskLevel: step.riskLevel,
+      reviewReason: step.reviewReason,
     });
-    if (reason) {
-      outcomes.push(outcome(operation, label, 'rejected', reason));
+    if (verified.status === 'rejected') {
+      outcomes.push(outcome(operation, label, 'rejected', verified.reason));
       continue;
     }
     let appliedText;
     try {
-      const rendered = applyStructuredEdits(tex, { revisionId, operations: [{ operation, targetId: target.id, text: step.text }] });
+      const rendered = applyStructuredEdits(tex, { revisionId, operations: [{ operation, targetId: target.id, text: verified.text }] });
       if (rendered.latex === tex) {
         outcomes.push(outcome(operation, label, 'rejected', 'The proposed wording is already present.'));
         continue;
@@ -150,18 +168,46 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       continue;
     }
     usedTargets.add(target.id);
-    approved.push({ step, target, appliedText, outcomeIndex: outcomes.length });
-    outcomes.push({ ...outcome(operation, label, 'applied', 'Applied to this version.'), text: privacy.sanitizeText(appliedText) });
+    const isPendingReview = !confirmed && verified.status === 'needs_confirm';
+    if (isPendingReview) needsConfirm = true;
+    approved.push({
+      step: { ...step, text: verified.text, facts: verified.facts },
+      target,
+      appliedText,
+      reviewReason: isPendingReview ? verified.reviewReason : '',
+      outcomeIndex: outcomes.length,
+    });
+    outcomes.push({
+      ...outcome(operation, label, isPendingReview ? 'needs_confirm' : 'applied',
+        isPendingReview ? verified.reviewReason : 'Applied to this version.'),
+      text: privacy.sanitizeText(appliedText),
+    });
   }
   if (!approved.length) return { outcomes };
+  const editOperations = approved.map(({ step }) => ({
+    operation: step.operation, targetId: step.targetId, text: step.text,
+  }));
+  let latex;
   try {
-    const { latex } = applyStructuredEdits(tex, { revisionId, operations: approved.map(({ step }) => ({
-      operation: step.operation, targetId: step.targetId, text: step.text,
-    })) });
-    return { latex, outcomes, approved };
+    ({ latex } = applyStructuredEdits(tex, { revisionId, operations: editOperations }));
   } catch {
     return { outcomes: rejectUncommittedEdits(outcomes, 'These changes overlap in the template. Try applying them separately.') };
   }
+  if (!needsConfirm) {
+    return { latex, outcomes, approved };
+  }
+  const pendingOutcomes = outcomes.map((entry) => entry.status === 'applied'
+    ? { ...entry, status: 'needs_confirm', message: 'Ready to apply with your confirmation.' }
+    : entry);
+  return {
+    outcomes: pendingOutcomes,
+    pending: {
+      latex,
+      operations: editOperations,
+      approved,
+      outcomes: pendingOutcomes,
+    },
+  };
 }
 
 export function offerSavedExperiences({ registry, prepared, plan, sessionKey, config, masterPath, masterTex, revision }) {
@@ -175,7 +221,7 @@ export function offerSavedExperiences({ registry, prepared, plan, sessionKey, co
       const source = userSources.get(fact.sourceId);
       const position = appliedText.indexOf(fact.claim);
       if (!source || position < 0 || /PBPRIVATE/i.test(fact.claim) ||
-          validateEditEvidence({ ...evidence, facts: [fact], sources: [source], text: fact.claim })) return [];
+          evaluateVerifiedEdit({ ...evidence, facts: [fact], sources: [source], text: fact.claim }).status === 'rejected') return [];
       return [{ fact, position }];
     }).sort((a, b) => a.position - b.position);
     if (!userClaims.length) continue;
@@ -186,7 +232,7 @@ export function offerSavedExperiences({ registry, prepared, plan, sessionKey, co
       for (const { claim } of facts) text += (text ? (/[.!?;。！？；]$/u.test(text) ? ' ' : '; ') : '') + claim;
     }
     if (/PBPRIVATE/i.test(text) ||
-        validateEditEvidence({ ...evidence, facts, sources: [...userSources.values()], text })) continue;
+        evaluateVerifiedEdit({ ...evidence, facts, sources: [...userSources.values()], text }).status === 'rejected') continue;
     const token = issueExperienceToken(registry, {
       sessionKey, config, masterPath, masterTex, targetKey, text, revision,
     });
@@ -201,7 +247,33 @@ export function offerSavedExperiences({ registry, prepared, plan, sessionKey, co
 }
 
 export function rejectUncommittedEdits(outcomes, message) {
-  return outcomes.map((entry) => entry.status === 'applied' ? { ...entry, status: 'rejected', message } : entry);
+  return outcomes.map((entry) => (entry.status === 'applied' || entry.status === 'needs_confirm')
+    ? { ...entry, status: 'rejected', message } : entry);
+}
+
+export function preserveLayoutEdit(original, retry) {
+  if (!retry.latex || retry.latex === original.latex || retry.outcomes.some(({ status }) => status !== 'applied')) return null;
+  const previous = new Map(original.approved.map((entry) => [entry.target.id, entry.step]));
+  for (const { step, target, appliedText } of retry.approved) {
+    const initial = previous.get(target.id);
+    if (!initial) {
+      const ownSource = `resume:0:${target.id}`;
+      if (step.operation !== 'rewrite_bullet' || appliedText.length >= target.text.length ||
+          !step.facts.every(({ sourceId }) => sourceId === ownSource) ||
+          !equivalentEditClaim(target.text, appliedText)) return null;
+      continue;
+    }
+    const remaining = step.facts.slice();
+    for (const fact of initial.facts) {
+      const index = remaining.findIndex(({ sourceId, claim }) => sourceId === fact.sourceId && equivalentEditClaim(fact.claim, claim));
+      if (index < 0) return null;
+      remaining.splice(index, 1);
+    }
+    if (remaining.length) return null;
+    previous.delete(target.id);
+  }
+  if (previous.size) return null;
+  return { ...retry, outcomes: [...retry.outcomes, ...original.outcomes.filter(({ status }) => status !== 'applied')] };
 }
 
 export function clarificationOutcome(payload, privacy) {

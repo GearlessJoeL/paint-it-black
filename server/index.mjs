@@ -206,6 +206,16 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/chat/confirm-edit') {
+        requireExperienceJson(req);
+        const body = await readJsonBody(req, 2 * 1024);
+        const abort = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+        const result = await libraryRoutes.confirmPendingEdit(body, { signal: abort.signal });
+        if (!res.destroyed) sendJson(res, 200, result);
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/models/local') {
         const body = await readJsonBody(req, 16 * 1024);
         if (!body || typeof body !== 'object' || Array.isArray(body) ||

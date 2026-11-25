@@ -716,7 +716,8 @@
       color: var(--success-fg);
     }
 
-    &[data-intent="clarify"] {
+    &[data-intent="clarify"],
+    &[data-intent="confirm"] {
       background-color: var(--warn-bg);
       color: var(--warn-fg);
     }
@@ -804,10 +805,20 @@
     }
 
     &[data-status="rejected"],
-    &[data-status="needs_clarification"] {
+    &[data-status="needs_clarification"],
+    &[data-status="needs_confirm"] {
       background-color: var(--warn-bg);
       color: var(--warn-fg);
     }
+  }
+
+  .msg-edit-confirm {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--border-color);
   }
 
   .msg-edit-choices button {
