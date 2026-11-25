@@ -139,8 +139,8 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   assert.deepEqual((await json(experiences)).entries, []);
 
   const reused = await job('/api/tailor', { ...input, companyName: 'Fictional Archive', resumeId: historical.id });
-  assert.equal(reused.experience?.id, historyWithFact.entries[0].id);
-  assert.match(await extractResumePdfText(await pdf(reused.downloadUrl)), /Prepared evening handoff notes/);
+  assert.equal(reused.experience, null);
+  assert.doesNotMatch(await extractResumePdfText(await pdf(reused.downloadUrl)), /Prepared evening handoff notes/);
   assert.doesNotMatch(prompts.at(-1), /Prepared evening handoff notes/);
   assert.equal(config.resumeRepoDir, resumeRepoDir);
 

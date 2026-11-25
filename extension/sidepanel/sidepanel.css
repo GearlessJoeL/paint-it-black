@@ -825,6 +825,11 @@
     border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
     font-size: 11.5px;
     color: var(--text-secondary);
+
+    &.msg-edit-removed {
+      border-inline-start-color: var(--danger-fg);
+      text-decoration: line-through;
+    }
   }
 
   .msg-edit-check {

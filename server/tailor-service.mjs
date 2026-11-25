@@ -1057,7 +1057,7 @@ export class TailorService {
       userEvidence: input.userPrompt,
       privacy,
       allowRepair: !authorizedEdit,
-      experience: authorizedEdit ? null : { masterPath },
+      experience: null,
       agent,
       sessionKey,
       model: input.model || '',
@@ -1331,7 +1331,7 @@ export class TailorService {
       userEvidence: feedback,
       privacy,
       allowRepair: !authorizedEdit,
-      experience: mode === 'iterate' ? { masterPath, previous: previousExperience } : authorizedEdit ? null : { masterPath },
+      experience: null,
       agent,
       sessionKey,
       model: input.model || '',
@@ -1834,21 +1834,7 @@ export class TailorService {
       );
     };
 
-    let editPlan = prepared && intent === 'edit' ? resolvePlan(payload) : null;
-    if (editPlan) {
-      const proseRetry = proseRetryTargets(editPlan, payload, prepared.sources);
-      if (proseRetry.length) {
-        emit('stage', { jobId, step: 'agent', progress: 45, message: 'Checking the resume wording…' });
-        const repair = await this.#invokeAgent({
-          agent, sessionKey, apiConfig, signal, emit, jobId,
-          model: input.model || '', effort: input.effort || '',
-          fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
-          prompt: buildStructuredChatPrompt({ ...structuredPromptOptions, proseRetry }),
-        }).catch(() => null);
-        signal?.throwIfAborted();
-        editPlan = resolvePlan(replaceProseOperations(payload, repair?.data, proseRetry));
-      }
-    }
+    const editPlan = prepared && intent === 'edit' ? resolvePlan(payload) : null;
     if (editPlan?.pending) {
       return stageAndEmitPendingConfirm(editPlan);
     }
@@ -1959,7 +1945,7 @@ export class TailorService {
       userEvidence: userMessage,
       privacy,
       allowRepair: !authorizedEdit && !editPlan,
-      experience: !isFreshGenerate ? { masterPath, previous: previousExperience } : authorizedEdit ? null : { masterPath },
+      experience: null,
       agent,
       sessionKey,
       model: input.model || '',
@@ -1972,10 +1958,17 @@ export class TailorService {
     const finish = async (compiled, buildTexPath = null, plan = null) => {
       const { tailoredLatex, compileResult, attempts, repairNotes, experience = null } = compiled;
       if (plan) {
-        payload.reply = attempts ? 'Saved the verified changes on one page.' : 'Saved the verified changes.';
-        const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
+        payload.reply = attempts ? 'Saved your changes on one page.' : 'Saved your changes.';
+        const descriptions = {
+          rewrite_bullet: 'Rewrote text in',
+          append_bullet: 'Added a bullet to',
+          delete_bullet: 'Removed a bullet from',
+          reorder_bullets: 'Reordered bullets in',
+          add_skills: 'Added skills to',
+          rewrite_skills: 'Updated skills in',
+        };
         payload.changeSummary = plan.outcomes.filter(({ status }) => status === 'applied')
-          .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
+          .map(({ operation, target }) => `${descriptions[operation] || 'Updated'} ${target}.`);
       }
       noteExperience(payload, experience);
       const reply = String(payload.reply || '').trim() || 'Done.';
@@ -2217,9 +2210,7 @@ export class TailorService {
         userEvidence: userMessage,
         privacy,
         allowRepair: false,
-        experience: hasDraft
-          ? { masterPath, previous: previousExperience, protectedSlotIds }
-          : { masterPath, protectedSlotIds },
+        experience: null,
         signal,
         emit,
       }, async (compiled) => {
@@ -2293,8 +2284,24 @@ export class TailorService {
           });
         }
         const edited = editsByOp.has(item.operationId);
-        const nextText = edited ? editsByOp.get(item.operationId) : item.step.text;
-        if (target.operation === 'append_bullet' && findExistingBullet(doc, target, nextText)) {
+        let nextText = edited ? editsByOp.get(item.operationId) : item.step.text;
+        if (item.step.operation === 'reorder_bullets' && Array.isArray(target.bulletIds)) {
+          const oldIds = String(nextText || '').split(/[\s,;|]+/).map((s) => s.trim()).filter(Boolean);
+          const oldTargetsById = new Map((entry.prepared?.document?.targets || []).map((t) => [t.id, t]));
+          const remappedIds = oldIds.map((oldId) => {
+            if (target.bulletIds.includes(oldId)) return oldId;
+            const prevBullet = oldTargetsById.get(oldId);
+            const matched = prevBullet ? remapTargetOnDocument(doc, prevBullet) : null;
+            return matched?.id || '';
+          });
+          if (remappedIds.some((id) => !id)) {
+            throw Object.assign(new Error('One of the reordered bullets changed. Send your edit request again.'), {
+              code: 'RESUME_TARGET_CHANGED', statusCode: 409,
+            });
+          }
+          nextText = remappedIds.join(', ');
+        }
+        if (item.step.operation === 'append_bullet' && findExistingBullet(doc, target, nextText)) {
           alreadyPresent.add(item.operationId);
           continue;
         }
@@ -2629,9 +2636,16 @@ export class TailorService {
         }
         return { ...item, status: 'needs_confirm', selected: true };
       });
-      const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
+      const descriptions = {
+        rewrite_bullet: 'Rewrote text in',
+        append_bullet: 'Added a bullet to',
+        delete_bullet: 'Removed a bullet from',
+        reorder_bullets: 'Reordered bullets in',
+        add_skills: 'Added skills to',
+        rewrite_skills: 'Updated skills in',
+      };
       const changeSummary = appliedOutcomes.filter(({ status }) => status === 'applied')
-        .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
+        .map(({ operation, target }) => `${descriptions[operation] || 'Updated'} ${target}.`);
       const reply = remainingApproved.length
         ? 'Applied the selected changes. Remaining items are still ready below.'
         : receipt.attempts ? 'Saved the verified changes on one page.' : 'Saved the verified changes.';

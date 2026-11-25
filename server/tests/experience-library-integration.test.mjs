@@ -89,18 +89,20 @@ test('confirmed experiences persist across jobs and stay out of model prompts an
   const saved = state.entries[0];
   const secondInput = { ...input, companyName: 'Second Nonprofit' };
   const second = await service.runTailorJob(secondInput);
-  assert.equal(second.experience.id, saved.id);
+  // Saved experiences stay in the library for explicit reuse and never silently overwrite master bullets.
+  assert.equal(second.experience, null);
   const secondText = await pdfText(second);
-  assert.ok(secondText.indexOf('Orchard Pantry') < secondText.indexOf(HIDDEN));
-  assert.ok(secondText.indexOf(HIDDEN) < secondText.indexOf('Harbor Library'));
+  assert.ok(secondText.includes(ORIGINAL));
+  assert.doesNotMatch(secondText, /14 volunteers/);
   assert.match(secondText, /avery@example\.test/);
-  assert.ok(!secondText.includes(ORIGINAL));
 
   state = await mutate(state, { action: 'save', id: saved.id, text: CORRECTED });
+  assert.equal(state.entries[0].text, CORRECTED);
   const regenerated = await service.runRegenerateJob({
     ...secondInput, folderSlug: second.folderSlug, feedback: 'Refine the desk bullet.',
   });
-  assert.ok((await pdfText(regenerated)).includes(CORRECTED));
+  assert.equal(regenerated.experience, null);
+  assert.ok((await pdfText(regenerated)).includes(ORIGINAL));
   const beforeRefusal = await fs.readFile(regenerated.pdfPath);
   const refused = await service.runRegenerateJob({
     ...secondInput, folderSlug: second.folderSlug, feedback: 'Move the first entry.',
@@ -119,7 +121,7 @@ test('confirmed experiences persist across jobs and stay out of model prompts an
   assert.ok(updatedText.includes('Wrote daily notes for the library desk.'));
   assert.doesNotMatch(updatedText, /(?:14|18) volunteers/);
   const revisions = await service.listRevisions(second.folderSlug);
-  assert.deepEqual(revisions.map(({ experience }) => experience?.text ?? null), [HIDDEN, CORRECTED, null]);
+  assert.deepEqual(revisions.map(({ experience }) => experience?.text ?? null), [null, null, null]);
   await service.restoreRevision(second.folderSlug, 1);
   const afterRestore = await service.runChatTurn({
     ...secondInput, folderSlug: second.folderSlug, message: 'Refine the desk bullet.',

@@ -227,13 +227,19 @@ export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
         additionalProperties: false,
         required: ['operation', 'targetId', 'text', 'facts', 'derivedMetric', 'riskLevel', 'reviewReason'],
         properties: {
-          operation: { type: 'string', enum: ['rewrite_bullet', 'append_bullet', 'add_skills'] },
+          operation: {
+            type: 'string',
+            enum: ['rewrite_bullet', 'append_bullet', 'delete_bullet', 'reorder_bullets', 'add_skills', 'rewrite_skills'],
+          },
           targetId: { type: 'string' },
-          text: { type: 'string', description: 'Finished wording as it should appear on the resume, or the requested skill names.' },
+          text: {
+            type: 'string',
+            description: 'Polished wording as it should appear on the resume (use **bold** for emphasis matching neighboring bullets), comma-separated skills for add_skills, full category line for rewrite_skills, comma-separated bullet IDs in new order for reorder_bullets, or "" for delete_bullet.',
+          },
           facts: { type: 'array', items: EDIT_FACT_SCHEMA },
           derivedMetric: { anyOf: [DERIVED_METRIC_SCHEMA, { type: 'null' }] },
           riskLevel: { type: 'string', enum: ['low', 'needs_review'] },
-          reviewReason: { type: 'string', description: 'Short explanation in the user language when riskLevel is needs_review; empty string otherwise.' },
+          reviewReason: { type: 'string', description: 'Short, friendly summary of what changed (in the user language) shown in the before/after preview card.' },
         },
       },
     },
@@ -255,43 +261,35 @@ export function buildStructuredChatPrompt({
   const current = sources.filter(({ kind }) => kind === 'user').at(-1);
   const writingGuidance = condenseSkillDoc(skillDoc);
   return privacy.sanitizeText([
-    'Interpret the user’s resume request. Return only JSON matching the schema. Use no external tools.',
-    'Respond in the user’s language. Preserve the document’s language in resume edits.',
-    'For questions or advice return intent qa. For a genuinely ambiguous edit (unclear target or contradictory/hypothetical input) return intent clarify with a focused question and optional choices.',
-    'For edits return intent edit, baseRevision, and operations. Keep tailoredLatex empty and slots empty.',
-    'Be tolerant of casual, fragmented, or informal user notes: omitted subjects (e.g. "monitored ..."), missing pronouns, shorthand, mixed-language phrasing, or obvious typos (e.g. "terrafrom" -> "Terraform", "k8s" -> "Kubernetes"). Do NOT ask for clarification just because grammar is incomplete when the target role/section and factual action are clear.',
-    'The local companion validates and applies every operation. Match an offered target ID and its operation. Use rewrite_bullet for existing bullet or summary paragraph wording. To add a separate bullet, use append_bullet and retain the existing bullets. For add_skills, provide only the new skill names as a comma-separated list.',
-    'Match a named employer or role to its offered targets. When the user identifies an existing bullet by its content, use that bullet. Otherwise integrate the fact into a closely related existing bullet under the same role when it fits naturally, preserving its existing facts. Add a separate bullet for unrelated work or when the user explicitly requests one. Offered bullets are listed in document order, and roleId links work targets to eligible sources. Ask which bullet only when the role and placement cannot be inferred.',
-    RESUME_NOTE_RULE,
-    'Write plain text without LaTeX or Markdown. For each factual segment or skill, copy the finished words from text into facts[].claim. Put the verbatim supporting span from the sourceId in facts[].quote, preserving spelling and scope qualifiers. For example, the note “at the cafe I checked deliveries against invoices. add that to my resume” supports the bullet “Checked deliveries against invoices.” using the quote “I checked deliveries against invoices”. Do not cite a different roleId than the target role.',
-    'A user source that mentions multiple employers may contain rolePassages. Cite the passage for the employer where the work took place. If a new employer is absent from the available targets, explain that and ask where the user wants to put the experience.',
-    'To add a new fact to an existing bullet, keep the existing fact and give the new fact its own complete sentence in the same bullet, citing each source separately without implying the original work used the newly named technology unless stated.',
-    'When adding a named skill to a specific category, use that skills target. Cite the user’s affirmative statement about using the skill if available, even from an earlier turn. An explicit request to add named skills to the user’s own skills section supports those exact skill labels.',
-    'The latest user request is the final user source. Resolve “add that” and similar references using earlier listed user sources from this job. When the user explicitly corrects a previously stated number, tool, or detail (e.g. “actually it was 5 tables and 2 clusters” or “上次说错了”), treat the latest user correction as authoritative over earlier turns or the current draft; if multiple roles could match, return intent clarify asking which role with choices. An assistant reply or the job posting is context only.',
-    'When the user asks to keep a specific sentence verbatim while making room elsewhere, keep that wording unchanged and shorten another editable bullet if needed to fit one page. Preserve strict factual boundaries: never invent numbers, percentages, durations, or metrics; never convert negated, hypothetical, planned/future, or third-party statements into candidate claims; keep stated scope qualifiers (e.g. prototype, internship, test environment). For a percentage derived from a stated before and after value, use derivedMetric with exact quoted values from the same source, same unit and direction, and use “about” when rounded; otherwise set derivedMetric to null.',
-    'Set riskLevel to "low" and reviewReason to "" for straightforward affirmative facts and ordinary resume polishing (including spelling fixes, omitted subjects, and removing first-person pronouns). Set riskLevel to "needs_review" with a concise reviewReason in the user’s language when performing cross-language translation, heavy paraphrasing, or an assumption the user should review before saving.',
-    'Use concise resume wording so the requested changes fit on one page. Keep unrelated content, dates, employer names, links, and protected details intact.',
-    ...(proseRetry?.length ? [
-      'Repair only the operations listed below. Return intent edit and one replacement for each listed operation and targetId. For correctCitation: true, copy each claim unchanged, keep each sourceId and their order, and replace quote with the exact supporting words from that source in its original spelling and grammar. Keep each claim intact, using the original candidate text. For other entries, turn conversational text into a polished bullet while retaining the cited facts. If an exact citation cannot support the wording, omit that operation.',
-      `Operations to reword:\n${JSON.stringify(proseRetry)}`,
-    ] : []),
+    'You are a collaborative resume editor and writing coach. Interpret the user’s request and return only JSON matching the schema. Use no external tools.',
+    'Respond in the user’s language. Preserve the resume’s language in resume edits unless the user asks to translate.',
+    'For questions, advice, or hypotheticals (e.g., asking how to handle a skill the user has not used), return intent qa and do not edit the resume. Only return intent clarify when the target or intent is genuinely ambiguous.',
+    'For resume edits return intent edit, baseRevision, and operations (up to 12). Keep tailoredLatex empty and slots empty.',
+    'Trust the user as the authority on their own experience and instructions. Be fully tolerant of casual notes, fragments, Chinese/English mixing, omitted subjects, shorthand, and typos (e.g. "terrafrom" -> "Terraform", "k8s" -> "Kubernetes"). Your job is to polish, reorganize, and integrate their instructions into crisp, impactful resume language.',
+    'Available operations (match offered target IDs):\n' +
+      '- rewrite_bullet (target: any rewrite_bullet ID): rewrite, polish, merge, shorten, or translate an existing bullet or summary paragraph.\n' +
+      '- append_bullet (target: an append_bullet ID): add a new bullet to that role or section.\n' +
+      '- delete_bullet (target: any rewrite_bullet ID in a list with 2+ bullets): remove that bullet (set text to "").\n' +
+      '- reorder_bullets (target: an append_bullet ID with bulletIds): reorder bullets in that list by putting all bulletIds in the desired order, comma-separated, in text.\n' +
+      '- add_skills (target: an add_skills ID): append comma-separated new skills to that skills row.\n' +
+      '- rewrite_skills (target: an add_skills ID): replace that skills row completely (use this to delete, rename, or reorder skills, e.g. "Languages: Python, Go, SQL").',
+    'Formatting: write plain text without raw LaTeX commands. You MAY use **bold** around key metrics, technologies, or impact phrases to match the bolding style shown in neighboring bullets’ formattedText. Keep contact info, links, dates, and headings intact.',
+    'Editorial quality: match neighboring bullets in tone, tense, and conciseness. Omit first-person framing ("I", "at Company,") and editing directives ("add this to my resume") unless the user asks to keep exact wording verbatim. When the user corrects a previous detail or number, follow their latest instruction. Never fabricate numbers, metrics, or employers the user did not mention.',
+    'Set facts to [] and derivedMetric to null unless helpful, and write a brief, clear reviewReason (in the user’s language) explaining what changed so the user can review the before/after preview card and apply or tweak it.',
     ...(layoutRetry ? [
-      'One-page layout retry. Return a complete plan against the same revision, with at most six operations. Keep every approved fact and copy its sourceId and quote verbatim. Keep the original target for an approved rewrite or skill change. Shorten the draft enough to free lines by removing filler and compressing repeated wording. Keep actual tools, qualifications, actions, outcomes, and quantities.',
-      ...(layoutRetry.keepSeparateBullet
-        ? ['Keep the requested new bullet separate. Recover space from other editable bullets.']
-        : ['For an approved append_bullet within a role, you may replace that operation with rewrite_bullet on a closely related existing bullet in that same role. Keep all the original bullet’s facts and cite that bullet’s resume:0 source, then include the requested fact with its original source. Use two compact sentences when the two facts need separate attribution.']),
-      'Use the job description to prioritize concise rewrites. If more space is needed, shorten other long editable bullets, focusing on repetitive phrasing and details less central to this posting. Cite the current bullet’s own resume:0 source and preserve its facts. Keep all sections, job headings, dates, and formatting.',
-      ...(layoutRetry.previousCandidate ? ['A previous retry still needs room or could not be verified. Return a different plan. Keep every requested claim and its quote, and shorten enough of the longest existing bullets to free another line or two.'] : []),
-      ...(layoutRetry.keepRequestedWording ? ['The user requested exact wording. Keep those words unchanged in the approved operations. Make room by shortening a different existing bullet using its own cited facts.'] : []),
-      `Verified operations and layout diagnostics:\n${JSON.stringify(layoutRetry)}`,
+      'One-page layout retry. Return a complete edit plan against the same revision that fits strictly on one page. Keep the user’s requested changes and facts; tighten verbose wording or shorten other less-relevant bullets to recover lines while preserving key technologies and metrics.',
+      ...(layoutRetry.keepSeparateBullet ? ['Keep the requested new bullet separate and recover space from other bullets.'] : []),
+      ...(layoutRetry.keepRequestedWording ? ['Keep the user’s requested exact wording unchanged and shorten other bullets to make room.'] : []),
+      ...(layoutRetry.previousCandidate ? ['The previous retry still overflowed one page. Free another line or two across the longest bullets.'] : []),
+      `Layout diagnostics and current operations:\n${JSON.stringify(layoutRetry)}`,
     ] : []),
-    'Use intent generate only for an explicit request to tailor or regenerate from the master. For that specific intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
+    'Use intent generate only for an explicit request to tailor or regenerate fresh from the master. For that intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
     `Job: ${companyName || ''} · ${jobTitle || ''}`,
     `Existing draft: ${hasDraft ? 'yes' : 'no'}`,
     `Job description (context only):\n${String(jobDescription || '').slice(0, 12000)}`,
-    ...(writingGuidance ? [`Resume writing preferences (style only, subject to the edit rules above):\n${writingGuidance}`] : []),
+    ...(writingGuidance ? [`Resume writing preferences (style only):\n${writingGuidance}`] : []),
     `Master slots for explicit generation only (${masterFilename}):\n${formatSlotsForPrompt(extractLatexSlots(masterLatex).slots, privacy)}`,
-    `Assistant conversation context (not factual evidence): ${JSON.stringify((Array.isArray(history) ? history : [])
+    `Recent assistant replies (context only): ${JSON.stringify((Array.isArray(history) ? history : [])
       .filter((turn) => turn?.role === 'assistant' && typeof turn.text === 'string').slice(-4)
       .map((turn) => turn.text.slice(0, 800)))}`,
     `Targets and candidate evidence:\n${JSON.stringify({ revision, targets, sources })}`,

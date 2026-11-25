@@ -2100,8 +2100,9 @@ function appendEditOutcomes(container, msg, outcomes) {
     target.textContent = typeof outcome.target === 'string' ? outcome.target : '';
     if (target.textContent && !(msg.intent === 'clarify' && target.textContent === 'Resume')) heading.append(target);
 
+    const editableOp = !['delete_bullet', 'reorder_bullets'].includes(outcome.operation);
     let inlineEditorHost = null;
-    if (msg.confirmToken && !msg.overflowEditable && outcome.status === 'needs_confirm' && outcome.operationId) {
+    if (msg.confirmToken && !msg.overflowEditable && outcome.status === 'needs_confirm' && outcome.operationId && editableOp) {
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'btn btn-ghost btn-xs msg-edit-inline-btn';
@@ -2120,10 +2121,11 @@ function appendEditOutcomes(container, msg, outcomes) {
     const originalQuote = (typeof outcome.originalText === 'string' && outcome.originalText.trim())
       || (typeof outcome.sourceQuote === 'string' && outcome.sourceQuote.trim())
       || '';
-    if (outcome.status === 'needs_confirm' && originalQuote && originalQuote !== outcome.text) {
-      const quoteEl = document.createElement('p');
-      quoteEl.className = 'msg-edit-quote';
-      quoteEl.textContent = `${outcome.originalText ? 'Current' : 'Source'}: ${originalQuote}`;
+    if ((outcome.status === 'needs_confirm' || outcome.operation === 'delete_bullet') && originalQuote && originalQuote !== outcome.text) {
+      const quoteEl = document.createElement('div');
+      quoteEl.className = outcome.operation === 'delete_bullet' ? 'msg-edit-quote msg-edit-removed' : 'msg-edit-quote';
+      const prefix = outcome.operation === 'delete_bullet' ? 'Remove: ' : outcome.originalText ? 'Current: ' : 'Source: ';
+      renderFormattedText(quoteEl, `${prefix}${originalQuote}`);
       row.append(quoteEl);
     }
 
@@ -2132,12 +2134,18 @@ function appendEditOutcomes(container, msg, outcomes) {
       : '';
     for (const detail of new Set([outcome.message, outcome.question, appliedWording])) {
       if (typeof detail !== 'string' || !detail.trim() || detail === msg.text) continue;
-      const paragraph = document.createElement('p');
-      paragraph.textContent = detail;
-      row.append(paragraph);
+      if (detail === appliedWording && detail.includes('**')) {
+        const block = document.createElement('div');
+        renderFormattedText(block, detail);
+        row.append(block);
+      } else {
+        const paragraph = document.createElement('p');
+        paragraph.textContent = detail;
+        row.append(paragraph);
+      }
     }
 
-    if (msg.confirmToken && !msg.overflowEditable && outcome.status === 'needs_confirm' && outcome.operationId) {
+    if (msg.confirmToken && !msg.overflowEditable && outcome.status === 'needs_confirm' && outcome.operationId && editableOp) {
       inlineEditorHost = document.createElement('div');
       inlineEditorHost.className = 'msg-edit-inline-editor';
       inlineEditorHost.hidden = !Object.hasOwn(msg.wordingDrafts || {}, outcome.operationId);

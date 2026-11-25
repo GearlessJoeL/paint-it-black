@@ -142,13 +142,36 @@ function tailTrimmedEnd(visible, start, end) {
   return start + visible.slice(start, end).trimEnd().length;
 }
 
-function bulletStyle(visible, container, slotsByItem) {
+function markdownLatexText(value) {
+  let out = '';
+  let i = 0;
+  const src = String(value ?? '');
+  while (i < src.length) {
+    const match = src.slice(i).match(/^\\textbf\s*\{/);
+    if (match) {
+      const braceStart = i + match[0].length - 1;
+      const braceEnd = findMatchingBrace(src, braceStart);
+      if (braceEnd > braceStart) {
+        const inner = plainLatexText(src.slice(braceStart + 1, braceEnd));
+        out += inner ? `**${inner}**` : '';
+        i = braceEnd + 1;
+        continue;
+      }
+    }
+    const nextBold = src.indexOf('\\textbf', i + 1);
+    const chunkEnd = nextBold >= 0 ? nextBold : src.length;
+    out += src.slice(i, chunkEnd);
+    i = chunkEnd;
+  }
+  return plainLatexText(out);
+}
+
+function listItemsMeta(visible, container, slotsByItem) {
   const { items, bodyStart, bodyEnd, hasChildren } = container;
   if (!items.length || hasChildren) return null;
-  const styles = [];
-  // List options belong to the user's existing template.
   const options = visible.slice(bodyStart, bodyEnd).match(/^\s*\[[^\]]*\]/);
   let previousEnd = options ? bodyStart + options[0].length : bodyStart;
+  const entries = [];
   for (const { position, command } of items) {
     const slot = slotsByItem.get(position);
     if (!slot || slot.itemEnd > bodyEnd) return null;
@@ -162,16 +185,31 @@ function bulletStyle(visible, container, slotsByItem) {
       if (!close) return null;
       previousEnd += close[0].length;
     }
+    const itemFinish = previousEnd;
+    const lineStart = visible.lastIndexOf('\n', wrapperStart - 1) + 1;
+    const deleteStart = /^[\t ]*$/.test(visible.slice(lineStart, wrapperStart)) ? lineStart : wrapperStart;
+    const trailingNewline = visible.slice(itemFinish, bodyEnd).match(/^[\t ]*\r?\n/);
+    const deleteEnd = trailingNewline ? itemFinish + trailingNewline[0].length : itemFinish;
     const braced = command === 'resumeItem' || slot.braced;
-    styles.push({
+    entries.push({
+      slot,
+      wrapperStart,
+      itemFinish,
+      deleteStart,
+      deleteEnd,
       prefix: (wrapper ? '\\' + wrapper[1] + '{' : '') + '\\' + command + (braced ? '{' : ' '),
       suffix: (braced ? '}' : '') + (wrapper ? '}' : ''),
-      wrapperStart,
     });
   }
   if (visible.slice(previousEnd, bodyEnd).trim()) return null;
-  const last = styles.at(-1);
-  return styles.every(({ prefix, suffix }) => prefix === last.prefix && suffix === last.suffix) ? last : null;
+  return entries;
+}
+
+function bulletStyle(visible, container, slotsByItem) {
+  const entries = listItemsMeta(visible, container, slotsByItem);
+  if (!entries?.length) return null;
+  const last = entries.at(-1);
+  return entries.every(({ prefix, suffix }) => prefix === last.prefix && suffix === last.suffix) ? last : null;
 }
 
 function insertionBeforeListEnd(source, visible, container, style) {
@@ -200,15 +238,18 @@ function skillFields(visible, slot) {
     start = slot.start + separator.index + separator[0].length;
   }
   fields.push([start, slot.end]);
-  return fields.flatMap(([start, end]) => {
-    let index = tailTrimmedEnd(visible, start, end);
-    const field = visible.slice(start, index);
+  return fields.flatMap(([rawStart, end]) => {
+    const trimmedStart = rawStart + (visible.slice(rawStart, end).match(/^\s*/)?.[0].length || 0);
+    let index = tailTrimmedEnd(visible, trimmedStart, end);
+    const fieldEnd = index;
+    const field = visible.slice(trimmedStart, fieldEnd);
     const text = plainLatexText(field);
     if (!text || LINK_OR_PRIVATE.test(field) || hasNewRedactionPlaceholders('', field) || !hasBalancedLatexBraces(field) ||
         /\\(?:begin|end|item|tabularnewline)\b|(?<!\\)&/.test(field)) return [];
     const wholeStyle = field.match(/^\s*\\(?:textbf|textit|texttt|textnormal|emph)\s*\{/);
     if (wholeStyle && findMatchingBrace(field, wholeStyle[0].length - 1) === field.length - 1) index -= 1;
-    return [{ index, text }];
+    const boldPrefix = /^\\textbf\s*\{[^{}]+\}\s*:/.test(field);
+    return [{ fieldStart: trimmedStart, fieldEnd, index, text, boldPrefix }];
   });
 }
 
@@ -245,14 +286,33 @@ function analyzeDocument(tex, revisionId) {
     const roles = bullets.length && !overview ? roleHeadings(visible, section, occurrenceByIdentity) : [];
     const containers = bullets.length ? listContainers(visible, section) : [];
     const targetIds = [];
-    const addTarget = (operation, offset, text, heading, edit) => {
+    const addTarget = (operation, offset, text, heading, edit, extraDescriptor = {}) => {
       const id = 'target-' + digest([revision, operation, offset]).slice(0, 24);
       const textKind = edit.intro ? 'paragraph' : operation === 'add_skills' ? 'skills' : 'bullet';
-      const descriptor = { id, operation, textKind, section: name, role: heading?.role || null, roleId: heading?.roleId || null, text };
+      const descriptor = {
+        id, operation, textKind, section: name, role: heading?.role || null, roleId: heading?.roleId || null, text,
+        ...extraDescriptor,
+      };
       targets.set(id, { descriptor, edit });
       targetIds.push(id);
+      return id;
     };
 
+    const slotsByItem = new Map(bullets.map((slot) => [slot.itemStart, slot]));
+    const itemMetaBySlotStart = new Map();
+    const containerMeta = new Map();
+    for (let cIndex = 0; cIndex < containers.length; cIndex += 1) {
+      const container = containers[cIndex];
+      const entries = listItemsMeta(visible, container, slotsByItem);
+      if (!entries) continue;
+      const listKey = `${sectionId}:list:${cIndex}`;
+      containerMeta.set(container, { listKey, entries });
+      for (const entry of entries) {
+        itemMetaBySlotStart.set(entry.slot.start, { ...entry, listKey, listItemCount: entries.length });
+      }
+    }
+
+    const targetIdBySlotStart = new Map();
     for (const slot of rewrites) {
       const original = source.slice(slot.start, slot.end);
       if (original !== visible.slice(slot.start, slot.end) || LINK_OR_PRIVATE.test(original) ||
@@ -267,18 +327,25 @@ function analyzeDocument(tex, revisionId) {
       const start = slot.start + (original.length - original.trimStart().length);
       const end = tailTrimmedEnd(visible, start, slot.end);
       const heading = intro ? null : roleForBullet(visible, roles, containers, bullets, slot);
-      addTarget('rewrite_bullet', start, text, heading, { start, end, intro });
+      const meta = intro ? null : itemMetaBySlotStart.get(slot.start);
+      const formatted = /\\textbf\s*\{/.test(original) ? markdownLatexText(original) : '';
+      const id = addTarget('rewrite_bullet', start, text, heading, {
+        start, end, intro,
+        ...(meta && { deleteStart: meta.deleteStart, deleteEnd: meta.deleteEnd, listKey: meta.listKey, listItemCount: meta.listItemCount }),
+      }, {
+        ...(formatted && formatted !== text && { formattedText: formatted }),
+      });
+      targetIdBySlotStart.set(slot.start, id);
     }
 
     for (const slot of skills) {
       if (source.slice(slot.start, slot.end) !== visible.slice(slot.start, slot.end)) continue;
-      for (const { index, text } of skillFields(visible, slot)) {
-        addTarget('add_skills', index, text, null, { start: index, end: index });
+      for (const { fieldStart, fieldEnd, index, text, boldPrefix } of skillFields(visible, slot)) {
+        addTarget('add_skills', index, text, null, { start: index, end: index, fieldStart, fieldEnd, boldPrefix });
       }
     }
 
     if (bullets.length && (overview || roles.length)) {
-      const slotsByItem = new Map(bullets.map((slot) => [slot.itemStart, slot]));
       const byRole = new Map();
       for (const container of containers) {
         const heading = roleAt(roles, container.start);
@@ -295,7 +362,22 @@ function analyzeDocument(tex, revisionId) {
         if (!style) continue;
         const { index, prefix, suffix } = insertionBeforeListEnd(source, visible, container, style);
         const context = container.items.map(({ position }) => plainLatexText(slotsByItem.get(position).content)).join('\n');
-        addTarget('append_bullet', index, context, heading, { start: index, end: index, prefix, suffix });
+        const cMeta = containerMeta.get(container);
+        const listItems = cMeta && cMeta.entries.length >= 2 &&
+          cMeta.entries.every((e) => targetIdBySlotStart.has(e.slot.start))
+          ? cMeta.entries.map((e) => ({
+            targetId: targetIdBySlotStart.get(e.slot.start),
+            start: e.wrapperStart,
+            end: e.itemFinish,
+            text: plainLatexText(e.slot.content),
+          }))
+          : null;
+        addTarget('append_bullet', index, context, heading, {
+          start: index, end: index, prefix, suffix,
+          ...(listItems && { listItems }),
+        }, {
+          ...(listItems && { bulletIds: listItems.map(({ targetId }) => targetId) }),
+        });
       }
     }
     sections.push({
@@ -324,6 +406,30 @@ function escapeText(value) {
   return value.replace(/[\\{}$&%#_~^<>|]/g, (char) => ESCAPED_TEXT[char]);
 }
 
+function escapeWithBold(value) {
+  let out = '';
+  let last = 0;
+  for (const match of value.matchAll(/\*\*([^*\n]+?)\*\*/g)) {
+    if (match.index > last) out += escapeText(value.slice(last, match.index));
+    out += `\\textbf{${escapeText(match[1])}}`;
+    last = match.index + match[0].length;
+  }
+  if (last < value.length) out += escapeText(value.slice(last));
+  return out;
+}
+
+export function stripInlineMarkdown(value) {
+  return String(value ?? '').replace(/\*\*([^*\n]+?)\*\*/g, '$1');
+}
+
+function compatibleOperation(targetOperation, requestedOperation) {
+  if (targetOperation === requestedOperation) return true;
+  if (targetOperation === 'rewrite_bullet' && requestedOperation === 'delete_bullet') return true;
+  if (targetOperation === 'append_bullet' && requestedOperation === 'reorder_bullets') return true;
+  if (targetOperation === 'add_skills' && requestedOperation === 'rewrite_skills') return true;
+  return false;
+}
+
 function newSkillTerms(operation, previousText) {
   const source = operation.skills ?? (typeof operation.text === 'string' ? operation.text.split(/\s*[,;]\s*/) : null);
   if (!Array.isArray(source) || !source.length) throw new Error('Include at least one skill to add.');
@@ -347,29 +453,84 @@ export function applyStructuredEdits(tex, { revisionId, operations } = {}) {
   const applied = [];
   const edits = [];
   const seen = new Set();
+  const deletionsByList = new Map();
   for (const operation of operations) {
     const { descriptor, edit } = targets.get(operation?.targetId) || {};
-    if (!descriptor || descriptor.operation !== operation.operation) throw new Error('The resume edit target is unavailable or stale.');
+    const opName = operation?.operation;
+    if (!descriptor || !compatibleOperation(descriptor.operation, opName)) {
+      throw new Error('The resume edit target is unavailable or stale.');
+    }
     if (seen.has(descriptor.id)) throw new Error('A resume edit target can only be used once.');
     seen.add(descriptor.id);
     const { start, end, prefix = '', suffix = '', intro = false } = edit;
     const before = descriptor.text;
     let text;
-    let replacement;
-    if (operation.operation === 'add_skills') {
+    if (opName === 'add_skills') {
       const skills = newSkillTerms(operation, before);
       text = skills.join(', ');
       const separator = /[,:;]$/.test(before) ? ' ' : ', ';
-      replacement = separator + escapeText(text);
+      edits.push({ start, end, replacement: separator + escapeText(text) });
+    } else if (opName === 'rewrite_skills') {
+      text = checkedText(operation.text);
+      let replacement;
+      const labeled = edit.boldPrefix && !text.includes('**') && text.match(/^([^:]{1,60}):\s*(.*)$/);
+      if (labeled) {
+        replacement = `\\textbf{${escapeText(labeled[1].trim())}}: ${escapeWithBold(labeled[2].trim())}`;
+      } else {
+        replacement = escapeWithBold(text);
+      }
+      if (replacement === source.slice(edit.fieldStart, edit.fieldEnd)) {
+        throw new Error('The skills line is unchanged.');
+      }
+      edits.push({ start: edit.fieldStart, end: edit.fieldEnd, replacement });
+    } else if (opName === 'delete_bullet') {
+      if (intro || edit.deleteStart == null || edit.deleteEnd == null || !edit.listKey) {
+        throw new Error('This item cannot be deleted safely in the template.');
+      }
+      const nextCount = (deletionsByList.get(edit.listKey) || 0) + 1;
+      if (edit.listItemCount - nextCount < 1) {
+        throw new Error('Keep at least one bullet in each list so the template stays valid.');
+      }
+      deletionsByList.set(edit.listKey, nextCount);
+      text = '';
+      edits.push({ start: edit.deleteStart, end: edit.deleteEnd, replacement: '' });
+    } else if (opName === 'reorder_bullets') {
+      if (!Array.isArray(edit.listItems) || edit.listItems.length < 2) {
+        throw new Error('This list needs at least two bullets to reorder.');
+      }
+      const rawOrder = Array.isArray(operation.order)
+        ? operation.order
+        : String(operation.text || '').split(/[\s,;|]+/).map((s) => s.trim()).filter(Boolean);
+      const currentIds = edit.listItems.map(({ targetId }) => targetId);
+      if (rawOrder.length !== currentIds.length || new Set(rawOrder).size !== currentIds.length ||
+          rawOrder.some((id) => !currentIds.includes(id))) {
+        throw new Error('Provide every bullet ID in the list exactly once to reorder.');
+      }
+      if (rawOrder.every((id, index) => id === currentIds[index])) {
+        throw new Error('The bullet order is unchanged.');
+      }
+      const byId = new Map(edit.listItems.map((item) => [item.targetId, item]));
+      for (let i = 0; i < edit.listItems.length; i += 1) {
+        const slotItem = edit.listItems[i];
+        const desiredItem = byId.get(rawOrder[i]);
+        edits.push({
+          start: slotItem.start,
+          end: slotItem.end,
+          replacement: source.slice(desiredItem.start, desiredItem.end),
+        });
+      }
+      text = rawOrder.map((id, idx) => `${idx + 1}. ${byId.get(id).text}`).join(' | ');
     } else {
       text = checkedText(operation.text);
       if (intro && hasIdentifyingText(text, overviewPrivacy)) throw new Error('Use summary text without contact details.');
-      if (operation.operation === 'rewrite_bullet' && text === before) throw new Error('The rewritten bullet is unchanged.');
-      replacement = prefix + escapeText(text) + suffix;
+      const renderedInline = escapeWithBold(text);
+      if (opName === 'rewrite_bullet' && renderedInline === source.slice(start, end)) {
+        throw new Error('The rewritten bullet is unchanged.');
+      }
+      edits.push({ start, end, replacement: prefix + renderedInline + suffix });
     }
-    edits.push({ start, end, replacement });
     applied.push({
-      operation: descriptor.operation, textKind: descriptor.textKind, targetId: descriptor.id,
+      operation: opName, textKind: descriptor.textKind, targetId: descriptor.id,
       section: descriptor.section, roleId: descriptor.roleId, before, text,
     });
   }

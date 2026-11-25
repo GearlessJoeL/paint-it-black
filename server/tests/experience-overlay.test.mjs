@@ -79,7 +79,7 @@ test('old slot trailers still round-trip and a confirmed role survives a unique 
   assert.equal(apply({ latex: duplicate, target: 'role', previous }), null);
 });
 
-test('a compiled overview overlay remains local through a later structured chat edit', async (t) => {
+test('saved experiences do not silently inject into tailored drafts or chat edits', async (t) => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-overview-integration-'));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
   const masterPath = path.join(workspace, 'resume.tex');
@@ -100,35 +100,35 @@ test('a compiled overview overlay remains local through a later structured chat 
       }
       const context = JSON.parse(prompt.split('Targets and candidate evidence:\n')[1].split('\n\nCurrent request source:')[0]);
       const match = context.targets.find(({ text }) => text === 'Prepared weekly desk notes for incoming volunteers.');
-      const prior = context.sources.find(({ id }) => id === 'resume:0:' + match.id);
       const next = 'Prepared weekly desk notes.';
       return { data: { intent: 'edit', baseRevision: context.revision, operations: [{
-        targetId: match.id, operation: 'rewrite_bullet', text: next, derivedMetric: null,
-        facts: [{ sourceId: prior.id, quote: prior.text, claim: next }],
+        targetId: match.id, operation: 'rewrite_bullet', text: next, derivedMetric: null, facts: [],
       }] } };
     },
   });
   const { service } = createCompanionServer({ config: { resumeRepoDir: workspace, dataDir: path.join(workspace, 'state') }, registry });
   const state = await service.experienceLibrary.review(masterPath, master);
   const targetKey = state.targets.find(({ kind }) => kind === 'overview').key;
-  const saved = await service.experienceLibrary.mutate(masterPath, master, {
+  await service.experienceLibrary.mutate(masterPath, master, {
     action: 'save', master: state.master, revision: state.revision, targetKey, text: fact,
   });
   const posting = { agentId: 'fixture', companyName: 'Fictional Archive', jobTitle: 'Archive Assistant',
     companyManual: true, jobTitleManual: true, jobDescription: 'Train volunteers in archive procedures and prepare weekly desk notes.' };
   const initial = await service.runTailorJob(posting);
-  assert.equal(initial.experience.id, saved.entries[0].id);
-  const after = await service.runChatTurn({ ...posting, folderSlug: initial.folderSlug, editProtocol: 1, baseVersion: 1,
+  assert.equal(initial.experience, null);
+  const preview = await service.runChatTurn({ ...posting, folderSlug: initial.folderSlug, editProtocol: 1, baseVersion: 1,
     sessionKey: 'test-overview-chat', messageId: 'test-overview-turn', message: 'Shorten the desk notes bullet.' });
+  assert.equal(preview.intent, 'confirm');
+  const confirmed = await service.confirmStructuredEdit({ token: preview.confirmToken, sessionKey: 'test-overview-chat' });
+  const after = confirmed.result;
   assert.equal(after.activeVersion, 2);
-  assert.equal(after.experience.id, initial.experience.id);
+  assert.equal(after.experience, null);
   assert.deepEqual(after.editOutcomes.map(({ status }) => status), ['applied']);
   assert.equal(prompts.length, 2);
   assert.equal(after.pageCount, 1);
   const pdf = await extractResumePdfText(await fs.readFile(after.pdfPath));
-  for (const line of ['Prepared public records reports.', 'Organized service data.', fact, 'Prepared weekly desk notes.']) {
-    assert.ok(pdf.includes(line), line);
-  }
+  assert.ok(pdf.includes('Prepared weekly desk notes.'));
+  assert.ok(!pdf.includes(fact));
 });
 
 test('legacy saved notes render as local resume wording, including when replaying an old raw overlay', () => {
@@ -186,9 +186,16 @@ test('local experience reuse cannot replace the only current bullet with product
 
   const unrelatedResult = await service.runTailorJob({ ...posting, companyName: 'Fictional Archive' });
   assert.equal(unrelatedResult.pageCount, 1);
-  assert.equal(unrelatedResult.experience.id, saved.entries[0].id);
+  assert.equal(unrelatedResult.experience, null);
   const previous = unwrapExperience(await fs.readFile(unrelatedResult.texPath, 'utf8'));
   assert.ok(previous.latex.includes(tailored));
+
+  // Direct overlayExperience still protects company/product evidence when invoked explicitly.
+  const directOverlay = overlayExperience({
+    entries: saved.entries, masterLatex: master, latex: previous.latex,
+    companyName: 'Fictional Archive', jobDescription: posting.jobDescription,
+  });
+  assert.equal(directOverlay.usage.id, saved.entries[0].id);
 
   for (const { companyName, jobDescription } of [
     { companyName: 'Northstar', jobDescription: posting.jobDescription },
@@ -204,7 +211,7 @@ test('local experience reuse cannot replace the only current bullet with product
 
     const replay = overlayExperience({
       entries: saved.entries, masterLatex: master, latex: previous.latex,
-      companyName, jobDescription, previous,
+      companyName, jobDescription, previous: unwrapExperience(directOverlay.latex),
     });
     assert.equal(replay, null);
   }

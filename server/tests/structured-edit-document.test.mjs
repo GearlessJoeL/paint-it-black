@@ -182,3 +182,59 @@ Library Studies diploma.
     assert.deepEqual(describeStructuredEditDocument(source.replace(original, protectedText)).targets, []);
   }
 });
+
+test('supports inline **bold** formatting, delete_bullet, reorder_bullets, and rewrite_skills', () => {
+  const richResume = RESUME.replace(
+    '    \\resumeItem{Cataloged damaged records.}',
+    [
+      '    \\resumeItem{Cataloged \\textbf{500+} damaged records.}',
+      '    \\resumeItem{Digitized archival maps for public search.}',
+      '    \\resumeItem{Trained volunteers on intake logs.}',
+    ].join('\n'),
+  );
+  const { targets } = describeStructuredEditDocument(richResume, { revisionId: 'v1' });
+  const bullets = targets.filter(({ operation, role }) => operation === 'rewrite_bullet' && role?.organization === 'City Archives');
+  assert.equal(bullets.length, 3);
+  assert.equal(bullets[0].formattedText, 'Cataloged **500+** damaged records.');
+
+  // 1. Inline **bold** compiles to \textbf{} with safe escaping.
+  const boldEdit = applyStructuredEdits(richResume, {
+    revisionId: 'v1',
+    operations: [{ operation: 'rewrite_bullet', targetId: bullets[0].id, text: 'Cataloged **1,000+** records with **99% accuracy** & zero loss.' }],
+  });
+  assert.ok(boldEdit.latex.includes(String.raw`\resumeItem{Cataloged \textbf{1,000+} records with \textbf{99\% accuracy} \& zero loss.}`));
+
+  // 2. delete_bullet removes a bullet cleanly and refuses deleting the last bullet of a list.
+  const deleted = applyStructuredEdits(richResume, {
+    revisionId: 'v1',
+    operations: [{ operation: 'delete_bullet', targetId: bullets[1].id, text: '' }],
+  });
+  assert.ok(!deleted.latex.includes('Digitized archival maps'));
+  assert.ok(deleted.latex.includes('Cataloged \\textbf{500+} damaged records.'));
+  assert.ok(deleted.latex.includes('Trained volunteers on intake logs.'));
+  assert.throws(() => applyStructuredEdits(richResume, {
+    revisionId: 'v1',
+    operations: bullets.map(({ id }) => ({ operation: 'delete_bullet', targetId: id, text: '' })),
+  }), /at least one bullet/i);
+
+  // 3. reorder_bullets swaps raw items preserving \textbf{} formatting.
+  const listTarget = targets.find(({ operation, role }) => operation === 'append_bullet' && role?.organization === 'City Archives');
+  assert.deepEqual(listTarget.bulletIds, bullets.map(({ id }) => id));
+  const reordered = applyStructuredEdits(richResume, {
+    revisionId: 'v1',
+    operations: [{ operation: 'reorder_bullets', targetId: listTarget.id, text: [bullets[2].id, bullets[0].id, bullets[1].id].join(', ') }],
+  });
+  const idxTrained = reordered.latex.indexOf('Trained volunteers');
+  const idxCataloged = reordered.latex.indexOf('Cataloged \\textbf{500+}');
+  const idxDigitized = reordered.latex.indexOf('Digitized archival');
+  assert.ok(idxTrained > 0 && idxTrained < idxCataloged && idxCataloged < idxDigitized);
+
+  // 4. rewrite_skills replaces/deletes/reorders skills while preserving \textbf{Category}: prefix.
+  const toolsTarget = targets.find(({ operation, text }) => operation === 'add_skills' && text.startsWith('Tools'));
+  const rewrittenSkills = applyStructuredEdits(richResume, {
+    revisionId: 'v1',
+    operations: [{ operation: 'rewrite_skills', targetId: toolsTarget.id, text: 'Tools: Spreadsheets, Python, SQL' }],
+  });
+  assert.ok(rewrittenSkills.latex.includes(String.raw`\textbf{Tools}: Spreadsheets, Python, SQL`));
+  assert.ok(!rewrittenSkills.latex.includes('Data entry'));
+});
