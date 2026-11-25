@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
-import { validateEditEvidence } from './structured-edit-evidence.mjs';
+import { prepareVerifiedEdit, validateEditEvidence } from './structured-edit-evidence.mjs';
 import { issueExperienceToken, structuredExperienceTargets } from './structured-edit-experiences.mjs';
 import { isResumeOverviewSection } from './latex-slots.mjs';
 
@@ -129,17 +129,17 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
     const safeSources = operation === 'rewrite_bullet' && !target.roleId && !isResumeOverviewSection(target.section)
       ? sources.filter(({ id }) => id === `resume:0:${target.id}`)
       : sources;
-    const reason = validateEditEvidence({
+    const verified = prepareVerifiedEdit({
       operation,
       facts: step.facts, sources: safeSources, targetRoleId: target.roleId || null, text: step.text, derivedMetric: step.derivedMetric,
     });
-    if (reason) {
-      outcomes.push(outcome(operation, label, 'rejected', reason));
+    if (verified.reason) {
+      outcomes.push(outcome(operation, label, 'rejected', verified.reason));
       continue;
     }
     let appliedText;
     try {
-      const rendered = applyStructuredEdits(tex, { revisionId, operations: [{ operation, targetId: target.id, text: step.text }] });
+      const rendered = applyStructuredEdits(tex, { revisionId, operations: [{ operation, targetId: target.id, text: verified.text }] });
       if (rendered.latex === tex) {
         outcomes.push(outcome(operation, label, 'rejected', 'The proposed wording is already present.'));
         continue;
@@ -150,7 +150,7 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       continue;
     }
     usedTargets.add(target.id);
-    approved.push({ step, target, appliedText, outcomeIndex: outcomes.length });
+    approved.push({ step: { ...step, text: verified.text, facts: verified.facts }, target, appliedText, outcomeIndex: outcomes.length });
     outcomes.push({ ...outcome(operation, label, 'applied', 'Applied to this version.'), text: privacy.sanitizeText(appliedText) });
   }
   if (!approved.length) return { outcomes };

@@ -13,6 +13,9 @@ const WORD_EDGE = /[\p{L}\p{M}\p{N}+#]/u;
 const HAN = /\p{Script=Han}/u;
 const CONNECTORS_ONLY = /^(?:[\s,.;:!?，、。！？；()&—–]|\band\b|和|及)*$/iu;
 const SENTENCE_BREAK = /[.!?;。！？；]/u;
+const COORDINATING_GAP = /^\s*[,，、]?\s*(?:and\b|和|及)?\s*$/iu;
+const COORDINATING_PREFIX = /^(?:and\s+|[和及]\s*)/iu;
+const TRAILING_COMMA = /[,，、]$/u;
 const CLAIM_ACTION = /^(?:appl(?:ied|ies)|builds|coordinat(?:ed|es)|complet(?:ed|es)|contribut(?:ed|es)|creat(?:ed|es)|deliver(?:ed|s)|design(?:ed|s)|develop(?:ed|s)|deploy(?:ed|s)|document(?:ed|s)|earn(?:ed|s)|evaluat(?:ed|es)|help(?:ed|s)|implement(?:ed|s)|improv(?:ed|es)|increas(?:ed|es)|led|leads|maintain(?:ed|s)|manag(?:ed|es)|optimiz(?:ed|es)|present(?:ed|s)|process(?:ed|es)|publish(?:ed|es)|receiv(?:ed|es)|reduc(?:ed|es)|research(?:ed|es)|serv(?:ed|es)|support(?:ed|s)|test(?:ed|s)|train(?:ed|s)|us(?:ed|es)|verif(?:ied|ies)|work(?:ed|s)|wrote|writes)\b/;
 const CLAIM_FRAGMENT = /^(?:[<>+=-]?\d|(?:about|approximately|as|at least|by|for|from|in|of|over|roughly|since|to|using|with|duration|years?|months?|weeks?|days?|hours?|minutes?|seconds?)\b|为期|為期|超过|超過|至少|约|約)/iu;
 const SKILL_LABEL = /^[\p{L}\p{M}\p{N}./+#() -]{1,80}$/u;
@@ -268,8 +271,8 @@ function completeClaim(claim) {
   const action = claim.replace(/\\(?:textbf|textit|emph)\s*\{([^{}]+)\}/g, '$1')
     .replace(/^[\p{L}][\p{L}\p{M}\p{N} /&()+-]{0,60}:\s*/u, '');
   const tokens = words(action);
-  return CLAIM_ACTION.test(tokens.join(' ')) || TOOL_ACTION_VERBS.has(tokens[0]) || OTHER_ACTION_VERBS.test(tokens[0]) ||
-    CHINESE_ACTION.test(action.replace(CHINESE_SUBJECT, ''));
+  return tokens.length > 1 && (CLAIM_ACTION.test(tokens.join(' ')) || TOOL_ACTION_VERBS.has(tokens[0]) ||
+    OTHER_ACTION_VERBS.test(tokens[0]) || /^[a-z]{3,}ed$/.test(tokens[0]) || CHINESE_ACTION.test(action.replace(CHINESE_SUBJECT, '')));
 }
 
 function supportsSkill(context, quote, claim) {
@@ -341,7 +344,7 @@ function metricRewrite(metric, fact) {
   return fact.quote.replace(metric.quote, rewritten);
 }
 
-export function validateEditEvidence({ facts, sources, targetRoleId, operation, text, derivedMetric } = {}) {
+function checkEditEvidence({ facts, sources, targetRoleId, operation, text, derivedMetric } = {}, repairs) {
   if (typeof text !== 'string' || !text.trim() || text.length > 4096 ||
       !Array.isArray(facts) || !facts.length || facts.length > 24 || !Array.isArray(sources) ||
       (targetRoleId !== undefined && targetRoleId !== null && (typeof targetRoleId !== 'string' || !targetRoleId))) {
@@ -390,22 +393,62 @@ export function validateEditEvidence({ facts, sources, targetRoleId, operation, 
         }
       }
     }
-    ranges.push({ ...claim, sourceId: source.id, claim: fact.claim });
+    ranges.push({ ...claim, fact });
   }
 
   if (derivedMetric && !usedDerivation) return 'The proposed calculation could not be verified against the cited figures.';
   let previous;
-  for (const range of ranges.sort((left, right) => left.start - right.start)) {
+  ranges.sort((left, right) => left.start - right.start);
+  for (const range of ranges) {
     const gap = text.slice(previous?.end || 0, range.start);
     if (range.start < (previous?.end || 0) || !CONNECTORS_ONLY.test(gap)) {
       return 'Some of the new wording is missing its own supporting evidence.';
     }
-    if (operation !== 'add_skills' && previous && previous.sourceId !== range.sourceId &&
-        (!(SENTENCE_BREAK.test(previous.claim.slice(-1)) || SENTENCE_BREAK.test(gap)) ||
-          !completeClaim(previous.claim) || !completeClaim(range.claim))) {
-      return 'Facts from different sources need separate, complete statements.';
+    if (operation !== 'add_skills' && previous && previous.fact.sourceId !== range.fact.sourceId) {
+      const left = previous.fact.claim;
+      const right = range.fact.claim;
+      const separated = SENTENCE_BREAK.test(left.slice(-1)) || SENTENCE_BREAK.test(gap);
+      const repairable = repairs && COORDINATING_GAP.test(gap) &&
+        (gap.trim() || TRAILING_COMMA.test(left) || COORDINATING_PREFIX.test(right));
+      if (!completeClaim(left) || !completeClaim(right) || (!separated && !repairable)) {
+        return 'Facts from different sources need separate, complete statements.';
+      }
+      if (!separated) repairs.joins.push({ previous, range });
     }
     previous = range;
   }
+  if (repairs) repairs.ranges = ranges;
   return CONNECTORS_ONLY.test(text.slice(previous.end)) ? null : 'Some of the new wording is missing its own supporting evidence.';
+}
+
+export function validateEditEvidence(input) {
+  return checkEditEvidence(input);
+}
+
+export function prepareVerifiedEdit(input) {
+  const repairs = { joins: [] };
+  const reason = checkEditEvidence(input, repairs);
+  if (reason || !repairs.joins.length) return { reason, text: input.text, facts: input.facts };
+
+  // Only change the punctuation and casing at boundaries between verified claims.
+  const claims = new Map();
+  const splitBefore = new Set();
+  for (const { previous, range } of repairs.joins) {
+    claims.set(previous, (claims.get(previous) ?? previous.fact.claim).replace(TRAILING_COMMA, ''));
+    const statement = range.fact.claim.replace(COORDINATING_PREFIX, '');
+    claims.set(range, statement.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase()));
+    splitBefore.add(range);
+  }
+  let position = 0;
+  let text = '';
+  const replacements = new Map();
+  for (const range of repairs.ranges) {
+    const claim = claims.get(range) ?? range.fact.claim;
+    text += (splitBefore.has(range) ? '. ' : input.text.slice(position, range.start)) + claim;
+    position = range.end;
+    if (claim !== range.fact.claim) replacements.set(range.fact, { ...range.fact, claim });
+  }
+  text += input.text.slice(position);
+  const facts = input.facts.map((fact) => replacements.get(fact) ?? fact);
+  return { reason: validateEditEvidence({ ...input, text, facts }), text, facts };
 }

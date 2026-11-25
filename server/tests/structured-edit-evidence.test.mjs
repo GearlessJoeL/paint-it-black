@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateEditEvidence } from '../structured-edit-evidence.mjs';
+import { prepareVerifiedEdit, validateEditEvidence } from '../structured-edit-evidence.mjs';
 
 function source(id, text, kind = 'resume', roleId) {
   return { id, text, kind, roleId };
@@ -169,6 +169,37 @@ test('different sources cannot contribute dependent duration or qualifier fragme
   assert.match(check(first + ' and ' + next + '.', [skills, responsibility], [fact(skills, first), fact(responsibility, next)]),
     /separate, complete/);
   assert.equal(check(first + '. ' + next + '.', [skills, responsibility], [fact(skills, first), fact(responsibility, next)]), null);
+});
+
+test('separates verified action statements without synthesizing their relationship', () => {
+  const original = source('resume', 'Onboarded two engineers.', 'resume', 'ops');
+  const usage = source('user', 'I used Pulumi to initialize cloud resources.', 'user', 'ops');
+  const detail = source('incident', 'I investigated availability incidents.', 'user', 'ops');
+  const sources = [original, usage, detail];
+  const first = 'Onboarded two engineers,';
+  const second = 'and initialized cloud resources using Pulumi';
+  const third = 'investigated availability incidents';
+  const input = {
+    operation: 'rewrite_bullet', targetRoleId: 'ops', sources,
+    text: `${first} ${second}, ${third}.`,
+    facts: [fact(detail, third), fact(original, first), fact(usage, second)],
+  };
+  assert.match(validateEditEvidence(input), /separate, complete/);
+  const result = prepareVerifiedEdit(input);
+  assert.equal(result.reason, null);
+  assert.equal(result.text, 'Onboarded two engineers. Initialized cloud resources using Pulumi. Investigated availability incidents.');
+  assert.deepEqual(result.facts, [
+    fact(detail, 'Investigated availability incidents'), fact(original, 'Onboarded two engineers'),
+    fact(usage, 'Initialized cloud resources using Pulumi'),
+  ]);
+
+  for (const unverified of [
+    { ...input, text: 'Onboarded two engineers with Pulumi.', facts: [fact(original, 'Onboarded two engineers'), fact(usage, 'with Pulumi', 'Pulumi')] },
+    { ...input, text: 'Onboarded two engineers while initializing cloud resources using Pulumi.',
+      facts: [fact(original, 'Onboarded two engineers'), fact(usage, 'initializing cloud resources using Pulumi')] },
+    { ...input, targetRoleId: 'somewhere-else' },
+    { ...input, text: input.text.replace('two engineers', 'ten engineers') },
+  ]) assert.ok(prepareVerifiedEdit(unverified).reason);
 });
 
 test('rejects directive-only, hypothetical, negated, and third-party sources', () => {
