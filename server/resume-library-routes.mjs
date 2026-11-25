@@ -158,6 +158,10 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
 
   const editor = createResumeEditor({
     compiler: manualTexCompiler, library, experienceLibrary, readExperienceMaster,
+    async readJobDescription(item) {
+      const service = await scopedService(item.workspace);
+      return (await service.getTailoredDetails(item.folderSlug))?.jobDescription || '';
+    },
     async readSource(asset) {
       const { file, size } = await openAsset(asset);
       try {

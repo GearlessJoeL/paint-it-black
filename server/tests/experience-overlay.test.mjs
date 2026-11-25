@@ -148,3 +148,66 @@ test('legacy saved notes render as local resume wording, including when replayin
   }
   assert.equal(entry.text, note);
 });
+
+test('local experience reuse cannot replace the only current bullet with products relevant to the posting', async (t) => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-overlay-job-evidence-'));
+  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  const masterPath = path.join(workspace, 'resume.tex');
+  const original = 'Automated documentation with the Northstar MCP and ProjectAtlas.';
+  const tailored = 'Maintained documentation automation using the Northstar MCP and ProjectAtlas.';
+  const libraryFact = 'Built internal automation for engineering teams using ReleaseForge.';
+  const master = String.raw`\documentclass{article}
+\newcommand{\resumeSubheading}[4]{\noindent\textbf{#1}\quad #2\quad #3\par}
+\newcommand{\resumeItem}[1]{\noindent #1\par}
+` + MASTER.replace('Summarized desk notes.', original);
+  await fs.writeFile(masterPath, master);
+
+  const prompts = [];
+  const registry = new AgentRegistry().register({
+    id: 'fixture', label: 'Fixture',
+    async runStructuredPrompt({ prompt }) {
+      prompts.push(prompt);
+      assert.doesNotMatch(prompt, /ReleaseForge|paint-it-black-experience/);
+      return { data: { slots: [{ id: 'B3', latex: tailored }] } };
+    },
+  });
+  const { service } = createCompanionServer({
+    config: { resumeRepoDir: workspace, dataDir: path.join(workspace, 'state') }, registry,
+  });
+  const library = await service.experienceLibrary.review(masterPath, master);
+  const role = library.targets.find(({ label }) => label.includes('Harbor Center'));
+  const saved = await service.experienceLibrary.mutate(masterPath, master, {
+    action: 'save', master: library.master, revision: library.revision, targetKey: role.key, text: libraryFact,
+  });
+  const posting = {
+    agentId: 'fixture', jobTitle: 'Integration Engineer', companyManual: true, jobTitleManual: true,
+    jobDescription: 'Build internal automation for engineering teams.',
+  };
+
+  const unrelatedResult = await service.runTailorJob({ ...posting, companyName: 'Fictional Archive' });
+  assert.equal(unrelatedResult.pageCount, 1);
+  assert.equal(unrelatedResult.experience.id, saved.entries[0].id);
+  const previous = unwrapExperience(await fs.readFile(unrelatedResult.texPath, 'utf8'));
+  assert.ok(previous.latex.includes(tailored));
+
+  for (const { companyName, jobDescription } of [
+    { companyName: 'Northstar', jobDescription: posting.jobDescription },
+    { companyName: 'Harbor Works', jobDescription: posting.jobDescription + ' Maintain ProjectAtlas integrations.' },
+  ]) {
+    const result = await service.runTailorJob({ ...posting, companyName, jobDescription });
+    assert.equal(result.pageCount, 1);
+    assert.equal(result.experience, null);
+    const pdf = (await extractResumePdfText(await fs.readFile(result.pdfPath)))
+      .replace(/(?<=[A-Za-z])-\s+(?=[A-Za-z])/g, '').replace(/\s+/g, ' ');
+    assert.ok(pdf.includes(tailored), pdf);
+    assert.doesNotMatch(pdf, /ReleaseForge/);
+
+    const replay = overlayExperience({
+      entries: saved.entries, masterLatex: master, latex: previous.latex,
+      companyName, jobDescription, previous,
+    });
+    assert.equal(replay, null);
+  }
+  assert.equal(prompts.length, 3);
+  assert.equal(await fs.readFile(masterPath, 'utf8'), master);
+});

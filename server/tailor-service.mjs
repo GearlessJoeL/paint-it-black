@@ -589,13 +589,15 @@ export class TailorService {
     return this.getHealth({ forceRefresh: true });
   }
 
-  #resolveOutputLatex(baseTex, payload, { privacy, evidenceTex, jobDescription, userEvidence, emit, jobId }) {
+  #resolveOutputLatex(baseTex, payload, { privacy, evidenceTex, jobDescription, companyName, preserveJobEvidence, userEvidence, emit, jobId }) {
     const { latex, skippedIds, changes } = applyResumeEdits({
       baseTex,
       projectedTex: privacy.projectLatex(baseTex),
       payload,
       evidenceTex,
       jobDescription,
+      companyName,
+      preserveJobEvidence,
       userEvidence,
       restorePrivateText: privacy.restoreText,
     });
@@ -762,7 +764,7 @@ export class TailorService {
         const { masterPath, previous, protectedSlotIds } = experience;
         const entries = await this.#confirmedExperiences(masterPath, options);
         const overlay = overlayExperience({
-          entries, masterLatex: options.masterLatex, jobDescription: options.jobDescription,
+          entries, masterLatex: options.masterLatex, companyName: options.companyName, jobDescription: options.jobDescription,
           latex: result.tailoredLatex, previous, protectedSlotIds,
         });
         if (overlay) {
@@ -797,6 +799,7 @@ export class TailorService {
     tailoredLatex,
     masterLatex,
     jobDescription,
+    companyName,
     userEvidence,
     privacy,
     allowRepair = true,
@@ -852,6 +855,8 @@ export class TailorService {
         previousLatex: currentTex,
         slots: currentSlots,
         compileResult,
+        companyName,
+        jobDescription,
         preserveSlots: true,
         sessionSeeded: isSeeded,
         unified: typeof agent.runUnifiedTurn === 'function',
@@ -874,6 +879,8 @@ export class TailorService {
         privacy,
         evidenceTex: masterLatex,
         jobDescription,
+        companyName,
+        preserveJobEvidence: true,
         userEvidence,
         emit,
         jobId,
@@ -1010,7 +1017,7 @@ export class TailorService {
         'Role',
     ).trim();
     let tailoredLatex = authorizedEdit?.latex || this.#resolveOutputLatex(masterLatex, payload, {
-      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: input.userPrompt, emit, jobId,
+      privacy, evidenceTex: masterLatex, jobDescription, companyName, preserveJobEvidence: true, userEvidence: input.userPrompt, emit, jobId,
     });
 
     const names = buildOutputNames(companyName, jobTitle);
@@ -1045,6 +1052,7 @@ export class TailorService {
       texPath,
       tailoredLatex,
       masterLatex,
+      companyName,
       jobDescription,
       userEvidence: input.userPrompt,
       privacy,
@@ -1278,7 +1286,7 @@ export class TailorService {
       return refusal;
     }
     let tailoredLatex = authorizedEdit?.latex || this.#resolveOutputLatex(baseTex, payload, {
-      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: feedback, emit, jobId,
+      privacy, evidenceTex: masterLatex, jobDescription, companyName, preserveJobEvidence: mode === 'fresh', userEvidence: feedback, emit, jobId,
     });
 
     // Keep a restorable copy when updating a draft created before versioning.
@@ -1318,6 +1326,7 @@ export class TailorService {
       texPath,
       tailoredLatex,
       masterLatex,
+      companyName,
       jobDescription,
       userEvidence: feedback,
       privacy,
@@ -1727,6 +1736,7 @@ export class TailorService {
         masterPath,
         masterLatex,
         previousExperience,
+        companyName: pendingCompany,
         jobDescription,
         userMessage,
         privacy,
@@ -1856,9 +1866,6 @@ export class TailorService {
         !extractCompatibleSlotUpdates(masterLatex, currentLatex)) {
       throw new Error('The draft structure differs from the master. Use Regenerate Fresh to tailor from the master.');
     }
-    const rawTex = editPlan?.latex || authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
-      privacy, evidenceTex: masterLatex, jobDescription, userEvidence: userMessage, emit, jobId,
-    });
     const isFreshGenerate = intent === 'generate' || !hasDraft;
     const companyName = String(
       (input.companyManual && input.companyName) ||
@@ -1866,6 +1873,10 @@ export class TailorService {
         companyHint ||
         'Company',
     ).trim();
+    const rawTex = editPlan?.latex || authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
+      privacy, evidenceTex: masterLatex, jobDescription, companyName, preserveJobEvidence: intent === 'generate',
+      userEvidence: userMessage, emit, jobId,
+    });
     const jobTitle = String(
       (input.jobTitleManual && input.jobTitle) ||
         payload.jobTitle ||
@@ -1943,6 +1954,7 @@ export class TailorService {
       texPath,
       tailoredLatex: rawTex,
       masterLatex,
+      companyName,
       jobDescription,
       userEvidence: userMessage,
       privacy,
@@ -2129,6 +2141,7 @@ export class TailorService {
         masterPath,
         masterLatex,
         previousExperience,
+        companyName,
         jobDescription,
         userMessage,
         privacy,
@@ -2174,6 +2187,7 @@ export class TailorService {
     masterPath,
     masterLatex,
     previousExperience,
+    companyName,
     jobDescription,
     userMessage,
     privacy,
@@ -2198,6 +2212,7 @@ export class TailorService {
         texPath: path.join(stagingDir, 'resume.tex'),
         tailoredLatex: candidateLatex,
         masterLatex,
+        companyName,
         jobDescription,
         userEvidence: userMessage,
         privacy,
@@ -2387,6 +2402,7 @@ export class TailorService {
           masterPath,
           masterLatex,
           previousExperience,
+          companyName: entry.companyName,
           jobDescription: entry.jobDescription,
           userMessage: entry.userMessage,
           privacy,
@@ -2525,6 +2541,7 @@ export class TailorService {
             masterPath,
             masterLatex,
             previousExperience,
+            companyName: entry.companyName,
             jobDescription: entry.jobDescription,
             userMessage: entry.userMessage,
             privacy,
@@ -2740,6 +2757,7 @@ export class TailorService {
               masterPath,
               masterLatex,
               previousExperience: nextUnwrapped,
+              companyName: entry.companyName,
               jobDescription: entry.jobDescription,
               userMessage: entry.userMessage,
               privacy: nextPrivacy,

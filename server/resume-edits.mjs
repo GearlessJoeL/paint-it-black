@@ -12,6 +12,7 @@ import {
   visibleResumeBulletStarts,
 } from './latex-slots.mjs';
 import { stripLatexComments } from './latex-comments.mjs';
+import { plainExperienceText } from './experience-library.mjs';
 import { privateValueTokens } from './resume-privacy.mjs';
 
 function plainWords(text) {
@@ -139,6 +140,65 @@ function jobRequirementTerms(description) {
   return terms;
 }
 
+function namesInExperience(content) {
+  const names = new Set();
+  const parts = /\b[\p{Lu}][\p{L}\p{M}\d]*(?:[.-][\p{L}\p{M}\d]+)*/gu;
+  const visible = plainExperienceText(content);
+  for (const match of visible.matchAll(parts)) {
+    const before = visible.slice(0, match.index).trimEnd();
+    const isSentenceStart = !before || /[.!?]$/.test(before);
+    if (!isSentenceStart || highSignalTerm(match[0])) names.add(phrase(match[0]));
+  }
+  // A title-cased tool can start the bullet or be explicitly typeset as a name.
+  for (const [, marked] of content.matchAll(/\\(?:textbf|textit|texttt|emph)\s*\{([^{}]+)\}/g)) {
+    if (/^[\p{Lu}][\p{L}\p{M}\d.+#-]*(?: [\p{Lu}][\p{L}\p{M}\d.+#-]*){0,3}$/u.test(marked)) {
+      names.add(phrase(marked));
+    }
+  }
+  return names;
+}
+
+function jobEvidenceWords(text) {
+  return phrase(plainExperienceText(text).replace(/(\p{L})[’']s\b/giu, '$1'));
+}
+
+export function protectedJobEvidence(latex, { companyName = '', jobDescription = '' } = {}) {
+  const companyLabel = String(companyName ?? '').normalize('NFKC').trim()
+    .replace(/(?:,\s*|\s+)(?:Inc(?:orporated)?|LLC|Ltd|Limited|Corp(?:oration)?|PLC|GmbH|LLP)\.?$/iu, '');
+  const company = phrase(companyLabel);
+  const companyProduct = company.length > 2
+    ? new RegExp(`(?<![\\p{L}\\p{N}])${companyLabel.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&')}(?:['’]s)?\\s+([A-Za-z][A-Za-z0-9]*)`, 'giu')
+    : null;
+  const jd = phrase(jobDescription);
+  const requirements = jobRequirementTerms(jobDescription);
+  const protectedSlots = new Map();
+  for (const { id, kind, label, content } of extractLatexSlots(latex).slots) {
+    if (kind !== 'bullet' || isResumeOverviewSection(label.split(' · ')[0])) continue;
+    const visible = jobEvidenceWords(content);
+    const terms = new Set([...requirements].filter((term) => term.length > 2 && visible.includes(term)));
+    const companyExperience = companyProduct && visible.includes(company);
+    if (companyExperience) {
+      terms.add(company);
+      for (const [, tool] of plainExperienceText(content).matchAll(companyProduct)) {
+        if (highSignalTerm(tool)) terms.add(phrase(`${companyLabel} ${tool}`));
+      }
+    }
+    for (const name of namesInExperience(content)) {
+      const token = name.trim();
+      const namedProduct = /\p{L}{4,}/u.test(token);
+      if (jd.includes(name) || (companyExperience && namedProduct && name !== company)) terms.add(name);
+    }
+    if (terms.size) protectedSlots.set(id, [...terms]);
+  }
+  return protectedSlots;
+}
+
+export function preservesJobEvidence(text, terms) {
+  if (!terms?.length) return true;
+  const visible = jobEvidenceWords(text);
+  return terms.every((term) => visible.includes(term));
+}
+
 export function resumeRequestClauses(value) {
   return String(value ?? '').split(/(?<=[.!?])\s+|(?<=[。！？])\s*|[\r\n]+|(?:[,;]\s*|\s+(?:and|then)\s+)(?=(?:please\s+)?(?:add|include|mention|incorporate|put|insert|append)\b)/iu)
     .map((clause) => clause.trim()).filter(Boolean);
@@ -245,7 +305,7 @@ export class ResumeEditRejected extends Error {
 
 export function applyResumeEdits({
   baseTex, projectedTex = baseTex, payload, evidenceTex = baseTex, userEvidence = '', jobDescription = '',
-  restorePrivateText = (text) => text,
+  companyName = '', preserveJobEvidence = false, restorePrivateText = (text) => text,
 }) {
   const base = extractLatexSlots(baseTex).slots;
   const projected = extractLatexSlots(projectedTex).slots;
@@ -254,6 +314,7 @@ export function applyResumeEdits({
     throw new Error('The private source and editable view no longer have matching resume fields.');
   }
 
+  const protectedSlots = preserveJobEvidence ? protectedJobEvidence(baseTex, { companyName, jobDescription }) : new Map();
   const byId = new Map(base.map((slot) => [slot.id, slot]));
   const projectedById = new Map(projected.map((slot) => [slot.id, slot]));
   const bullets = base.filter(({ kind }) => kind === 'bullet');
@@ -337,11 +398,17 @@ export function applyResumeEdits({
       if (unsupported) rejectedReasons.add('evidence');
       continue;
     }
+    if (!preservesJobEvidence(proposed, protectedSlots.get(id))) {
+      skippedIds.add(id);
+      rejectedReasons.add('relevant-experience');
+      continue;
+    }
     accepted.push({ id, latex: proposed });
   }
 
   const result = applyLatexSlots(baseTex, accepted);
-  if (updates.length && !result.appliedCount) {
+  if (updates.length && !result.appliedCount &&
+      !(rejectedReasons.size === 1 && rejectedReasons.has('relevant-experience'))) {
     if (result.skippedIds.length) rejectedReasons.add('field');
     const messages = {
       evidence: 'The proposed change included a number or skill without supporting evidence for that section. State the exact fact and which section or role it belongs to.',

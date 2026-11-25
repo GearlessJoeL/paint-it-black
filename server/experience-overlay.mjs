@@ -2,6 +2,7 @@ import { experienceResumeWording, experienceWordingMode } from '../extension/sha
 import { createHash } from 'node:crypto';
 import { experienceTargets, plainExperienceText } from './experience-library.mjs';
 import { applyLatexSlots, extractLatexSlots, hasNewRedactionPlaceholders, isInlineResumeLatex } from './latex-slots.mjs';
+import { protectedJobEvidence, preservesJobEvidence } from './resume-edits.mjs';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
 
 const TRAILER = '\n% paint-it-black-experience ';
@@ -99,7 +100,7 @@ export function unwrapExperience(latex) {
   }
 }
 
-export function overlayExperience({ entries, masterLatex, latex, jobDescription, previous, protectedSlotIds = null }) {
+export function overlayExperience({ entries, masterLatex, latex, companyName, jobDescription = '', previous, protectedSlotIds = null }) {
   if (!entries.length || (previous && !previous.usage)) return null;
   const targets = new Map(experienceTargets(masterLatex).map((target) => [target.key, target]));
   const original = extractLatexSlots(masterLatex).slots.filter(({ kind }) => kind === 'bullet');
@@ -110,6 +111,7 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
   const activeText = new Set(original.map(({ content }) => plainExperienceText(content)));
   const currentText = new Set(bullets.map(({ content }) => overviewIdentity(plainExperienceText(content))));
   const previousSlot = previous?.usage.slotId && extractLatexSlots(previous.latex).slots.find(({ id }) => id === previous.usage.slotId);
+  const relevantEvidence = protectedJobEvidence(latex, { companyName, jobDescription });
   const candidates = [];
   for (const saved of entries) {
     const target = targets.get(saved.targetKey);
@@ -127,7 +129,7 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
       label === previousSlot.label && content === previousSlot.content) : [];
     const slot = previous ? (replaySlots.length === 1 ? replaySlots[0] : null) :
       (slotsMatch && bullets.find(({ id }) => id === target.slotId));
-    if (!slot || protectedSlotIds?.has(slot.id)) continue;
+    if (!slot || protectedSlotIds?.has(slot.id) || !preservesJobEvidence(entry.text, relevantEvidence.get(slot.id))) continue;
     candidates.push({ entry, slot, score });
   }
   candidates.sort((a, b) => b.score - a.score);

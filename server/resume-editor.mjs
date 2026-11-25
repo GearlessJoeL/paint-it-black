@@ -41,7 +41,7 @@ function compileError(diagnostics = []) {
   throw Object.assign(error, { statusCode: 422, diagnostics });
 }
 
-export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster, publish }) {
+export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster, readJobDescription = async () => '', publish }) {
   const receipts = new Map();
   let active;
   let pending;
@@ -168,7 +168,8 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
             try {
               overlay = overlayExperience({
                 entries: [entry], masterLatex: unwrapExperience(context.masterTex).latex,
-                latex, previous, jobDescription: '',
+                latex, previous, companyName: base.item.companyName,
+                jobDescription: await readJobDescription(base.item),
               });
             } catch {
               experienceStatus = 'unavailable';
