@@ -163,7 +163,7 @@ test('accepts subjectless casual statements and technical phrasing while rejecti
   const options = { operation: 'rewrite_bullet', targetRoleId: 'infra' };
   assert.equal(check(text, [evidence], [fact(evidence, one, use), fact(evidence, two, monitoring)], options), null);
   assert.equal(check(text, [evidence], [fact(evidence, text, `${use} ${monitoring}`)], options), null);
-  assert.equal(check(two, [evidence], [fact(evidence, two, `${use} ${monitoring}`)], options), null);
+  assert.equal(evaluate(two, [evidence], [fact(evidence, two, `${use} ${monitoring}`)], options).status, 'needs_confirm');
   assert.equal(evaluate(two, [evidence], [fact(evidence, two, monitoring)], { ...options, targetRoleId: 'other' }).status, 'rejected');
 
   // Standalone subjectless casual note & normal technical phrases containing "no"/"without"/"if" are accepted.
@@ -196,6 +196,8 @@ test('prevents recombining distinct evidence or borrowing somebody else’s skil
   const workflows = source('ops', 'Maintained import workflows for 2 years.', 'resume', 'ops');
   const recombined = 'Tested CNN models for 2 years.';
   assert.equal(evaluate(recombined, [vision, workflows], [fact(vision, recombined)]).status, 'rejected');
+  const compound = source('compound', 'Tested CNN models and maintained import workflows for 2 years.');
+  assert.equal(evaluate(recombined, [compound], [fact(compound, recombined)]).status, 'needs_confirm');
   const mentor = source('mentor', 'My mentor used Docker in production.');
   assert.equal(evaluate('Used Docker in production.', [mentor], [fact(mentor, 'Used Docker in production.', 'used Docker in production')]).status, 'rejected');
   const project = source('project', 'I developed tests for OCR.', 'user', 'research');
@@ -381,4 +383,61 @@ test('verifies derived percentages against one cited same-unit range and its dir
   assert.ok(check(text, [mixed], [fact(mixed, text)], {
     derivedMetric: { ...derivedMetric, sourceId: mixed.id, quote: 'from 12 minutes to 8 seconds', unit: 'seconds' },
   }));
+});
+
+test('prevents responsibility escalation, quantity-object swaps, and dropped-fact compression', () => {
+  const enAssist = source('assist-en', 'Assisted engineers managing Kubernetes deployments.', 'user', 'infra');
+  const enEscalated = 'Managed Kubernetes deployments.';
+  assert.equal(evaluate(enEscalated, [enAssist], [fact(enAssist, enEscalated)], { targetRoleId: 'infra' }).status, 'needs_confirm');
+
+  const zhAssist = source('assist-zh', '协助负责 Kubernetes 部署的工程师。', 'user', 'infra');
+  const zhEscalated = '负责 Kubernetes 部署。';
+  assert.equal(evaluate(zhEscalated, [zhAssist], [fact(zhAssist, zhEscalated)], { targetRoleId: 'infra' }).status, 'needs_confirm');
+
+  const counts = source('counts', 'Managed 2 clusters and 5 tables.', 'user', 'infra');
+  assert.equal(evaluate('Managed 2 clusters and 5 tables.', [counts], [fact(counts, 'Managed 2 clusters and 5 tables.')], { targetRoleId: 'infra' }).status, 'approved');
+  assert.equal(evaluate('Managed 5 clusters and 2 tables.', [counts], [fact(counts, 'Managed 5 clusters and 2 tables.')], { targetRoleId: 'infra' }).status, 'rejected');
+
+  const zhCounts = source('zh-counts', '管理 2 个集群和 5 张表。', 'user', 'infra');
+  assert.equal(evaluate('管理 5 个集群和 2 张表。', [zhCounts], [fact(zhCounts, '管理 5 个集群和 2 张表。')], { targetRoleId: 'infra' }).status, 'rejected');
+
+  assert.equal(equivalentEditClaim('Maintained Terraform deployments and participated in on-call rotation.', 'Maintained Terraform deployments.'), false);
+  assert.equal(equivalentEditClaim('维护 Terraform 部署并参与值班。', '维护 Terraform 部署。'), false);
+});
+
+test('verifies transition direction, derived metric direction/duties, metric anchors, natural counts, and skill exposure', () => {
+  // Reversed numeric or entity transitions are rejected in both edit and compression.
+  const latency = source('latency', 'Reduced latency from 900 ms to 300 ms.', 'user', 'infra');
+  assert.equal(evaluate('Reduced latency from 300 ms to 900 ms.', [latency], [fact(latency, 'Reduced latency from 300 ms to 900 ms.')], { targetRoleId: 'infra' }).status, 'rejected');
+  const migration = source('mig', 'Migrated database from MySQL to PostgreSQL.', 'user', 'infra');
+  assert.equal(evaluate('Migrated database from PostgreSQL to MySQL.', [migration], [fact(migration, 'Migrated database from PostgreSQL to MySQL.')], { targetRoleId: 'infra' }).status, 'rejected');
+  assert.equal(equivalentEditClaim('Migrated database from MySQL to PostgreSQL.', 'Migrated database from PostgreSQL to MySQL.'), false);
+
+  // Derived metric checks both direction and extra ungrounded duties.
+  const drop = source('drop', 'Reduced latency from 100 seconds to 50 seconds.', 'user', 'infra');
+  const metric = { operation: 'percent_decrease', sourceId: drop.id, quote: 'from 100 seconds to 50 seconds', from: 100, to: 50, unit: 'seconds' };
+  assert.equal(evaluate('Reduced latency by 50%.', [drop], [fact(drop, 'Reduced latency by 50%.')], { targetRoleId: 'infra', derivedMetric: metric }).status, 'approved');
+  assert.equal(evaluate('Led incident response and increased latency by 50%.', [drop],
+    [fact(drop, 'Led incident response and increased latency by 50%.')], { targetRoleId: 'infra', derivedMetric: metric }).status, 'rejected');
+  assert.equal(evaluate('Led incident response and reduced latency by 50%.', [drop],
+    [fact(drop, 'Led incident response and reduced latency by 50%.')], { targetRoleId: 'infra', derivedMetric: metric }).status, 'needs_confirm');
+
+  // Swapped metric percentages between latency and memory are rejected.
+  const twoMetrics = source('two-metrics', 'Reduced latency by 30% and cut memory by 50%.', 'user', 'infra');
+  assert.equal(evaluate('Reduced latency by 50% and cut memory by 30%.', [twoMetrics],
+    [fact(twoMetrics, 'Reduced latency by 50% and cut memory by 30%.')], { targetRoleId: 'infra' }).status, 'rejected');
+  assert.equal(equivalentEditClaim('Reduced latency by 30% and cut memory by 50%.', 'Reduced latency by 50% and cut memory by 30%.'), false);
+
+  // Irregular plurals ("two people" -> "2 people") auto-apply; accurate ZH->EN count translations route to needs_confirm.
+  const people = source('people', 'Coordinated shifts for two people.', 'user', 'ops');
+  assert.equal(evaluate('Coordinated shifts for 2 people.', [people], [fact(people, 'Coordinated shifts for 2 people.')], { targetRoleId: 'ops' }).status, 'approved');
+  const zhCounts = source('zh-counts-tr', '我管理了 2 个集群和 5 张表。', 'user', 'infra');
+  assert.equal(evaluate('Managed 2 clusters and 5 tables.', [zhCounts], [fact(zhCounts, 'Managed 2 clusters and 5 tables.')], { targetRoleId: 'infra' }).status, 'needs_confirm');
+
+  // Questions or passive video mentions do not authorize adding a skill.
+  const addRust = source('add-rust', 'Add Rust to Infrastructure skills.', 'user');
+  for (const nonUse of ['Do you know Rust?', '我看过 Rust 视频。']) {
+    const prior = source('prior', nonUse, 'user');
+    assert.equal(evaluate('Rust', [prior, addRust], [fact(addRust, 'Rust', addRust.text)], { operation: 'add_skills' }).status, 'rejected', nonUse);
+  }
 });

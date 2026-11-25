@@ -7,7 +7,9 @@ import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
 import { createCompanionServer } from '../index.mjs';
 import { ExperienceLibrary } from '../experience-library.mjs';
+import { extractResumePdfText } from '../pdf-extract.mjs';
 import { createResumePrivacy } from '../resume-privacy.mjs';
+import { resumeItemId } from '../resume-workspaces.mjs';
 import { saveChatExperience } from '../structured-edit-experiences.mjs';
 import { prepareStructuredEdit } from '../structured-edit-plan.mjs';
 
@@ -657,4 +659,251 @@ test('casual technical phrasing auto-applies while cross-language or needs_revie
   const latestTex = await fs.readFile(confirmed.result.texPath, 'utf8');
   assert.ok(latestTex.includes(`\\item ${casualClaim}`));
   assert.ok(latestTex.includes(`\\item ${enClaim}`));
+});
+
+test('confirm tokens bind strictly to their workspace on both first apply and cached retry', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-confirm-workspaces-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const workspaceA = path.join(root, 'ws-a');
+  const workspaceB = path.join(root, 'ws-b');
+  const dataDir = path.join(root, 'data');
+  await Promise.all([fs.mkdir(workspaceA), fs.mkdir(workspaceB)]);
+  await Promise.all([
+    fs.writeFile(path.join(workspaceA, 'resume.tex'), INFRASTRUCTURE_MASTER),
+    fs.writeFile(path.join(workspaceB, 'resume.tex'), INFRASTRUCTURE_MASTER),
+  ]);
+
+  const state = { answer: null };
+  const registry = new AgentRegistry().register({
+    id: 'fixture', label: 'Fixture',
+    async runStructuredPrompt({ prompt, schema }) {
+      if (!schema.properties.operations) {
+        return { data: { companyName: POSTING.companyName, jobTitle: POSTING.jobTitle,
+          slots: [{ id: 'B1', latex: 'Prepared documentation for a volunteer program.' }] } };
+      }
+      return { data: await state.answer(contextFrom(prompt)) };
+    },
+  });
+
+  const initialConfig = { resumeRepoDir: workspaceA, dataDir, maxRepairAttempts: 0 };
+  const { server, service, config } = createCompanionServer({ config: initialConfig, registry });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const sessionKey = 'fixture-ws-binding-01';
+  const initialA = await service.runTailorJob(POSTING);
+  const confirmReq = (body) => fetch(baseUrl + '/api/chat/confirm-edit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+
+  const issueConfirmInA = async (msgId, text) => {
+    state.answer = (context) => {
+      const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+      const user = context.sources.find(({ text: s }) => s === text);
+      return {
+        intent: 'edit', baseRevision: context.revision,
+        operations: [{
+          operation: 'append_bullet', targetId: work.id, text: 'Provisioned Kubernetes clusters using Terraform.',
+          derivedMetric: null, riskLevel: 'needs_review', reviewReason: 'Review wording.',
+          facts: [{ sourceId: user.id, quote: text, claim: 'Provisioned Kubernetes clusters using Terraform.' }],
+        }],
+      };
+    };
+    return service.runChatTurn({
+      ...POSTING, editProtocol: 1, sessionKey, folderSlug: initialA.folderSlug,
+      baseVersion: 1, messageId: msgId, message: text,
+    });
+  };
+
+  // Case 1: Switching active workspace before confirm must reject with 409 rather than writing into workspace B.
+  const firstPending = await issueConfirmInA('fixture-ws-001', '在 Juniper Lab 用 Terraform 搭了集群');
+  assert.equal(firstPending.intent, 'confirm');
+  config.resumeRepoDir = workspaceB;
+  const switchedFirst = await confirmReq({ token: firstPending.confirmToken, sessionKey });
+  assert.equal(switchedFirst.status, 409);
+  assert.equal(await fs.readdir(workspaceB).then((files) => files.includes('tailored')), false);
+
+  // Case 2: Confirm succeeds in workspace A; retrying after switching to workspace B still returns workspace A's draft URL.
+  config.resumeRepoDir = workspaceA;
+  const secondPending = await issueConfirmInA('fixture-ws-002', '在 Juniper Lab 用 Terraform 搭了第二个集群');
+  const okFirst = await confirmReq({ token: secondPending.confirmToken, sessionKey });
+  assert.equal(okFirst.status, 200);
+  const firstBody = await okFirst.json();
+  const realA = await fs.realpath(workspaceA);
+  const expectedResumeId = resumeItemId('draft', realA, initialA.folderSlug);
+  assert.equal(firstBody.result.resumeId, expectedResumeId);
+
+  config.resumeRepoDir = workspaceB;
+  const retriedAfterSwitch = await confirmReq({ token: secondPending.confirmToken, sessionKey });
+  assert.equal(retriedAfterSwitch.status, 200);
+  const retryBody = await retriedAfterSwitch.json();
+  assert.equal(retryBody.result.resumeId, expectedResumeId);
+  assert.equal(retryBody.result.downloadUrl, `/api/resumes/${expectedResumeId}/pdf?version=2`);
+
+  // Case 3: Restore v1 in workspace A; retrying the v2 confirm still returns the pinned v2 PDF URL (not active v1).
+  config.resumeRepoDir = workspaceA;
+  await service.restoreRevision(initialA.folderSlug, 1);
+  const v2PdfRes = await fetch(baseUrl + retryBody.result.downloadUrl);
+  assert.equal(v2PdfRes.status, 200);
+  const v2PdfText = await extractResumePdfText(Buffer.from(await v2PdfRes.arrayBuffer()));
+  assert.match(v2PdfText, /Provisioned Kubernetes clusters using Terraform/);
+});
+
+test('compression that requires confirmation pauses at v1 instead of auto-saving v2', async (t) => {
+  const master = INFRASTRUCTURE_MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{5.8in}\n\\begin{document}');
+  const { service, initial, state } = await fixture(t, { master, maxRepairAttempts: 1 });
+  const usage = 'Terraform for Kubernetes pods and sidecars';
+  const verbose = `Used ${'also '.repeat(500)}${usage}.`;
+  const quote = `I ${verbose.replace(/^Used/, 'used')}`;
+  const message = `At Juniper Lab, ${quote} Add this to Work Experience.`;
+  const concise = `Used ${usage}.`;
+
+  state.answer = (context, prompt) => {
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const user = context.sources.find(({ text }) => text === message);
+    const isRetry = /One-page layout retry/.test(prompt);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'append_bullet', targetId: work.id, text: isRetry ? concise : verbose, derivedMetric: null,
+        riskLevel: isRetry ? 'needs_review' : 'low',
+        reviewReason: isRetry ? 'Shortened wording requires review.' : '',
+        facts: [{ sourceId: user.id, quote, claim: isRetry ? concise : verbose }],
+      }],
+    };
+  };
+
+  const result = await service.runChatTurn({
+    ...POSTING, editProtocol: 1, sessionKey: 'fixture-compress-confirm-01',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-cc-001', message,
+  });
+  assert.equal(result.intent, 'confirm');
+  assert.ok(result.confirmToken);
+  assert.equal(result.editOutcomes[0].status, 'needs_confirm');
+  assert.equal(result.editOutcomes[0].text, concise);
+  // Archive remains untouched at v1 until user clicks Apply.
+  assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
+
+  const applied = await service.confirmStructuredEdit({ token: result.confirmToken, sessionKey: 'fixture-compress-confirm-01' });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.result.activeVersion, 2);
+  assert.equal(applied.result.pageCount, 1);
+  assert.equal(applied.result.editOutcomes[0].status, 'applied');
+  const pdfText = await extractResumePdfText(await fs.readFile(applied.result.pdfPath));
+  assert.match(pdfText, /Used Terraform for Kubernetes pods and sidecars\./);
+});
+
+test('first confirm from master prioritizes explicit edit over experience overlay, preserves partial outcomes, and carries chat evidence', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-confirm-first-master-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const resumeRepoDir = path.join(home, 'resume');
+  const dataDir = path.join(home, 'state');
+  await fs.mkdir(resumeRepoDir);
+  const masterPath = path.join(resumeRepoDir, 'resume.tex');
+  await fs.writeFile(masterPath, MASTER);
+
+  // Save a legacy slot-bound experience on Highlights (B1) before the chat turn.
+  const library = new ExperienceLibrary({ dataDir });
+  const review = await library.review(masterPath, MASTER);
+  const legacyB1 = review.targets.find(({ slotId }) => slotId === 'B1');
+  await library.mutate(masterPath, MASTER, {
+    action: 'save', master: review.master, revision: review.revision, targetKey: legacyB1.key, text: SAVED,
+  });
+
+  const state = { answer: null };
+  const registry = new AgentRegistry().register({
+    id: 'fixture', label: 'Fixture',
+    async runStructuredPrompt({ prompt }) {
+      return { data: await state.answer(contextFrom(prompt)) };
+    },
+  });
+  const { service } = createCompanionServer({ config: { resumeRepoDir, dataDir, maxRepairAttempts: 0 }, registry });
+
+  const sessionKey = 'fixture-first-master-01';
+  const zhFact = '我用 Terraform 部署了核心基础设施。';
+  const enClaim = 'Deployed core infrastructure using Terraform.';
+  state.answer = (context) => {
+    const highlights = context.targets.find(({ operation, label }) => operation === 'rewrite_bullet' && label.includes('Highlights'));
+    const skills = context.targets.find(({ operation }) => operation === 'add_skills');
+    const user = context.sources.find(({ text }) => text === zhFact);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [
+        {
+          operation: 'rewrite_bullet', targetId: highlights.id, text: enClaim, derivedMetric: null,
+          riskLevel: 'needs_review', reviewReason: 'Translated to English.',
+          facts: [{ sourceId: user.id, quote: zhFact, claim: enClaim }],
+        },
+        {
+          operation: 'add_skills', targetId: skills.id, text: 'Rust', derivedMetric: null,
+          riskLevel: 'low', reviewReason: '',
+          facts: [{ sourceId: user.id, quote: zhFact, claim: 'Rust' }],
+        },
+      ],
+    };
+  };
+
+  const pending = await service.runChatTurn({
+    ...POSTING, editProtocol: 1, sessionKey, messageId: 'fixture-fm-001', message: zhFact,
+  });
+  assert.equal(pending.intent, 'confirm');
+  assert.deepEqual(pending.editOutcomes.map(({ status }) => status), ['needs_confirm', 'rejected']);
+
+  // Apply publishes the exact pre-verified receipt; explicit Highlights edit wins over legacy B1 overlay, and rejected outcome stays visible.
+  const applied = await service.confirmStructuredEdit({ token: pending.confirmToken, sessionKey });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.result.activeVersion, 1);
+  assert.equal(applied.result.pageCount, 1);
+  assert.deepEqual(applied.result.editOutcomes.map(({ status }) => status), ['applied', 'rejected']);
+  const pdfText = await extractResumePdfText(await fs.readFile(applied.result.pdfPath));
+  assert.ok(pdfText.includes(enClaim), pdfText);
+  assert.ok(!pdfText.includes(SAVED), 'Legacy B1 experience must not overwrite explicit edit');
+
+  // Follow-up turn on the newly saved draft still sees the carried-over first-turn user evidence.
+  let sawPriorFact = false;
+  state.answer = (context) => {
+    sawPriorFact = context.sources.some(({ id, text }) => id === 'user:fixture-fm-001' && text === zhFact);
+    return { intent: 'qa', reply: 'Seen prior statement.' };
+  };
+  await service.runChatTurn({
+    ...POSTING, editProtocol: 1, sessionKey, folderSlug: applied.result.folderSlug,
+    baseVersion: 1, messageId: 'fixture-fm-002', message: '把刚才那句再短一点',
+  });
+  assert.equal(sawPriorFact, true);
+});
+
+test('needs_confirm edits fit on one page before emitting the confirm card', async (t) => {
+  const master = INFRASTRUCTURE_MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{5.8in}\n\\begin{document}');
+  const { service, initial, state } = await fixture(t, { master, maxRepairAttempts: 1 });
+  const zhPrompt = '在 Juniper Lab 用 Terraform 搭了 k8s 资源';
+  const verbose = `Provisioned ${'also '.repeat(500)}Kubernetes resources using Terraform.`;
+  const concise = 'Provisioned Kubernetes resources using Terraform.';
+  state.answer = (context, prompt) => {
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const user = context.sources.find(({ text }) => text === zhPrompt);
+    const text = /One-page layout retry/.test(prompt) ? concise : verbose;
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'append_bullet', targetId: work.id, text, derivedMetric: null,
+        riskLevel: 'needs_review', reviewReason: '已将中文描述转为英文，请确认。',
+        facts: [{ sourceId: user.id, quote: zhPrompt, claim: text }],
+      }],
+    };
+  };
+
+  const pending = await service.runChatTurn({
+    ...POSTING, editProtocol: 1, sessionKey: 'fixture-confirm-fit-01',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-fit-001', message: zhPrompt,
+  });
+  assert.equal(pending.intent, 'confirm');
+  assert.ok(pending.confirmToken);
+  assert.equal(pending.editOutcomes[0].text, concise);
+  const applied = await service.confirmStructuredEdit({ token: pending.confirmToken, sessionKey: 'fixture-confirm-fit-01' });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.result.pageCount, 1);
+  assert.equal(applied.result.activeVersion, 2);
 });

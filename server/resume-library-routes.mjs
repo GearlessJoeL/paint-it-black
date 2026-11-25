@@ -325,6 +325,25 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     fail(404, 'Resume library route not found.');
   }
 
+  async function withWorkspaceLock(workspace, task) {
+    if (mutatingLibrary) {
+      throw Object.assign(new Error('Wait for the resume library operation to finish.'), { statusCode: 409, code: 'WORKSPACE_BUSY' });
+    }
+    pendingJobs += 1;
+    let reserved = false;
+    try {
+      if (activeWorkspaces.has(workspace)) {
+        throw Object.assign(new Error('A resume operation is already running in this workspace.'), { statusCode: 409, code: 'WORKSPACE_BUSY' });
+      }
+      activeWorkspaces.add(workspace);
+      reserved = true;
+      return await task();
+    } finally {
+      if (reserved) activeWorkspaces.delete(workspace);
+      pendingJobs -= 1;
+    }
+  }
+
   async function inWorkspace(resumeId, task) {
     if (mutatingLibrary) fail(409, 'Wait for the resume library operation to finish.');
     pendingJobs += 1;
@@ -364,15 +383,33 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
   }
 
   async function confirmPendingEdit(body, options = {}) {
-    const { resumeId } = peekPendingEdit(service.registry, body);
-    return inWorkspace(resumeId, async (item, workspace) => {
-      if (resumeId && (!item?.canLoad || !['draft', 'master'].includes(item.kind))) {
-        fail(409, 'The selected resume source is unavailable. Load it again from Resumes.');
+    const pending = peekPendingEdit(service.registry, body);
+    return withWorkspaceLock(pending.workspace, async () => {
+      if (!pending.isCached) {
+        if (pending.resumeId) {
+          const item = await library.lookup(pending.resumeId);
+          if (!item?.canLoad || !['draft', 'master'].includes(item.kind) ||
+              item.workspace !== pending.workspace || item.masterFilename !== pending.masterFilename) {
+            fail(409, 'The selected resume source changed or is unavailable. Send your edit request again.');
+          }
+        } else {
+          const activeWorkspace = await fs.realpath(config.resumeRepoDir).catch(() => path.resolve(config.resumeRepoDir));
+          if (activeWorkspace !== pending.workspace ||
+              (config.resumeMasterFilename && config.resumeMasterFilename !== pending.masterFilename)) {
+            fail(409, 'The active resume workspace or master changed. Send your edit request again.');
+          }
+        }
       }
-      const tailor = item ? await scopedService(workspace) : service;
+      const tailor = await scopedService(pending.workspace);
       const response = await tailor.confirmStructuredEdit(body, options);
       if (response?.ok && response.result) {
-        return { ...response, result: presentDraft(response.result, workspace) };
+        const presented = presentDraft(response.result, pending.workspace);
+        const pinned = presented?.revisions?.find((entry) => entry.version === presented.activeVersion);
+        if (pinned?.pdfUrl) {
+          presented.downloadUrl = pinned.pdfUrl;
+          presented.tailoredDownloadUrl = pinned.pdfUrl;
+        }
+        return { ...response, result: presented };
       }
       return response;
     });

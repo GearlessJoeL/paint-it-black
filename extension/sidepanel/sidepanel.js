@@ -1565,6 +1565,7 @@ function appendConfirmEditAction(container, msg) {
     if (button.disabled || state.activeAbortController || editorRestriction()) return;
     const mySessionToken = state.sessionToken;
     const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+    button.dataset.submitting = '1';
     button.disabled = true;
     feedback.textContent = 'Compiling and saving…';
     try {
@@ -1579,6 +1580,12 @@ function appendConfirmEditAction(container, msg) {
       const data = await response.json().catch(() => null);
       if (state.sessionToken !== mySessionToken) return;
       if (response.status === 409) {
+        if (data?.code === 'WORKSPACE_BUSY') {
+          feedback.textContent = data?.error || 'Another edit is still running in this workspace. Retry when it finishes.';
+          button.textContent = 'Retry apply';
+          button.disabled = Boolean(state.activeAbortController || editorRestriction());
+          return;
+        }
         feedback.textContent = data?.error || 'This edit preview expired or the resume changed. Send your edit request again.';
         delete msg.confirmToken;
         return;
@@ -1602,6 +1609,8 @@ function appendConfirmEditAction(container, msg) {
     } catch (error) {
       feedback.textContent = error?.message || 'Could not apply the edit. Try again.';
       button.disabled = Boolean(state.activeAbortController || editorRestriction());
+    } finally {
+      delete button.dataset.submitting;
     }
   });
   actions.append(button, feedback);
@@ -1864,8 +1873,8 @@ function setBusy(busy) {
   els.btnRestoreRevision.disabled = busy;
   els.btnClearChat.disabled = busy;
   for (const button of els.revisionBar.querySelectorAll('button')) button.disabled = busy;
-  for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button')) {
-    button.disabled = busy || Boolean(restriction);
+  for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button, .msg-edit-confirm button')) {
+    button.disabled = busy || Boolean(restriction) || button.dataset.submitting === '1';
   }
   els.editorContextNote.textContent = restriction;
   els.editorContextNote.hidden = !restriction;
