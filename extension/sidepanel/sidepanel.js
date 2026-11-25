@@ -73,6 +73,7 @@ const state = {
   jobTitleManual: false,
   jobDescriptionManual: false,
   folder: null,
+  folderSeq: 0,
   localModelRequest: null,
   localModelResult: null,
   activeAbortController: null,
@@ -2433,7 +2434,9 @@ function installClosedByFallback() {
 
 async function handlePickFolder() {
   try {
-    state.folder = await pickOutputFolder();
+    const folder = await pickOutputFolder();
+    state.folderSeq += 1;
+    state.folder = folder;
     renderFolderState();
     showToast(`Save folder set to "${state.folder.name}".`, 'success');
   } catch (err) {
@@ -2570,6 +2573,7 @@ function wireEvents() {
   els.btnPickFolderInline.addEventListener('click', handlePickFolder);
   els.btnPickFolder.addEventListener('click', handlePickFolder);
   els.btnClearFolder.addEventListener('click', async () => {
+    state.folderSeq += 1;
     await clearSavedFolder();
     state.folder = null;
     renderFolderState();
@@ -2936,10 +2940,18 @@ async function initializeEditorSession(tab) {
 
 async function init() {
   await loadSettings();
-  state.folder = isFolderPickerSupported() ? await getSavedFolder() : null;
   renderFolderState();
   renderChatThread();
   updateJobDisplay();
+
+  if (isFolderPickerSupported()) {
+    const seq = state.folderSeq;
+    void getSavedFolder().then((folder) => {
+      if (state.folderSeq !== seq || !folder) return;
+      state.folder = folder;
+      renderFolderState();
+    });
+  }
 
   const win = await chrome.windows.getCurrent().catch(() => null);
   const tab = await getActiveTab().catch(() => null);
