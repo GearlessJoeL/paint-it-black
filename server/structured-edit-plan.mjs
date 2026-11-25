@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isExperienceEditInstruction } from '../extension/shared/experience-wording.js';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
-import { equivalentEditClaim, evaluateVerifiedEdit, prepareVerifiedEdit } from './structured-edit-evidence.mjs';
+import { equivalentEditClaim, equivalentRoutineEditClaim, evaluateVerifiedEdit, prepareVerifiedEdit } from './structured-edit-evidence.mjs';
 import { issueExperienceToken, structuredExperienceTargets } from './structured-edit-experiences.mjs';
 import { isResumeOverviewSection } from './latex-slots.mjs';
 
@@ -291,7 +291,10 @@ export function resolveStructuredEdit({
       allowRoutineRewrite,
     });
     if (verified.status === 'rejected') {
-      outcomes.push(outcome(operation, label, 'rejected', verified.reason));
+      outcomes.push({
+        ...outcome(operation, label, 'rejected', verified.reason),
+        ...(verified.retryCitation && { kind: 'citation_needed', targetId: target.id }),
+      });
       continue;
     }
     let appliedText;
@@ -434,7 +437,7 @@ function remainingLayoutFacts(before, after) {
   const remaining = after.slice();
   for (const fact of before) {
     const index = remaining.findIndex(({ sourceId, quote, claim }) => sourceId === fact.sourceId &&
-      quote === fact.quote && equivalentEditClaim(fact.claim, claim));
+      quote === fact.quote && equivalentRoutineEditClaim(fact.claim, claim));
     if (index === -1) return null;
     remaining.splice(index, 1);
   }

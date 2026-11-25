@@ -272,7 +272,7 @@ export function buildStructuredChatPrompt({
     'Set riskLevel to "low" and reviewReason to "" for straightforward affirmative facts and ordinary resume polishing (including spelling fixes, omitted subjects, and removing first-person pronouns). Set riskLevel to "needs_review" with a concise reviewReason in the user’s language when performing cross-language translation, heavy paraphrasing, or an assumption the user should review before saving.',
     'Use concise resume wording so the requested changes fit on one page. Keep unrelated content, dates, employer names, links, and protected details intact.',
     ...(proseRetry?.length ? [
-      'The previous candidate copied conversational wording into the resume. Return intent edit and one replacement operation for each target below, using the same operation and targetId. Omit all other operations. Preserve the cited facts and their attribution. Use the other bullets in that section as writing examples only. Put the polished wording in text and claim, and cite the supporting words from the original sources in quote.',
+      'Repair only the operations listed below. Return intent edit and one replacement for each listed operation and targetId. For correctCitation: true, copy each claim unchanged, keep each sourceId and their order, and replace quote with the exact supporting words from that source in its original spelling and grammar. Keep each claim intact, using the original candidate text. For other entries, turn conversational text into a polished bullet while retaining the cited facts. If an exact citation cannot support the wording, omit that operation.',
       `Operations to reword:\n${JSON.stringify(proseRetry)}`,
     ] : []),
     ...(layoutRetry ? [

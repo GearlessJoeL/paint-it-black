@@ -564,6 +564,20 @@ function normalizeRoutineWording(text) {
     .replace(/\bMCP\s+(?:server|integration)\b/giu, 'MCP');
 }
 
+export function equivalentRoutineEditClaim(before, after) {
+  // The pronoun is the object here. Dropping it can turn supporting data
+  // into the object of the action even when the remaining words all match.
+  const linkedActions = (text) => [...String(text ?? '').toLowerCase()
+    .matchAll(/\b(\p{L}{3,})\s+(it|them)\s+(?:with|alongside|together with)\b/gu)]
+    .map(([, verb, object]) => `${verb} ${object}`).sort();
+  const originalLinks = linkedActions(before);
+  const revisedLinks = linkedActions(after);
+  if (originalLinks.length !== revisedLinks.length ||
+      originalLinks.some((link, index) => link !== revisedLinks[index])) return false;
+  return equivalentEditClaim(before, after) ||
+    equivalentEditClaim(normalizeRoutineWording(before), normalizeRoutineWording(after));
+}
+
 function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
   const combinedSource = `${context} ${quote}`;
   const crossLanguage = HAN.test(quote) !== HAN.test(claim);
@@ -815,7 +829,10 @@ function checkEditEvidence({
     const sourceSpans = findSourceSpans(source.text, fact.quote);
     const claim = exactSpan(text, fact.claim);
     if (!sourceSpans.length || !claim || fact.quote.length > 4096 || fact.claim.length > 4096) {
-      return fail('A proposed claim could not be matched to its source or to the requested wording.');
+      return {
+        ...fail('A proposed claim could not be matched to its source or to the requested wording.'),
+        ...(!sourceSpans.length && claim && typeof fact.quote === 'string' && fact.quote.length <= 4096 && { retryCitation: true }),
+      };
     }
 
     const user = source.kind === 'user';

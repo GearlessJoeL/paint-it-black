@@ -84,13 +84,17 @@ function localEditResult(edit, intent) {
 function proseRetryTargets(plan, payload, sources) {
   const requests = [];
   for (const outcome of plan?.outcomes ?? []) {
-    if (outcome.kind !== 'polish_needed') continue;
+    if (outcome.kind !== 'polish_needed' && outcome.kind !== 'citation_needed') continue;
+    const correctCitation = outcome.kind === 'citation_needed';
     const matches = payload.operations.filter((op) => op?.targetId === outcome.targetId && op.operation === outcome.operation);
     if (matches.length !== 1 || !Array.isArray(matches[0].facts)) continue;
     const facts = matches[0].facts;
     if (!facts.length || facts.length > 24 || !facts.every((fact) => typeof fact?.quote === 'string' &&
-        fact.quote.trim() && sources.some((source) => source.id === fact.sourceId && source.text.includes(fact.quote)))) continue;
-    requests.push({ targetId: outcome.targetId, operation: outcome.operation, facts: facts.map(({ sourceId, quote }) => ({ sourceId, quote })) });
+        fact.quote.trim() && sources.some((source) => source.id === fact.sourceId &&
+          (correctCitation || source.text.includes(fact.quote))))) continue;
+    requests.push({ targetId: outcome.targetId, operation: outcome.operation, correctCitation,
+      ...(correctCitation && { text: matches[0].text, derivedMetric: matches[0].derivedMetric }),
+      facts: facts.map(({ sourceId, quote, claim }) => ({ sourceId, quote, ...(correctCitation && { claim }) })) });
   }
   return requests;
 }
@@ -105,6 +109,14 @@ function replaceProseOperations(payload, retry, requests) {
     if (!Array.isArray(next?.facts) || !next.facts.length || next.facts.length > 24) return original;
     const covers = (allowed, fact) => typeof fact?.quote === 'string' && Boolean(fact.quote.trim()) &&
       allowed.sourceId === fact.sourceId && allowed.quote.includes(fact.quote);
+    if (request.correctCitation) {
+      // Keep the exact proposed wording and change its citations only. The
+      // normal verifier still checks the sources, wording, scope and role.
+      if (next.text !== original.text || next.facts.length !== request.facts.length ||
+          !request.facts.every((allowed, index) => allowed.sourceId === next.facts[index]?.sourceId &&
+            allowed.claim === next.facts[index]?.claim)) return original;
+      return { ...original, facts: next.facts };
+    }
     if (!next.facts.every((fact) => request.facts.some((allowed) => covers(allowed, fact))) ||
         !request.facts.every((allowed) => next.facts.some((fact) => covers(allowed, fact)))) return original;
     return { ...next, riskLevel: 'needs_review', reviewReason: 'Review how your note reads in this section.' };
@@ -1816,7 +1828,7 @@ export class TailorService {
     if (editPlan) {
       const proseRetry = proseRetryTargets(editPlan, payload, prepared.sources);
       if (proseRetry.length) {
-        emit('stage', { jobId, step: 'agent', progress: 45, message: 'Turning your notes into resume wording…' });
+        emit('stage', { jobId, step: 'agent', progress: 45, message: 'Checking the resume wording…' });
         const repair = await this.#invokeAgent({
           agent, sessionKey, apiConfig, signal, emit, jobId,
           model: input.model || '', effort: input.effort || '',

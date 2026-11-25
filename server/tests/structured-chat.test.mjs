@@ -542,7 +542,8 @@ test('one natural request integrates a grounded experience into a full resume an
   const { service, initial, state } = await fixture(t, { master, maxRepairAttempts: 1 });
   const quote = 'I built an mcp which can retrieve confluence documents and do further analysis together with deployments data.';
   const message = `at Juniper Lab, ${quote} add that to my resume and rephrase it.`;
-  const polished = 'Built an MCP server to retrieve Confluence documents and analyze them alongside deployment data.';
+  const polished = 'Built an MCP to retrieve Confluence documents and analyze them alongside deployment data.';
+  const fitted = 'Built an MCP to retrieve Confluence documents and analyze them with deployment data.';
   assert.equal(initial.pageCount, 1);
 
   const edits = [];
@@ -550,19 +551,21 @@ test('one natural request integrates a grounded experience into a full resume an
     assert.match(prompt, /Prioritize experience with Confluence and deployment data\./);
     const user = context.sources.find(({ text: passage }) => passage === message);
     const isRepair = prompt.includes('One-page layout retry');
+    const correctsCitation = prompt.includes('Operations to reword:') && prompt.includes('"correctCitation":true');
     const work = context.targets.find(({ operation, label, text: wording }) => label.includes('Juniper Lab') &&
       (isRepair ? operation === 'rewrite_bullet' && wording === existing : operation === 'append_bullet'));
     assert.ok(work && user);
     const old = context.sources.find(({ id }) => id === `resume:0:${work.id}`);
+    const claim = isRepair ? fitted : polished;
     const operation = {
-      operation: work.operation, targetId: work.id, text: isRepair ? `${existing} ${polished}` : polished,
+      operation: work.operation, targetId: work.id, text: isRepair ? `${existing} ${claim}` : claim,
       derivedMetric: null, riskLevel: 'low', reviewReason: '',
       facts: [
         ...(isRepair ? [{ sourceId: old.id, quote: existing, claim: existing }] : []),
-        { sourceId: user.id, quote, claim: polished },
+        { sourceId: user.id, quote: isRepair || correctsCitation ? quote : polished, claim },
       ],
     };
-    edits.push(operation.operation);
+    edits.push(correctsCitation ? 'correct_citation' : operation.operation);
     return { intent: 'edit', baseRevision: context.revision, operations: [operation] };
   };
   const result = await service.runChatTurn({
@@ -571,7 +574,7 @@ test('one natural request integrates a grounded experience into a full resume an
     sessionKey: 'fixture-natural-edit', messageId: 'fixture-integrate-overflow', message,
   });
 
-  assert.deepEqual(edits, ['append_bullet', 'rewrite_bullet'], 'the actual TeX overflow should trigger one model retry');
+  assert.deepEqual(edits, ['append_bullet', 'correct_citation', 'rewrite_bullet']);
   assert.equal(result.activeVersion, 2, JSON.stringify(result.editOutcomes));
   assert.equal(result.pageCount, 1);
   assert.equal(result.confirmToken, undefined);
@@ -580,8 +583,8 @@ test('one natural request integrates a grounded experience into a full resume an
   const pdf = (await extractResumePdfText(pdfBytes)).replace(/\s+/g, ' ');
   const workText = pdf.slice(pdf.indexOf('Juniper Lab'), pdf.indexOf('Cedar Labs'));
   assert.ok(workText.includes(existing), pdf);
-  assert.ok(workText.includes(polished), pdf);
-  assert.equal(pdf.split(polished).length, 2);
+  assert.ok(workText.includes(fitted), pdf);
+  assert.equal(pdf.split(fitted).length, 2);
   assert.doesNotMatch(pdf, /add that to my resume/i);
   assert.match(latex, /\\item Maintained Linux build runners\./);
   assert.match(latex, /\\item Maintained internal API services\.\n\\item Coordinated 14 migration tests\./);
