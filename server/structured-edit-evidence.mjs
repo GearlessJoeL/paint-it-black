@@ -10,7 +10,10 @@ const ASPIRATIONAL_CONTEXT = /\b(?:i|we)\s+(?:might|may|could|would|plan(?:ned)?
 const THIRD_PARTY_CONTEXT = /\b(?:my|our)\s+(?:mentor|manager|teammate|colleague|coworker|boss|professor|advisor|friend)\s+\p{L}|\b(?:everyone\s+else|other\s+people|outside\s+vendor|at\s+another\s+employer)\b/iu;
 const JD_FRAMING_CONTEXT = /\b(?:required|preferred|expected)\s+(?:by|for|in)\s+(?:the|this)\s+(?:job|role|posting|description)\b|\bfrom\s+(?:the|this)\s+(?:job|role)\s+(?:posting|description)\b|\b(?:the|this)\s+(?:job|role)\s+(?:posting|description)\b/iu;
 const PASSIVE_EXTERNAL = /^[\p{L}\p{M}-]+\s+by\s+(?:an?\s+)?(?:outside|external|third[- ]party|another|other)\b/iu;
-const INTERROGATIVE_START = /^(?:can|could|should|would|did|do|have|may)\s+(?:i|we)\b/i;
+const INTERROGATIVE_START = /^(?:can|could|should|would|did|do|have|may|are|is|was|were)\s+(?:i|we|you)\b/i;
+const PASSIVE_SKILL_EXPOSURE = /\b(?:watched|read\s+about|saw|heard\s+(?:of|about)|videos?|tutorials?|articles?|blogs?|courses?)\b|看过|看過|听说|聽說|视频|視頻|教程|文章|博客/iu;
+const DECREASE_WORDS = /\b(?:reduc\w*|decreas\w*|cut|lower\w*|shorten\w*|drop\w*|sav\w*|faster|down\s+by)\b|降低|减少|減少|缩短|縮短|下降|节省|節省/iu;
+const INCREASE_WORDS = /\b(?:increas\w*|grew|grow\w*|rais\w*|boost\w*|expand\w*|higher|up\s+by)\b|增加|提高|提升|增长|增長|上升/iu;
 
 const REQUEST = /^(?:please\s+)?(?:(?:i|we)\s+(?:wanna|want to|would like to|need to)\s+|(?:i|we)['’]d like to\s+|(?:can|could|would|will) you\s+)?(?:please\s+)?(?:add|include|mention|incorporate|highlight|emphasize|put|work)\s+/i;
 const CHINESE_REQUEST = /^(?:请|請)?(?:帮我|幫我)?(?:添加|加上|加入|写入|寫入|放到|补充|補充|写进|寫進)/u;
@@ -50,8 +53,9 @@ const TENS_WORDS = new Map([
   ['twenty', 20], ['thirty', 30], ['forty', 40], ['fifty', 50],
   ['sixty', 60], ['seventy', 70], ['eighty', 80], ['ninety', 90],
 ]);
+const TWO_TO_NINETEEN = [...SMALL_NUMBER_WORDS.keys()].slice(2);
 const NUMBER_WORD_PATTERN = new RegExp(
-  `\\b(${[...SMALL_NUMBER_WORDS.keys()].join('|')}|(?:${[...TENS_WORDS.keys()].join('|')})(?:[ -](?:${[...SMALL_NUMBER_WORDS.keys()].slice(1, 10).join('|')}))?)\\b(?=\\s*(?:${DURATION_UNIT}|percent|%|×|x\\b|times|[a-z]{2,}s\\b))`,
+  `\\b(?:(${TWO_TO_NINETEEN.join('|')}|(?:${[...TENS_WORDS.keys()].join('|')})(?:[ -](?:${[...SMALL_NUMBER_WORDS.keys()].slice(1, 10).join('|')}))?)|(one)(?=\\s+(?:${DURATION_UNIT}|percent|%|×|x\\b|times|person|cluster|table|service|engineer|team|project|system|year|month|week|day|hour|minute|second))|(zero)(?=\\s+(?:${DURATION_UNIT}|percent|%|×|x\\b|times|[a-z]{2,}s\\b)))\\b`,
   'gi',
 );
 const UNITS = new Map([
@@ -258,7 +262,7 @@ function normalizeTextForQuantities(value) {
     .replace(/\\([%&#_$])/g, '$1')
     .replace(/[{}~]/g, (ch) => (ch === '~' ? ' approximately ' : ''))
     .replace(/(\d)[-‐‑](?=(?:years?|yrs?|months?|weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)\b)/gi, '$1 ')
-    .replace(NUMBER_WORD_PATTERN, (_, raw) => {
+    .replace(NUMBER_WORD_PATTERN, (raw) => {
       const [first, second] = raw.toLowerCase().split(/[ -]/);
       if (SMALL_NUMBER_WORDS.has(first)) return String(SMALL_NUMBER_WORDS.get(first));
       return String((TENS_WORDS.get(first) || 0) + (second ? (SMALL_NUMBER_WORDS.get(second) || 0) : 0));
@@ -286,6 +290,70 @@ function stemObjectWord(word) {
   return word;
 }
 
+const METRIC_ANCHOR_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'with', 'in', 'on', 'at', 'by', 'from', 'as', 'into',
+  'about', 'approximately', 'roughly', 'over', 'under', 'more', 'less', 'than', 'up', 'down',
+  'reduced', 'reduce', 'decreased', 'decrease', 'cut', 'lowered', 'shortened', 'improved', 'increased', 'increase',
+  'boosted', 'raised', 'grew', 'saved', 'achieved', 'reached', 'maintained', 'handled', 'used', 'built',
+  '降低', '减少', '缩短', '下降', '提高', '提升', '增加', '增长', '使', '将', '把', '了', '约', '达', '到',
+]);
+const DIRECTION_ENTITY_STOPWORDS = new Set(['the', 'a', 'an', 'my', 'our', 'new', 'old', 'all', 'its', 'their', 'this', 'that']);
+
+function normalizeDirectionEndpoint(raw) {
+  const quantities = extractQuantities(raw);
+  if (quantities.length === 1) return `qty:${quantities[0]}`;
+  const tokens = tokenizeWords(raw).map(canonicalToken).filter((t) => !DIRECTION_ENTITY_STOPWORDS.has(t));
+  if (!tokens.length) return '';
+  return `ent:${tokens.map(stemEquivToken).join(' ')}`;
+}
+
+function extractDirectionalPairs(text) {
+  const normalized = normalizeTextForQuantities(text);
+  const pairs = [];
+  const qtyToken = '(?:[<>]=?|~)?\\s*(?:[$€£¥])?[+-]?\\d+(?:\\.\\d+)?(?:\\s*(?:%|×|milliseconds?|ms|seconds?|secs?|sec|minutes?|mins?|min|hours?|hrs?|hr|days?|weeks?|months?|years?|yrs?|yr|年|个月|月|周|天|小时|分钟|秒))?';
+  const qtyArrow = new RegExp(`(${qtyToken})\\s*(?:->|→|=>|至|到)\\s*(${qtyToken})`, 'giu');
+  const qtyFromTo = new RegExp(`(?:\\bfrom\\s+|从\\s*)(${qtyToken})\\s*(?:(?:down|up)\\s+to\\s+|to\\s+|降到|降至|降低到|升到|提升到|提高到|减少到|缩短到|增加到|到|至)(${qtyToken})`, 'giu');
+  const entArrow = /([a-z][a-z0-9.+#-]{1,30})\s*(?:->|→|=>)\s*([a-z][a-z0-9.+#-]{1,30})/giu;
+  const entFromTo = /\bfrom\s+([a-z][a-z0-9.+#-]{1,30})\s+to\s+([a-z][a-z0-9.+#-]{1,30})\b/giu;
+  const zhEntFromTo = /从\s*([a-z0-9.+#-]+|[\p{Script=Han}]{2,10})\s*(?:迁移到|切换到|升级到|转换到)\s*([a-z0-9.+#-]+|[\p{Script=Han}]{2,10})/giu;
+
+  for (const pattern of [qtyFromTo, qtyArrow]) {
+    for (const match of normalized.matchAll(pattern)) {
+      const from = normalizeDirectionEndpoint(match[1]);
+      const to = normalizeDirectionEndpoint(match[2]);
+      if (from && to && from !== to) pairs.push({ from, to });
+    }
+  }
+  for (const pattern of [entArrow, entFromTo, zhEntFromTo]) {
+    for (const match of normalized.matchAll(pattern)) {
+      const from = normalizeDirectionEndpoint(match[1]);
+      const to = normalizeDirectionEndpoint(match[2]);
+      if (from && to && from !== to && !from.startsWith('qty:') && !to.startsWith('qty:')) {
+        pairs.push({ from, to });
+      }
+    }
+  }
+  return pairs;
+}
+
+function hasDirectionConflict(sourceText, claimText) {
+  const sourcePairs = extractDirectionalPairs(sourceText);
+  const claimPairs = extractDirectionalPairs(claimText);
+  if (!claimPairs.length) return false;
+  for (const cp of claimPairs) {
+    const exact = sourcePairs.some((sp) => sp.from === cp.from && sp.to === cp.to);
+    if (exact) continue;
+    const reversed = sourcePairs.some((sp) => sp.from === cp.to && sp.to === cp.from);
+    if (reversed) return true;
+    // Also reject any directional transition whose endpoints exist in source in the opposite order.
+    if (sourcePairs.length && sourcePairs.some((sp) =>
+      (sp.from === cp.to || sp.to === cp.from) && !(sp.from === cp.from && sp.to === cp.to))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractQuantityEntries(text) {
   const visible = normalizeTextForQuantities(text);
   const pattern = /(?<![\p{L}\p{N}.,])([<>]=?|~)?\s*([$€£¥])?([+-]?\d+(?:\.\d+)?)(?:(?:\s*(%|×|x\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|sec\b|minutes?\b|mins?\b|min\b|hours?\b|hrs?\b|hr\b|days?\b|weeks?\b|wks?\b|wk\b|months?\b|mos?\b|mo\b|years?\b|yrs?\b|yr\b|年|个月|個月|月|周|週|天|小时|小時|分钟|分鐘|秒))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/giu;
@@ -301,11 +369,13 @@ function extractQuantityEntries(text) {
     };
   });
   return items.map((item, index) => {
+    const prev = items[index - 1];
     const next = items[index + 1];
     const range = next && /^(?:\s+(?:to|and)\s+|\s*[-–—至到]+\s*)$/u.test(visible.slice(item.end, next.start));
     const unit = item.unit || (range ? next.unit : '');
     const qty = `${item.bound}${item.value}${unit ? ' ' + unit : ''}`;
     let objectWords = [];
+    let metricAnchors = [];
     if (!unit) {
       const stopIndex = Math.min(next ? next.start : visible.length, item.end + 48);
       const afterSlice = visible.slice(item.end, stopIndex).split(/[,.;!?，。！？；]/, 1)[0];
@@ -313,8 +383,17 @@ function extractQuantityEntries(text) {
         .filter((w) => !OBJECT_STOPWORDS.has(w))
         .map(stemObjectWord);
       objectWords = wordsAfter.slice(0, 3);
+    } else if (unit === '%' || unit === '×') {
+      const startIndex = Math.max(prev ? prev.end : 0, item.start - 56);
+      const beforeSlice = visible.slice(startIndex, item.start).split(/[,.;!?，。！？；]|\band\b|并|和/i).at(-1) || '';
+      const stopIndex = Math.min(next ? next.start : visible.length, item.end + 36);
+      const afterSlice = visible.slice(item.end, stopIndex).split(/[,.;!?，。！？；]|\band\b|并|和/i, 1)[0] || '';
+      const rawAnchors = `${beforeSlice} ${afterSlice}`
+        .replace(/\p{Script=Han}/gu, ' $& ')
+        .match(/[a-z]{3,}|\p{Script=Han}/gu) || [];
+      metricAnchors = [...new Set(rawAnchors.filter((w) => !METRIC_ANCHOR_STOPWORDS.has(w)).map(stemObjectWord))];
     }
-    return { qty, objectWords };
+    return { qty, objectWords, metricAnchors };
   });
 }
 
@@ -478,6 +557,10 @@ function isProvablyEquivalentClaim(context, quote, claim, sourceKind = 'user') {
 
 function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
   const combinedSource = `${context} ${quote}`;
+  const crossLanguage = HAN.test(quote) !== HAN.test(claim);
+  if (!crossLanguage && hasDirectionConflict(combinedSource, claim)) {
+    return { ok: false, usedDerivation: false, rewrittenQuote: null };
+  }
   const sourceEntries = extractQuantityEntries(combinedSource);
   const sourceQuantities = new Set(sourceEntries.map(({ qty }) => qty));
   let rewrittenQuote = null;
@@ -492,18 +575,30 @@ function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
     }
   }
   const claimEntries = extractQuantityEntries(claim);
-  for (const { qty, objectWords } of claimEntries) {
+  for (const { qty, objectWords, metricAnchors } of claimEntries) {
     if (!sourceQuantities.has(qty)) {
-      return { ok: false, usedDerivation: false };
+      return { ok: false, usedDerivation: false, rewrittenQuote: null };
     }
-    if (objectWords.length) {
+    if (!crossLanguage && objectWords.length) {
       const matchingSourceEntries = sourceEntries.filter((entry) => entry.qty === qty);
       const headNoun = objectWords.findLast((w) => !TECH_ALIASES.has(w)) || objectWords.at(-1);
       const paired = matchingSourceEntries.some((entry) =>
         entry.objectWords.length === 0 ||
         entry.objectWords.some((sw) => sw === headNoun || (sw.length >= 4 && headNoun.length >= 4 && (sw.startsWith(headNoun) || headNoun.startsWith(sw)))));
       if (!paired) {
-        return { ok: false, usedDerivation: false };
+        return { ok: false, usedDerivation: false, rewrittenQuote: null };
+      }
+    }
+    if (!crossLanguage && metricAnchors.length) {
+      const matchingSourceEntries = sourceEntries.filter((entry) => entry.qty === qty);
+      const hasSourceAnchors = matchingSourceEntries.some((entry) => entry.metricAnchors.length > 0);
+      if (hasSourceAnchors) {
+        const anchored = matchingSourceEntries.some((entry) =>
+          entry.metricAnchors.some((sa) => metricAnchors.some((ca) =>
+            sa === ca || (sa.length >= 4 && ca.length >= 4 && (sa.startsWith(ca) || ca.startsWith(sa))))));
+        if (!anchored) {
+          return { ok: false, usedDerivation: false, rewrittenQuote: null };
+        }
       }
     }
     if (rewrittenQuote && extractQuantities(rewrittenQuote).includes(qty) &&
@@ -512,20 +607,30 @@ function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
     }
   }
   if (usedDerivation && derivedMetric) {
+    // Verify the claim's direction matches the derived metric operation (decrease vs increase).
+    if (derivedMetric.operation === 'percent_decrease') {
+      if (INCREASE_WORDS.test(claim) || !DECREASE_WORDS.test(claim)) {
+        return { ok: false, usedDerivation: false, rewrittenQuote: null };
+      }
+    } else if (derivedMetric.operation === 'percent_increase') {
+      if (DECREASE_WORDS.test(claim) || !INCREASE_WORDS.test(claim)) {
+        return { ok: false, usedDerivation: false, rewrittenQuote: null };
+      }
+    }
     const contextBeforeRange = fact.quote.slice(0, fact.quote.indexOf(metricRewriteTarget(derivedMetric))).toLowerCase();
     const subjectWords = (contextBeforeRange.match(/[a-z]{4,}/g) || [])
       .filter((word) => !new Set(['from', 'with', 'that', 'this', 'used', 'reduced', 'decreased', 'increased', 'cut']).has(word));
     const claimLower = claim.toLowerCase();
     if (subjectWords.length && !subjectWords.some((word) => claimLower.includes(word))) {
-      return { ok: false, usedDerivation: false };
+      return { ok: false, usedDerivation: false, rewrittenQuote: null };
     }
   }
   // Preserve explicit scope qualifiers (prototype, coursework, internship, test environment, etc.).
   const claimedScope = new Set([...claim.matchAll(EVIDENCE_SCOPE)].map(([label]) => label.toLowerCase()));
   for (const [label] of context.matchAll(EVIDENCE_SCOPE)) {
-    if (!claimedScope.has(label.toLowerCase())) return { ok: false, usedDerivation: false };
+    if (!claimedScope.has(label.toLowerCase())) return { ok: false, usedDerivation: false, rewrittenQuote: null };
   }
-  return { ok: true, usedDerivation };
+  return { ok: true, usedDerivation, rewrittenQuote };
 }
 
 function skillTokens(value) {
@@ -575,6 +680,10 @@ function knownUserSkill(sources, directive, claim) {
     if (spans.length) {
       const stated = listedSkillClaims(source.text, spans[0]);
       if (stated) return matchesListedSkill(stated, { claim, quote: claim });
+      const passages = userEvidencePassages(source.text, spans[0]);
+      if (!passages.length || passages.every(({ context }) => PASSIVE_SKILL_EXPOSURE.test(context))) return false;
+    } else if (/[?？]/.test(source.text) || INTERROGATIVE_START.test(source.text.trim()) || PASSIVE_SKILL_EXPOSURE.test(source.text)) {
+      return false;
     }
     const usage = source.text.match(/(?:^|[.!;]\s*)(?:(?:i|we)\s+|(?:i|we)['’]ve\s+)?(?:use|uses|used)\s+(.+?)\s+to\s+([^.!;]+)/i);
     if (usage && !skillTokens(usage[1]).some((t) => target.includes(t)) &&
@@ -628,11 +737,12 @@ export function equivalentEditClaim(original, revised) {
   const right = String(revised ?? '').trim();
   if (!left || !right) return false;
   if (HAN.test(left) !== HAN.test(right)) return false;
+  if (hasDirectionConflict(left, right) || hasDirectionConflict(right, left)) return false;
 
   const qLeft = extractQuantityEntries(left);
   const qRight = extractQuantityEntries(right);
   if (qLeft.length !== qRight.length) return false;
-  const sortEntries = (entries) => entries.map((e) => `${e.qty}:${e.objectWords.join(' ')}`).sort();
+  const sortEntries = (entries) => entries.map((e) => `${e.qty}:${e.objectWords.join(' ')}:${e.metricAnchors.join(' ')}`).sort();
   const sLeft = sortEntries(qLeft);
   const sRight = sortEntries(qRight);
   if (sLeft.some((entry, i) => entry !== sRight[i])) return false;
@@ -730,10 +840,14 @@ function checkEditEvidence({
         if (HAN.test(fact.quote) !== HAN.test(fact.claim)) {
           reviewReasons.push('Translated or adapted across languages — review wording before applying.');
         } else {
-          const unseen = unseenHighSignalTerms(`${combinedContext} ${fact.quote}`, fact.claim);
+          const effectiveQuote = numericCheck.usedDerivation && numericCheck.rewrittenQuote ? numericCheck.rewrittenQuote : fact.quote;
+          const effectiveContext = numericCheck.usedDerivation && numericCheck.rewrittenQuote
+            ? combinedContext.replace(fact.quote, numericCheck.rewrittenQuote)
+            : combinedContext;
+          const unseen = unseenHighSignalTerms(`${effectiveContext} ${effectiveQuote}`, fact.claim);
           if (unseen.length) {
             reviewReasons.push(`Introduced standardized or inferred terms (${unseen.slice(0, 3).join(', ')}) — review before applying.`);
-          } else if (!numericCheck.usedDerivation && !isProvablyEquivalentClaim(combinedContext, fact.quote, fact.claim, source.kind)) {
+          } else if (!isProvablyEquivalentClaim(effectiveContext, effectiveQuote, fact.claim, source.kind)) {
             reviewReasons.push('Reworded or condensed phrasing — review wording before applying.');
           }
         }

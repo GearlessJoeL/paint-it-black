@@ -280,13 +280,17 @@ export function preserveLayoutEdit(original, retry) {
   }
   if (previous.size) return null;
   const rejected = base.outcomes.filter(({ status }) => status !== 'applied' && status !== 'needs_confirm');
-  if (!original?.pending) {
+  const requiresConfirmation = Boolean(
+    original?.pending || retry?.pending || next.outcomes.some(({ status }) => status === 'needs_confirm'),
+  );
+  if (!requiresConfirmation) {
     return { ...next, outcomes: [...next.outcomes, ...rejected] };
   }
   const prevReasonByTarget = new Map(base.approved.map((entry) => [entry.target.id, entry.reviewReason]));
   const outcomes = next.approved.map((entry, idx) => {
     const baseOutcome = next.outcomes[idx];
-    const message = prevReasonByTarget.get(entry.target.id) || baseOutcome?.message || 'Shortened to fit one page. Ready to apply with your confirmation.';
+    const message = entry.reviewReason || prevReasonByTarget.get(entry.target.id) || baseOutcome?.message ||
+      'Shortened to fit one page. Ready to apply with your confirmation.';
     return { ...baseOutcome, status: 'needs_confirm', message };
   });
   const allOutcomes = [...outcomes, ...rejected];

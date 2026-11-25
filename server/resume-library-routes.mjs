@@ -326,11 +326,15 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
   }
 
   async function withWorkspaceLock(workspace, task) {
-    if (mutatingLibrary) fail(409, 'Wait for the resume library operation to finish.');
+    if (mutatingLibrary) {
+      throw Object.assign(new Error('Wait for the resume library operation to finish.'), { statusCode: 409, code: 'WORKSPACE_BUSY' });
+    }
     pendingJobs += 1;
     let reserved = false;
     try {
-      if (activeWorkspaces.has(workspace)) fail(409, 'A resume operation is already running in this workspace.');
+      if (activeWorkspaces.has(workspace)) {
+        throw Object.assign(new Error('A resume operation is already running in this workspace.'), { statusCode: 409, code: 'WORKSPACE_BUSY' });
+      }
       activeWorkspaces.add(workspace);
       reserved = true;
       return await task();
@@ -399,7 +403,13 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       const tailor = await scopedService(pending.workspace);
       const response = await tailor.confirmStructuredEdit(body, options);
       if (response?.ok && response.result) {
-        return { ...response, result: presentDraft(response.result, pending.workspace) };
+        const presented = presentDraft(response.result, pending.workspace);
+        const pinned = presented?.revisions?.find((entry) => entry.version === presented.activeVersion);
+        if (pinned?.pdfUrl) {
+          presented.downloadUrl = pinned.pdfUrl;
+          presented.tailoredDownloadUrl = pinned.pdfUrl;
+        }
+        return { ...response, result: presented };
       }
       return response;
     });

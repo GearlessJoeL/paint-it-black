@@ -404,3 +404,40 @@ test('prevents responsibility escalation, quantity-object swaps, and dropped-fac
   assert.equal(equivalentEditClaim('Maintained Terraform deployments and participated in on-call rotation.', 'Maintained Terraform deployments.'), false);
   assert.equal(equivalentEditClaim('维护 Terraform 部署并参与值班。', '维护 Terraform 部署。'), false);
 });
+
+test('verifies transition direction, derived metric direction/duties, metric anchors, natural counts, and skill exposure', () => {
+  // Reversed numeric or entity transitions are rejected in both edit and compression.
+  const latency = source('latency', 'Reduced latency from 900 ms to 300 ms.', 'user', 'infra');
+  assert.equal(evaluate('Reduced latency from 300 ms to 900 ms.', [latency], [fact(latency, 'Reduced latency from 300 ms to 900 ms.')], { targetRoleId: 'infra' }).status, 'rejected');
+  const migration = source('mig', 'Migrated database from MySQL to PostgreSQL.', 'user', 'infra');
+  assert.equal(evaluate('Migrated database from PostgreSQL to MySQL.', [migration], [fact(migration, 'Migrated database from PostgreSQL to MySQL.')], { targetRoleId: 'infra' }).status, 'rejected');
+  assert.equal(equivalentEditClaim('Migrated database from MySQL to PostgreSQL.', 'Migrated database from PostgreSQL to MySQL.'), false);
+
+  // Derived metric checks both direction and extra ungrounded duties.
+  const drop = source('drop', 'Reduced latency from 100 seconds to 50 seconds.', 'user', 'infra');
+  const metric = { operation: 'percent_decrease', sourceId: drop.id, quote: 'from 100 seconds to 50 seconds', from: 100, to: 50, unit: 'seconds' };
+  assert.equal(evaluate('Reduced latency by 50%.', [drop], [fact(drop, 'Reduced latency by 50%.')], { targetRoleId: 'infra', derivedMetric: metric }).status, 'approved');
+  assert.equal(evaluate('Led incident response and increased latency by 50%.', [drop],
+    [fact(drop, 'Led incident response and increased latency by 50%.')], { targetRoleId: 'infra', derivedMetric: metric }).status, 'rejected');
+  assert.equal(evaluate('Led incident response and reduced latency by 50%.', [drop],
+    [fact(drop, 'Led incident response and reduced latency by 50%.')], { targetRoleId: 'infra', derivedMetric: metric }).status, 'needs_confirm');
+
+  // Swapped metric percentages between latency and memory are rejected.
+  const twoMetrics = source('two-metrics', 'Reduced latency by 30% and cut memory by 50%.', 'user', 'infra');
+  assert.equal(evaluate('Reduced latency by 50% and cut memory by 30%.', [twoMetrics],
+    [fact(twoMetrics, 'Reduced latency by 50% and cut memory by 30%.')], { targetRoleId: 'infra' }).status, 'rejected');
+  assert.equal(equivalentEditClaim('Reduced latency by 30% and cut memory by 50%.', 'Reduced latency by 50% and cut memory by 30%.'), false);
+
+  // Irregular plurals ("two people" -> "2 people") auto-apply; accurate ZH->EN count translations route to needs_confirm.
+  const people = source('people', 'Coordinated shifts for two people.', 'user', 'ops');
+  assert.equal(evaluate('Coordinated shifts for 2 people.', [people], [fact(people, 'Coordinated shifts for 2 people.')], { targetRoleId: 'ops' }).status, 'approved');
+  const zhCounts = source('zh-counts-tr', '我管理了 2 个集群和 5 张表。', 'user', 'infra');
+  assert.equal(evaluate('Managed 2 clusters and 5 tables.', [zhCounts], [fact(zhCounts, 'Managed 2 clusters and 5 tables.')], { targetRoleId: 'infra' }).status, 'needs_confirm');
+
+  // Questions or passive video mentions do not authorize adding a skill.
+  const addRust = source('add-rust', 'Add Rust to Infrastructure skills.', 'user');
+  for (const nonUse of ['Do you know Rust?', '我看过 Rust 视频。']) {
+    const prior = source('prior', nonUse, 'user');
+    assert.equal(evaluate('Rust', [prior, addRust], [fact(addRust, 'Rust', addRust.text)], { operation: 'add_skills' }).status, 'rejected', nonUse);
+  }
+});

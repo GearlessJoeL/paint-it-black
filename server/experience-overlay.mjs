@@ -98,7 +98,7 @@ export function unwrapExperience(latex) {
   }
 }
 
-export function overlayExperience({ entries, masterLatex, latex, jobDescription, previous }) {
+export function overlayExperience({ entries, masterLatex, latex, jobDescription, previous, protectedSlotIds = null }) {
   if (!entries.length || (previous && !previous.usage)) return null;
   const targets = new Map(experienceTargets(masterLatex).map((target) => [target.key, target]));
   const original = extractLatexSlots(masterLatex).slots.filter(({ kind }) => kind === 'bullet');
@@ -124,7 +124,7 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
       label === previousSlot.label && content === previousSlot.content) : [];
     const slot = previous ? (replaySlots.length === 1 ? replaySlots[0] : null) :
       (slotsMatch && bullets.find(({ id }) => id === target.slotId));
-    if (!slot) continue;
+    if (!slot || protectedSlotIds?.has(slot.id)) continue;
     candidates.push({ entry, slot, score });
   }
   candidates.sort((a, b) => b.score - a.score);

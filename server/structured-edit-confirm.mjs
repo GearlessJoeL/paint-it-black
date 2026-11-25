@@ -2,12 +2,14 @@ import { createHash, randomBytes } from 'node:crypto';
 
 const CONFIRM_TTL_MS = 15 * 60_000;
 const MAX_PENDING_EDITS = 128;
+const MAX_PDF_BYTES = 8 * 1024 * 1024;
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const SESSION_KEY = /^[a-z0-9_-]{8,100}$/i;
 const CONFIRM_TOKEN = /^[a-z0-9_-]{32}$/i;
 const pendingByRegistry = new WeakMap();
 
-export function confirmEditUnavailable() {
-  return Object.assign(new Error('This edit preview expired or the resume changed. Send your edit request again.'), {
+export function confirmEditUnavailable(message = 'This edit preview expired or the resume changed. Send your edit request again.') {
+  return Object.assign(new Error(message), {
     code: 'RESUME_CONFIRM_UNAVAILABLE',
     statusCode: 409,
   });
@@ -17,6 +19,12 @@ function prunePending(entries, now) {
   for (const [token, entry] of entries) {
     if (entry.expiresAt <= now && !entry.pending) entries.delete(token);
   }
+}
+
+function cacheBytes(entries) {
+  let total = 0;
+  for (const entry of entries.values()) total += entry.size || 0;
+  return total;
 }
 
 export function hashSnapshot(value) {
@@ -33,6 +41,7 @@ export function issuePendingEditToken(registry, {
   masterHash,
   draftHash = '',
   operations,
+  approved = [],
   outcomes,
   userMessage,
   companyName,
@@ -41,6 +50,9 @@ export function issuePendingEditToken(registry, {
   jobDescription,
   prepared,
   payload,
+  evidenceScope = null,
+  scopeFields = null,
+  receipt = null,
   agentMeta,
 }) {
   if (!registry || typeof sessionKey !== 'string' || !SESSION_KEY.test(sessionKey) ||
@@ -48,11 +60,17 @@ export function issuePendingEditToken(registry, {
       !Array.isArray(operations) || !operations.length || typeof masterFilename !== 'string') {
     return '';
   }
+  if (!receipt || typeof receipt.compiledTex !== 'string' || !Buffer.isBuffer(receipt.compiledPdf) ||
+      !receipt.compiledPdf.length || receipt.compiledPdf.length > MAX_PDF_BYTES ||
+      receipt.compiledPdf.subarray(0, 5).toString() !== '%PDF-') {
+    return '';
+  }
+  const entrySize = receipt.compiledPdf.length + Buffer.byteLength(receipt.compiledTex, 'utf8');
   let entries = pendingByRegistry.get(registry);
   if (!entries) pendingByRegistry.set(registry, entries = new Map());
   const now = Date.now();
   prunePending(entries, now);
-  if (entries.size >= MAX_PENDING_EDITS) {
+  while (entries.size >= MAX_PENDING_EDITS || cacheBytes(entries) + entrySize > MAX_CACHE_BYTES) {
     const evictable = [...entries].find(([, entry]) => !entry.pending);
     if (!evictable) return '';
     entries.delete(evictable[0]);
@@ -63,6 +81,7 @@ export function issuePendingEditToken(registry, {
     workspace,
     resumeId,
     masterFilename,
+    size: entrySize,
     expiresAt: now + CONFIRM_TTL_MS,
     payload: {
       resumeId,
@@ -73,6 +92,7 @@ export function issuePendingEditToken(registry, {
       masterHash,
       draftHash,
       operations,
+      approved,
       outcomes,
       userMessage,
       companyName,
@@ -81,6 +101,9 @@ export function issuePendingEditToken(registry, {
       jobDescription,
       prepared,
       payload,
+      evidenceScope,
+      scopeFields,
+      receipt,
       agentMeta,
     },
   });
@@ -136,8 +159,10 @@ export async function runPendingEditConfirmation(registry, body, executor) {
     const result = await entry.pending;
     if (result?.ok) {
       entry.result = result;
+      entry.size = 0;
       delete entry.payload;
     } else if (result?.clarify) {
+      entry.size = 0;
       delete entry.payload;
     }
     return result;

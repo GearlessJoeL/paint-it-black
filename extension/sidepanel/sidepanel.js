@@ -1580,6 +1580,12 @@ function appendConfirmEditAction(container, msg) {
       const data = await response.json().catch(() => null);
       if (state.sessionToken !== mySessionToken) return;
       if (response.status === 409) {
+        if (data?.code === 'WORKSPACE_BUSY') {
+          feedback.textContent = data?.error || 'Another edit is still running in this workspace. Retry when it finishes.';
+          button.textContent = 'Retry apply';
+          button.disabled = Boolean(state.activeAbortController || editorRestriction());
+          return;
+        }
         feedback.textContent = data?.error || 'This edit preview expired or the resume changed. Send your edit request again.';
         delete msg.confirmToken;
         return;
