@@ -33,6 +33,7 @@ const CHINESE_SUBJECT = /^(?:在[^，,]+[，,]\s*)?我(?:们|們)?(?:曾经|曾�
 const CHINESE_ACTION = /^(?:使用|用过|用過|用|开发|開發|设计|設計|负责|負責|担任|擔任|从事|從事|参与|參與|研究|构建|構建|建立|完成|领导|領導|维护|維護|实现|實現|发表|發表|获得|獲得|改善|提高|降低|缩短|縮短|工作|学习|學習)/u;
 const CHINESE_DIGITS = '零一二三四五六七八九';
 const OMIT_WORDS = new Set(['a', 'an', 'the', 'i', 'we', 'my', 'our', 'and', 'primarily', 'mainly', 'also', 'additionally']);
+const SCOPE_WORDS = new Set(['primarily', 'mainly']);
 const WORD_ALIASES = new Map([
   ['authored', 'wrote'], ['built', 'developed'], ['created', 'developed'],
   ['decreased', 'reduced'], ['cut', 'reduced'], ['assisted', 'helped'],
@@ -208,7 +209,7 @@ function chineseQuantity(raw) {
   return raw;
 }
 
-function words(value) {
+function words(value, preserveScope = false) {
   const basic = value.normalize('NFKC').toLowerCase()
     .replace(/\\(?:textbf|textit|textnormal|texttt|emph|underline)(?=\s*\{)/g, '')
     .replace(/[{}]/g, '').replace(/\\([%&#_$])/g, '$1')
@@ -216,6 +217,7 @@ function words(value) {
     .replace(/\b[a-z]+\b/g, (word) => NUMBER_WORDS.get(word) || word)
     .replace(/[.!?]+$/, '').trim();
   const cleaned = normalizeTenure(basic)
+    .replace(/\bin order to\b/g, 'to')
     .replace(/\b(?:my|our) experience as (.+?) working\s+(?=(?:primarily\s+|mainly\s+)?(?:on|with|in)\b)/g, 'worked as $1 ')
     .replace(/\b(?:my|our) experience as\b/g, 'worked as')
     .replace(/\b(?:i|we)['’]ve\s+/g, '')
@@ -241,7 +243,7 @@ function words(value) {
     .replace(/~\s*(?=\d)/g, 'approximately ')
     .replace(/\bpercent\b/g, '%');
   const tokens = cleaned.match(/(?:[<>]=?)?[+-]?\d+(?:[.]\d+)?|\.?[\p{L}\p{M}][\p{L}\p{M}\p{N}]*(?:\.[\p{L}\p{M}\p{N}]+)*(?:\+\+|#)?|[%$€£¥×]/gu) || [];
-  return tokens.filter((token) => !OMIT_WORDS.has(token))
+  return tokens.filter((token) => !OMIT_WORDS.has(token) || (preserveScope && SCOPE_WORDS.has(token)))
     .map((token) => WORD_ALIASES.get(token) || UNITS.get(token) || token);
 }
 
@@ -310,6 +312,12 @@ function sameToolAction(source, claim) {
   const supported = toolAction(source);
   const proposed = toolAction(claim);
   return Boolean(supported && proposed && proposed.every((part, index) => part === supported[index]));
+}
+
+export function equivalentEditClaim(original, revised) {
+  const before = words(original, true);
+  const after = words(revised, true);
+  return before.join(' ') === after.join(' ') || sameToolAction(before, after) || sameToolAction(after, before);
 }
 
 function completeClaim(claim) {

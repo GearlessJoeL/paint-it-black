@@ -36,6 +36,7 @@ import {
   clarificationOutcome,
   offerSavedExperiences,
   prepareStructuredEdit,
+  preserveLayoutEdit,
   rejectUncommittedEdits,
   rememberChatMessage,
   resolveStructuredEdit,
@@ -67,6 +68,13 @@ function revisionConflict() {
   return Object.assign(new Error('The active resume changed. Reopen the draft and try the edit again.'), {
     code: 'RESUME_VERSION_CONFLICT',
     statusCode: 409,
+  });
+}
+
+function resumePageOverflow(summary) {
+  return Object.assign(new Error('The resume does not fit on one page. No replacement was saved.'), {
+    code: 'RESUME_PAGE_OVERFLOW',
+    layout: { pageCount: summary.pageCount, overfull: summary.hasSevereOverfull },
   });
 }
 
@@ -818,7 +826,7 @@ export class TailorService {
       throw new Error(`LaTeX compilation failed after ${attempts} repair attempt(s): ${errorDetail}`);
     }
     if (!compileResult.logSummary.isOnePage) {
-      throw Object.assign(new Error('The resume does not fit on one page. No replacement was saved.'), { code: 'RESUME_PAGE_OVERFLOW' });
+      throw resumePageOverflow(compileResult.logSummary);
     }
 
     return { tailoredLatex: currentTex, compileResult, attempts, repairNotes };
@@ -1436,10 +1444,11 @@ export class TailorService {
     );
     const polishPasses = input.fastMode === false ? 2 : 1;
 
-    const prompt = prepared ? buildStructuredChatPrompt({
+    const structuredPromptOptions = prepared && {
       context: prepared.context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription,
       companyName: companyHint, jobTitle: jobTitleHint, history: input.history,
-    }) : buildChatPrompt({
+    };
+    const prompt = prepared ? buildStructuredChatPrompt(structuredPromptOptions) : buildChatPrompt({
       privacy,
       skillDoc,
       masterFilename,
@@ -1522,13 +1531,6 @@ export class TailorService {
     const rawTex = editPlan?.latex || authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
       privacy, evidenceTex: masterLatex, jobDescription, userEvidence: userMessage, emit, jobId,
     });
-    if (editPlan) {
-      payload.reply = 'Saved the verified changes.';
-      const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
-      payload.changeSummary = editPlan.outcomes.filter(({ status }) => status === 'applied')
-        .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
-    }
-
     const isFreshGenerate = intent === 'generate' || !hasDraft;
     const companyName = String(
       (input.companyManual && input.companyName) ||
@@ -1627,8 +1629,14 @@ export class TailorService {
       emit,
     };
 
-    const finish = async (compiled, buildTexPath = null) => {
+    const finish = async (compiled, buildTexPath = null, plan = null) => {
       const { tailoredLatex, compileResult, attempts, repairNotes, experience = null } = compiled;
+      if (plan) {
+        payload.reply = attempts ? 'Saved the verified changes on one page.' : 'Saved the verified changes.';
+        const descriptions = { rewrite_bullet: 'Rewrote text in', append_bullet: 'Added a bullet to', add_skills: 'Added skills to' };
+        payload.changeSummary = plan.outcomes.filter(({ status }) => status === 'applied')
+          .map(({ operation, target }) => `${descriptions[operation]} ${target}.`);
+      }
       noteExperience(payload, experience);
       const reply = String(payload.reply || '').trim() || 'Done.';
       const staged = Boolean(buildTexPath);
@@ -1665,7 +1673,7 @@ export class TailorService {
             matchedKeywords: payload.matchedKeywords || existingMeta.matchedKeywords || [],
             missingKeywords: payload.missingKeywords || existingMeta.missingKeywords || [],
             changeSummary: payload.changeSummary || [],
-            editOutcomes: editPlan?.outcomes,
+            editOutcomes: plan?.outcomes,
             experience,
           },
         });
@@ -1708,7 +1716,7 @@ export class TailorService {
             ? payload.missingKeywords
             : existingMeta.missingKeywords || [],
           changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
-          editOutcomes: editPlan?.outcomes || [],
+          editOutcomes: plan?.outcomes || [],
           experience,
           impactGaps: Array.isArray(payload.impactGaps)
             ? payload.impactGaps
@@ -1735,9 +1743,9 @@ export class TailorService {
           await fs.writeFile(metadataPath, metadataText, 'utf8');
         }
         published = true;
-        if (editPlan) {
+        if (plan) {
           resultRecord.editOutcomes = offerSavedExperiences({
-            registry: this.registry, prepared, plan: editPlan, sessionKey: input.sessionKey,
+            registry: this.registry, prepared, plan, sessionKey: input.sessionKey,
             config: this.config, masterPath, masterTex: masterLatex, revision: snapshot.version,
           });
         }
@@ -1763,17 +1771,53 @@ export class TailorService {
     };
 
     if (!editPlan) return finish(await this.#compileWithAutoRepair(compileOptions));
-    try {
-      return await this.#withCompiledDraft(compileOptions, async (compiled, buildTexPath) => {
-        if (compiled.compileResult.logSummary.hasSevereOverfull) {
-          throw Object.assign(new Error('The edited text overflows the template.'), { code: 'RESUME_PAGE_OVERFLOW' });
-        }
-        return finish(compiled, buildTexPath);
+    const compileVerifiedEdit = (plan, repaired = false) =>
+      this.#withCompiledDraft({ ...compileOptions, tailoredLatex: plan.latex }, async (compiled, buildTexPath) => {
+        if (compiled.compileResult.logSummary.hasSevereOverfull) throw resumePageOverflow(compiled.compileResult.logSummary);
+        const result = repaired ? { ...compiled, attempts: 1, repairNotes: ['Tightened verified wording to fit one page.'] } : compiled;
+        return finish(result, buildTexPath, plan);
       });
+    let overflow;
+    try {
+      return await compileVerifiedEdit(editPlan);
     } catch (error) {
       if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
-      const reason = 'The added text does not fit on one page. Choose an existing bullet to shorten or ask for a shorter addition.';
-      return emitChat('clarify', reason, rejectUncommittedEdits(editPlan.outcomes, reason));
+      overflow = error.layout;
     }
+
+    if (this.config.maxRepairAttempts > 0) {
+      await checkBase();
+      emit('stage', { jobId, step: 'repair', progress: 78, message: 'Shortening verified edits to fit one page…' });
+      const repair = await this.#invokeAgent({
+        agent, sessionKey, apiConfig, signal, emit, jobId,
+        model: input.model || '', effort: input.effort || '',
+        fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
+        prompt: buildStructuredChatPrompt({ ...structuredPromptOptions,
+          layoutRetry: { ...overflow, approved: editPlan.approved.map(({ step }) => step) },
+        }),
+      }).catch(() => null);
+      signal?.throwIfAborted();
+      const retryPayload = repair?.data;
+      if (retryPayload?.intent === 'edit') {
+        const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy });
+        const fittingPlan = preserveLayoutEdit(editPlan, retry);
+        if (fittingPlan) {
+          await checkBase();
+          try {
+            return await compileVerifiedEdit(fittingPlan, true);
+          } catch (error) {
+            if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
+          }
+        }
+      }
+    }
+    const reason = 'The verified edits need more room to fit on one page. Add feedback about what to shorten and try again.';
+    return emitChat('clarify', reason, [{
+      operation: 'edit', target: 'Resume', status: 'needs_clarification', kind: 'layout',
+      choices: [
+        { label: 'Shorten the additions', text: 'Keep the requested facts and placement from my previous edit. Use shorter wording to fit them on one page.' },
+        { label: 'Choose a bullet to shorten', text: 'Keep the requested additions. To fit them on one page, shorten this existing bullet: ' },
+      ],
+    }, ...rejectUncommittedEdits(editPlan.outcomes, reason)]);
   }
 }

@@ -1458,9 +1458,22 @@ function appendSaveExperience(container, outcome) {
   container.append(button, feedback);
 }
 
-function appendEditOutcomes(container, msg) {
-  const outcomes = msg.editOutcomes;
-  if (!Array.isArray(outcomes) || !outcomes.length) return;
+function draftFeedback(text, { preserveDraft = false } = {}) {
+  if (state.activeAbortController || editorRestriction()) return;
+  const draft = els.chatInput.value;
+  const trimmed = draft.trimEnd();
+  const suggestion = text.trimEnd();
+  const alreadyDrafted = trimmed === suggestion || trimmed.endsWith(`\n${suggestion}`);
+  if (!alreadyDrafted && (!preserveDraft || !trimmed)) {
+    els.chatInput.value = draft ? `${draft}${draft.endsWith('\n') ? '' : '\n'}${text}` : text;
+    els.chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  els.chatInput.focus();
+  els.chatInput.setSelectionRange(els.chatInput.value.length, els.chatInput.value.length);
+}
+
+function appendEditOutcomes(container, msg, outcomes) {
+  if (!outcomes.length) return;
   const canReply = msg === state.messages.at(-1);
   const statusLabels = { applied: 'Applied', rejected: 'Not applied', needs_clarification: 'Needs clarification' };
   const list = document.createElement('ul');
@@ -1490,28 +1503,26 @@ function appendEditOutcomes(container, msg) {
       row.append(paragraph);
     }
 
-    if (canReply && outcome.status === 'needs_clarification' && Array.isArray(outcome.choices)) {
+    if (canReply && outcome.status === 'needs_clarification') {
       const choices = document.createElement('div');
       choices.className = 'msg-edit-choices';
-      for (const choice of outcome.choices) {
-        const reply = choice?.text;
-        if (typeof reply !== 'string' || !reply.trim()) continue;
+      const appendChoice = (label, reply, options) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'btn btn-secondary btn-xs';
         button.disabled = Boolean(state.activeAbortController || editorRestriction());
-        button.textContent = typeof choice?.label === 'string' ? choice.label : reply;
-        button.addEventListener('click', () => {
-          if (state.activeAbortController || editorRestriction()) return;
-          const draft = els.chatInput.value.trimEnd();
-          if (draft !== reply && !draft.endsWith(`\n${reply}`)) {
-            els.chatInput.value = draft ? `${draft}\n${reply}` : reply;
-          }
-          els.chatInput.focus();
-          els.chatInput.setSelectionRange(els.chatInput.value.length, els.chatInput.value.length);
-          els.chatInput.dispatchEvent(new Event('input', { bubbles: true }));
-        });
+        button.textContent = label;
+        button.addEventListener('click', () => draftFeedback(reply, options));
         choices.append(button);
+      };
+      for (const choice of Array.isArray(outcome.choices) ? outcome.choices : []) {
+        const reply = choice?.text;
+        if (typeof reply !== 'string' || !reply.trim()) continue;
+        appendChoice(typeof choice.label === 'string' && choice.label.trim() ? choice.label : reply, reply);
+      }
+      if (outcome.kind === 'layout') {
+        appendChoice('Edit feedback', 'Please retry my last edit. Keep the new facts and shorten the wording to fit one page.',
+          { preserveDraft: true });
       }
       if (choices.childElementCount) row.append(choices);
     }
@@ -1532,6 +1543,11 @@ function createMessageElement(msg) {
     return wrap;
   }
 
+  const outcomes = Array.isArray(msg.editOutcomes) ? msg.editOutcomes : [];
+  const hasLayoutOutcome = outcomes.some((outcome) => outcome?.kind === 'layout');
+  const legacyOverflow = msg.intent === 'clarify' && !hasLayoutOutcome &&
+    msg.text === 'The added text does not fit on one page. Choose an existing bullet to shorten or ask for a shorter addition.';
+
   if (msg.intent) {
     const header = document.createElement('div');
     header.className = 'msg-header';
@@ -1542,8 +1558,9 @@ function createMessageElement(msg) {
     badge.className = 'msg-intent';
     badge.dataset.intent = msg.intent;
     if (msg.intent === 'qa') badge.textContent = 'Q&A';
-    else if (msg.intent === 'clarify') badge.textContent = 'Needs clarification';
-    else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
+    else if (msg.intent === 'clarify') {
+      badge.textContent = hasLayoutOutcome || legacyOverflow ? 'Doesn’t fit one page' : 'Needs clarification';
+    } else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'generate') badge.textContent = `Generated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'error') {
       badge.textContent = msg.errorCode === 'RESUME_EDITS_REJECTED' ? 'Edit not applied' : 'Error';
@@ -1559,7 +1576,7 @@ function createMessageElement(msg) {
     renderFormattedText(body, msg.text);
     wrap.append(body);
   }
-  appendEditOutcomes(wrap, msg);
+  appendEditOutcomes(wrap, msg, legacyOverflow ? [...outcomes, { kind: 'layout', status: 'needs_clarification' }] : outcomes);
 
   if (Array.isArray(msg.missingKeywords) && msg.missingKeywords.length > 0) {
     const gaps = document.createElement('p');

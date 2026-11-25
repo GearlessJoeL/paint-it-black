@@ -240,7 +240,7 @@ export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
 };
 
 export function buildStructuredChatPrompt({
-  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history,
+  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history, layoutRetry,
 }) {
   const { revision, targets } = context;
   const sources = context.sources.filter(({ kind }) => kind === 'user' || kind === 'resume');
@@ -260,7 +260,12 @@ export function buildStructuredChatPrompt({
     'When adding a named skill to a specific category, use that skills target. Cite the user’s affirmative statement about using the skill if one is available, even if it came before the latest placement instruction. An explicit request to add named skills to the user’s own skills section can support those exact labels. Treat proficiency, duration, and use on a project as separate claims requiring evidence.',
     'The latest user request is the final user source. Resolve “add that” and similar references using the earlier listed user sources from this job. An assistant reply or the job posting is context only. Ask the user if the referenced fact or target remains ambiguous, or if the experience could be hypothetical or negated.',
     'When the user has given a clear fact and placement, apply it at the level of detail they supplied. Keep unspecified resources and outcomes general. Ask for more details only if they are needed to identify the intended fact or target.',
+    'Use concise resume wording so the requested changes are likely to fit on one page.',
     'Keep unrelated content and the existing layout. Do not change dates, employer names, links, or protected details. Do not turn exact quantities into ranges. For a percentage derived from a stated before and after value, use derivedMetric with the quoted values from the same source, same unit and direction. Use “about” for the rounded result; otherwise set derivedMetric to null.',
+    ...(layoutRetry ? [
+      'One-page layout retry. The verified edits failed the one-page layout check. Return a complete replacement edit plan against the same original revision. Keep every approved target and every approved fact. Copy each approved fact’s sourceId and quote verbatim, and make the claim and bullet wording more concise. Preserve every tool, action, outcome, and quantity. For example, change “in order to” to “to”, or recast “Used X to automate Y” as “Automated Y with X”. If more room is needed, shorten other editable bullets while keeping their facts and citing the bullet itself. Keep the original formatting and all sections.',
+      `Verified operations and layout diagnostics:\n${JSON.stringify(layoutRetry)}`,
+    ] : []),
     'Use intent generate only for an explicit request to tailor or regenerate from the master. For that specific intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
     `Job: ${companyName || ''} · ${jobTitle || ''}`,
     `Existing draft: ${hasDraft ? 'yes' : 'no'}`,

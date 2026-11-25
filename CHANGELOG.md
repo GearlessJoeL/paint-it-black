@@ -9,6 +9,7 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-11-25 · Joel H (@GearlessJoeL), with Codex** — Added a one-page fit retry for verified chat edits, with editable feedback in the side panel when the revised text still needs more room. Follow-up to [PR #16](https://github.com/GearlessJoeL/paint-it-black/pull/16).
 - **2026-11-25 · Joel H (@GearlessJoeL), with Codex** — Accepted consecutive work facts in the same chat message when the candidate leaves out the repeated subject. Each action is still checked against its own wording and role. Follow-up to [PR #16](https://github.com/GearlessJoeL/paint-it-black/pull/16).
 - **2026-11-25 · Joel H (@GearlessJoeL), with Codex** — Saved independently verified facts in the requested work bullet by splitting simple joined clauses into separate statements. The companion still verifies the role, tools, and quantities for each statement. Follow-up to [PR #16](https://github.com/GearlessJoeL/paint-it-black/pull/16).
 - **2026-11-25 · Joel H (@GearlessJoeL), with Codex** — Accepted known spelling variants and abbreviations of the same technology in chat edits while preserving exact evidence quotes and the original scope of each claim. Follow-up to [PR #14](https://github.com/GearlessJoeL/paint-it-black/pull/14).

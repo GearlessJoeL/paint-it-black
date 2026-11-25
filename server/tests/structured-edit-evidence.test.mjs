@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareVerifiedEdit, validateEditEvidence } from '../structured-edit-evidence.mjs';
+import { equivalentEditClaim, prepareVerifiedEdit, validateEditEvidence } from '../structured-edit-evidence.mjs';
 
 function source(id, text, kind = 'resume', roleId) {
   return { id, text, kind, roleId };
@@ -42,6 +42,14 @@ test('allows bounded ordinary rewrites and requires coverage for every added cla
   assert.ok(check('Led a distributed inference team.', [tests], []));
   assert.ok(check(first, [tests], [fact(tests, first, 'Authored tests for Node.js.')]));
   assert.ok(check(first, [tests, tests], [fact(tests, first)]));
+});
+
+test('one-page shortening keeps qualifiers, quantities, and distinct actions', () => {
+  const original = 'Used Terraform in order to initialize Kubernetes resources.';
+  assert.ok(equivalentEditClaim(original, 'Initialized Kubernetes resources with Terraform.'));
+  assert.ok(!equivalentEditClaim(original, 'Initialized 10 Kubernetes resources with Terraform.'));
+  assert.ok(!equivalentEditClaim(original, 'Used Terraform primarily to initialize Kubernetes resources.'));
+  assert.ok(!equivalentEditClaim(original, 'Monitored Kubernetes resources with Terraform.'));
 });
 
 test('prunes a bounded check-detail adjunct and filler without moving qualifiers or quantities', () => {

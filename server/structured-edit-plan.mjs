@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
-import { prepareVerifiedEdit, validateEditEvidence } from './structured-edit-evidence.mjs';
+import { equivalentEditClaim, prepareVerifiedEdit, validateEditEvidence } from './structured-edit-evidence.mjs';
 import { issueExperienceToken, structuredExperienceTargets } from './structured-edit-experiences.mjs';
 import { isResumeOverviewSection } from './latex-slots.mjs';
 
@@ -202,6 +202,31 @@ export function offerSavedExperiences({ registry, prepared, plan, sessionKey, co
 
 export function rejectUncommittedEdits(outcomes, message) {
   return outcomes.map((entry) => entry.status === 'applied' ? { ...entry, status: 'rejected', message } : entry);
+}
+
+export function preserveLayoutEdit(original, retry) {
+  if (!retry.latex || retry.latex === original.latex || retry.outcomes.some(({ status }) => status !== 'applied')) return null;
+  const previous = new Map(original.approved.map((entry) => [entry.target.id, entry.step]));
+  for (const { step, target, appliedText } of retry.approved) {
+    const initial = previous.get(target.id);
+    if (!initial) {
+      const ownSource = `resume:0:${target.id}`;
+      if (step.operation !== 'rewrite_bullet' || appliedText.length >= target.text.length ||
+          !step.facts.every(({ sourceId }) => sourceId === ownSource) ||
+          !equivalentEditClaim(target.text, appliedText)) return null;
+      continue;
+    }
+    const remaining = step.facts.slice();
+    for (const fact of initial.facts) {
+      const index = remaining.findIndex(({ sourceId, claim }) => sourceId === fact.sourceId && equivalentEditClaim(fact.claim, claim));
+      if (index < 0) return null;
+      remaining.splice(index, 1);
+    }
+    if (remaining.length) return null;
+    previous.delete(target.id);
+  }
+  if (previous.size) return null;
+  return { ...retry, outcomes: [...retry.outcomes, ...original.outcomes.filter(({ status }) => status !== 'applied')] };
 }
 
 export function clarificationOutcome(payload, privacy) {

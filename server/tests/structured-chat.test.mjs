@@ -442,6 +442,87 @@ test('a confirmed experience cannot cover the result of a typed rewrite in the s
   assert.ok(state.prompts.every((prompt) => !prompt.includes(SAVED)));
 });
 
+async function checkOverflowingWorkEdit(t, { dropsMonitoring = false } = {}) {
+  const master = INFRASTRUCTURE_MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{5.8in}\n\\begin{document}');
+  const { service, initial, state } = await fixture(t, { master, maxRepairAttempts: 1 });
+  const usage = 'Terraform for Kubernetes pods and sidecars';
+  const verbose = `Used ${'also '.repeat(500)}${usage}.`;
+  const brief = `Used ${usage}.`;
+  const monitoring = 'Monitored ACR tier provisioning.';
+  const usageQuote = `I ${verbose.replace(/^Used/, 'used')}`;
+  const monitoringQuote = 'I monitored ACR tier provisioning.';
+  const message = `At Juniper Lab, ${usageQuote} ${monitoringQuote} Add these facts to Work Experience.`;
+  const [originalTex, firstCompiled] = await Promise.all([fs.readFile(initial.texPath), fs.readFile(initial.pdfPath)]);
+  const initialCallCount = state.calls;
+  const submit = (text, id) => service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-work-one-page',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: id, message: text });
+  const planned = (context, wording, keepMonitoring) => {
+    const source = context.sources.find(({ text }) => text === message);
+    const target = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    assert.ok(source && target);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{ operation: 'append_bullet', targetId: target.id, text: keepMonitoring ? `${wording} ${monitoring}` : wording,
+        derivedMetric: null,
+        facts: [
+          { sourceId: source.id, quote: usageQuote, claim: wording },
+          ...(keepMonitoring ? [{ sourceId: source.id, quote: monitoringQuote, claim: monitoring }] : []),
+        ],
+      }],
+    };
+  };
+  let originalContext;
+  state.answer = (context, prompt) => {
+    if (!originalContext) {
+      originalContext = context;
+      return planned(context, verbose, true);
+    }
+    assert.equal(context.revision, originalContext.revision);
+    assert.deepEqual(context.targets, originalContext.targets);
+    assert.match(prompt, /One-page layout retry/);
+    return planned(context, brief, !dropsMonitoring);
+  };
+
+  let updated = await submit(message, 'fixture-work-overflow');
+  assert.equal(state.calls - initialCallCount, 2, updated.reply);
+  if (dropsMonitoring) {
+    assert.equal(updated.intent, 'clarify');
+    const layout = updated.editOutcomes.find(({ kind }) => kind === 'layout');
+    assert.equal(layout?.status, 'needs_clarification');
+    const feedback = layout.choices.find(({ label }) => label === 'Shorten the additions')?.text;
+    assert.ok(feedback?.trim());
+    assert.deepEqual(await fs.readFile(initial.texPath), originalTex);
+    assert.deepEqual(await fs.readFile(initial.pdfPath), firstCompiled);
+    assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
+
+    state.answer = (context) => {
+      assert.ok(context.sources.some(({ text }) => text === feedback));
+      return planned(context, brief, true);
+    };
+    updated = await submit(feedback, 'fixture-one-page-feedback');
+    assert.equal(state.calls - initialCallCount, 3);
+  }
+  assert.equal(updated.activeVersion, 2, updated.reply);
+  assert.equal(updated.pageCount, 1);
+  assert.equal(updated.repairAttempts, dropsMonitoring ? 0 : 1);
+  assert.deepEqual(updated.editOutcomes.map(({ status }) => status), ['applied']);
+  const [latex, pdf] = await Promise.all([fs.readFile(updated.texPath, 'utf8'), fs.readFile(updated.pdfPath)]);
+  assert.ok(latex.includes(`\\item ${brief} ${monitoring}`));
+  assert.ok(latex.includes('Reviewed Linux service logs.'));
+  assert.doesNotMatch(latex, /\balso\b/);
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  assert.notDeepEqual(pdf, firstCompiled);
+  assert.equal((await service.listRevisions(initial.folderSlug)).length, 2);
+}
+
+test('typed chat shortens an overflowing work edit and saves a verified one-page revision', (t) => {
+  return checkOverflowingWorkEdit(t);
+});
+
+test('typed chat preserves the current revision until feedback yields a verified one-page edit', (t) => {
+  return checkOverflowingWorkEdit(t, { dropsMonitoring: true });
+});
+
 test('an append that exceeds one page leaves the original TeX, PDF, and revision in place', async (t) => {
   const master = MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{4.1in}\n\\begin{document}');
   const { service, initial, state } = await fixture(t, { master });
@@ -457,8 +538,11 @@ test('an append that exceeds one page leaves the original TeX, PDF, and revision
     folderSlug: initial.folderSlug, baseVersion: 1, message,
   });
   assert.equal(result.intent, 'clarify');
-  assert.match(result.reply, /one page/);
-  assert.equal(result.editOutcomes[0].status, 'rejected');
+  assert.match(result.reply, /one[- ]page/i);
+  const layout = result.editOutcomes.find(({ kind }) => kind === 'layout');
+  assert.equal(layout?.status, 'needs_clarification');
+  assert.ok(layout.choices.some(({ label, text }) => label.trim() && text.trim()));
+  assert.ok(result.editOutcomes.some(({ status }) => status === 'rejected'));
   assert.deepEqual(await fs.readFile(initial.texPath), oldTex);
   assert.deepEqual(await fs.readFile(initial.pdfPath), oldPdf);
   assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
