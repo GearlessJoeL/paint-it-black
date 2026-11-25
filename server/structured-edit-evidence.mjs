@@ -555,6 +555,15 @@ function isProvablyEquivalentClaim(context, quote, claim, sourceKind = 'user') {
   return true;
 }
 
+function normalizeRoutineWording(text) {
+  return text
+    .replace(/\b(?:which|that)\s+can\s+(?=[a-z]+\b)/giu, 'to ')
+    .replace(/\b(?:do|perform|conduct)\s+(?:further\s+)?(?:[Aa]nalysis)\b/gu, 'analyze')
+    .replace(/\b(?:analy[sz]e)\s+(?:it|them)\b/giu, 'analyze')
+    .replace(/\b(?:alongside|together with)\b/giu, 'with')
+    .replace(/\bMCP\s+(?:server|integration)\b/giu, 'MCP');
+}
+
 function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
   const combinedSource = `${context} ${quote}`;
   const crossLanguage = HAN.test(quote) !== HAN.test(claim);
@@ -769,7 +778,7 @@ export function equivalentEditClaim(original, revised) {
 
 function checkEditEvidence({
   facts, sources, targetRoleId, operation, text, derivedMetric, riskLevel = 'low', reviewReason = '',
-  exactUserSourceId,
+  exactUserSourceId, allowRoutineRewrite = false,
 } = {}, repairs) {
   const fail = (reason) => ({ status: 'rejected', reason, reviewReason: '' });
 
@@ -858,7 +867,9 @@ function checkEditEvidence({
           const unseen = unseenHighSignalTerms(`${effectiveContext} ${effectiveQuote}`, fact.claim);
           if (unseen.length) {
             reviewReasons.push(`Introduced standardized or inferred terms (${unseen.slice(0, 3).join(', ')}) — review before applying.`);
-          } else if (!isProvablyEquivalentClaim(effectiveContext, effectiveQuote, fact.claim, source.kind)) {
+          } else if (!isProvablyEquivalentClaim(effectiveContext, effectiveQuote, fact.claim, source.kind) &&
+                     !(allowRoutineRewrite && isProvablyEquivalentClaim(normalizeRoutineWording(effectiveContext),
+                       normalizeRoutineWording(effectiveQuote), normalizeRoutineWording(fact.claim), source.kind))) {
             reviewReasons.push('Reworded or condensed phrasing — review wording before applying.');
           }
         }

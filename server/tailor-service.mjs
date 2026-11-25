@@ -1512,6 +1512,11 @@ export class TailorService {
       companyName: companyHint, jobTitle: jobTitleHint, history: input.history,
     };
     const verbatim = prepared && requestedVerbatimWording(privacy.sanitizeText(userMessage));
+    const keepSeparateBullet = /\b(?:as (?:a )?|in (?:its )?own |(?:add|create) (?:a )?)(?:separate|standalone|new) bullet\b|\b(?:own|separate|standalone) bullet\b|(?:单独|獨立|独立|单列|單列)(?:加|写|寫|列|成)?(?:一条|一條|一项|一項)?/iu.test(userMessage);
+    const resolvePlan = (candidate) => resolveStructuredEdit({
+      tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: candidate, privacy, verbatim,
+      allowRoutineRewrite: true,
+    });
     const prompt = prepared ? buildStructuredChatPrompt(structuredPromptOptions) : buildChatPrompt({
       privacy,
       skillDoc,
@@ -1650,7 +1655,48 @@ export class TailorService {
         : {};
     };
 
-    const stageAndEmitPendingConfirm = async (pendingPlan, { alreadyRepaired = false, precomputedReceipt = null } = {}) => {
+    // Both direct saves and edits that actually need review use the same fitting
+    // loop. Ask for a different edit on a failed attempt, keeping the original
+    // facts and current base revision as the source of truth.
+    const fitStructuredPlan = async (original, overflow, compile) => {
+      const approved = (original.pending || original).approved.map(({ step }) => step);
+      const limit = Math.min(2, this.config.maxRepairAttempts);
+      let previousCandidate;
+      for (let attempt = 0; attempt < limit; attempt += 1) {
+        signal?.throwIfAborted();
+        emit('stage', { jobId, step: 'repair', progress: 78, message: 'Fitting the resume on one page…' });
+        const response = await this.#invokeAgent({
+          agent, sessionKey, apiConfig, signal, emit, jobId,
+          model: input.model || '', effort: input.effort || '',
+          fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
+          prompt: buildStructuredChatPrompt({
+            ...structuredPromptOptions,
+            layoutRetry: { ...overflow, approved, keepRequestedWording: Boolean(verbatim),
+              keepSeparateBullet, ...(previousCandidate && { previousCandidate }) },
+          }),
+        }).catch(() => null);
+        signal?.throwIfAborted();
+        const candidate = response?.data;
+        if (candidate?.intent !== 'edit') return null;
+        const fitted = preserveLayoutEdit(original, resolvePlan(candidate), verbatim, { keepSeparateBullet });
+        previousCandidate = {
+          outcome: fitted ? 'Still over one page. Make more room.' : 'This attempt failed the fact or placement checks. Rework the cited bullets.',
+          operations: Array.isArray(candidate.operations) ? candidate.operations.slice(0, 6).map((step) => ({
+            targetId: step?.targetId, operation: step?.operation, text: privacy.sanitizeText(String(step?.text || '').slice(0, 1000)),
+          })) : [],
+        };
+        if (!fitted) continue;
+        const result = await compile(fitted).catch((error) => {
+          if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
+          overflow = error.layout;
+          return null;
+        });
+        if (result) return result;
+      }
+      return null;
+    };
+
+    const stageAndEmitPendingConfirm = async (pendingPlan, { precomputedReceipt = null } = {}) => {
       const workspace = await fs.realpath(resumeRepoDir).catch(() => path.resolve(resumeRepoDir));
       const pendingCompany = String(
         (input.companyManual && input.companyName) || payload.companyName || companyHint || 'Company',
@@ -1681,55 +1727,33 @@ export class TailorService {
       let receipt = precomputedReceipt;
       if (!receipt) {
         try {
-          receipt = await capturePendingReceipt(fittedPending.pending.latex, alreadyRepaired);
+          receipt = await capturePendingReceipt(fittedPending.pending.latex, false);
         } catch (error) {
           if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
           const overflow = error.layout;
           fittedPending = null;
-          if (!alreadyRepaired) {
-            const localTightened = tightenPlanForOnePage({
-              tex: baseTexForSlots, revisionId: baseVersion, plan: pendingPlan, userMessage, privacy,
-            });
-            if (localTightened?.pending) {
-              try {
-                receipt = await capturePendingReceipt(localTightened.pending.latex, true);
-                fittedPending = localTightened;
-              } catch (localErr) {
-                if (localErr.code !== 'RESUME_PAGE_OVERFLOW') throw localErr;
-              }
+          const localTightened = tightenPlanForOnePage({
+            tex: baseTexForSlots, revisionId: baseVersion, plan: pendingPlan, userMessage, privacy,
+          });
+          if (localTightened?.pending) {
+            try {
+              receipt = await capturePendingReceipt(localTightened.pending.latex, true);
+              fittedPending = localTightened;
+            } catch (localErr) {
+              if (localErr.code !== 'RESUME_PAGE_OVERFLOW') throw localErr;
             }
           }
-          if (!receipt && !alreadyRepaired && this.config.maxRepairAttempts > 0) {
-            emit('stage', { jobId, step: 'repair', progress: 78, message: 'Shortening verified edits to fit one page…' });
-            const repair = await this.#invokeAgent({
-              agent, sessionKey, apiConfig, signal, emit, jobId,
-              model: input.model || '', effort: input.effort || '',
-              fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
-              prompt: buildStructuredChatPrompt({
-                ...structuredPromptOptions,
-                layoutRetry: { ...overflow, keepRequestedWording: Boolean(verbatim), approved: pendingPlan.pending.approved.map(({ step }) => step) },
-              }),
-            }).catch(() => null);
-            signal?.throwIfAborted();
-            const retryPayload = repair?.data;
-            if (retryPayload?.intent === 'edit') {
-              const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy, verbatim });
-              const candidatePlan = preserveLayoutEdit(pendingPlan, retry, verbatim);
-              if (candidatePlan?.pending) {
-                try {
-                  receipt = await capturePendingReceipt(candidatePlan.pending.latex, true);
-                  fittedPending = candidatePlan;
-                } catch (retryError) {
-                  if (retryError.code !== 'RESUME_PAGE_OVERFLOW') throw retryError;
-                }
-              }
-            }
+          if (!receipt) {
+            const fitted = await fitStructuredPlan(pendingPlan, overflow, async (plan) => ({
+              plan, receipt: await capturePendingReceipt(plan.pending.latex, true),
+            }));
+            if (fitted) ({ plan: fittedPending, receipt } = fitted);
           }
         }
       }
 
       if (!fittedPending?.pending || !receipt) {
-        const reason = 'The verified edits need more room to fit on one page. Shorten the wording or pick another bullet below, then re-preview.';
+        const reason = 'The edit needs more room on one page. Your current version is still active.';
         const overflowMeta = await buildOverflowMeta(pendingPlan);
         return emitChat('clarify', reason, [{
           operation: 'edit', target: 'Resume', status: 'needs_clarification', kind: 'layout',
@@ -1788,9 +1812,6 @@ export class TailorService {
       );
     };
 
-    const resolvePlan = (candidate) => resolveStructuredEdit({
-      tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: candidate, privacy, verbatim,
-    });
     let editPlan = prepared && intent === 'edit' ? resolvePlan(payload) : null;
     if (editPlan) {
       const proseRetry = proseRetryTargets(editPlan, payload, prepared.sources);
@@ -2083,66 +2104,44 @@ export class TailorService {
       overflow = error.layout;
     }
 
-    const localTightened = tightenPlanForOnePage({
-      tex: baseTexForSlots, revisionId: baseVersion, plan: editPlan, userMessage, privacy,
-    });
-    if (localTightened?.pending) {
-      try {
-        const localReceipt = await this.#captureStagingReceipt({
-          jobId,
-          resumeRepoDir,
-          folderSlug,
-          hasDraft,
-          baseTexForSlots,
-          candidateLatex: localTightened.pending.latex,
-          masterPath,
-          masterLatex,
-          previousExperience,
-          jobDescription,
-          userMessage,
-          privacy,
-          repairedFlag: true,
-          signal,
-          emit,
-        });
-        await checkBase();
-        return stageAndEmitPendingConfirm(localTightened, { alreadyRepaired: true, precomputedReceipt: localReceipt });
-      } catch (localErr) {
-        if (localErr.code !== 'RESUME_PAGE_OVERFLOW') throw localErr;
-      }
-    }
-
-    if (this.config.maxRepairAttempts > 0) {
+    const compileFitted = async (plan) => {
       await checkBase();
-      emit('stage', { jobId, step: 'repair', progress: 78, message: 'Shortening verified edits to fit one page…' });
-      const repair = await this.#invokeAgent({
-        agent, sessionKey, apiConfig, signal, emit, jobId,
-        model: input.model || '', effort: input.effort || '',
-        fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
-        prompt: buildStructuredChatPrompt({ ...structuredPromptOptions,
-          layoutRetry: { ...overflow, keepRequestedWording: Boolean(verbatim), approved: editPlan.approved.map(({ step }) => step) },
-        }),
-      }).catch(() => null);
-      signal?.throwIfAborted();
-      const retryPayload = repair?.data;
-      if (retryPayload?.intent === 'edit') {
-        const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy, verbatim });
-        const fittingPlan = preserveLayoutEdit(editPlan, retry, verbatim);
-        if (fittingPlan?.pending) {
-          await checkBase();
-          return stageAndEmitPendingConfirm(fittingPlan, { alreadyRepaired: true });
-        }
-        if (fittingPlan) {
-          await checkBase();
-          try {
-            return await compileVerifiedEdit(fittingPlan, true);
-          } catch (error) {
-            if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
-          }
-        }
+      if (!plan.pending) return compileVerifiedEdit(plan, true);
+      const receipt = await this.#captureStagingReceipt({
+        jobId,
+        resumeRepoDir,
+        folderSlug,
+        hasDraft,
+        baseTexForSlots,
+        candidateLatex: plan.pending.latex,
+        masterPath,
+        masterLatex,
+        previousExperience,
+        jobDescription,
+        userMessage,
+        privacy,
+        repairedFlag: true,
+        signal,
+        emit,
+      });
+      await checkBase();
+      return stageAndEmitPendingConfirm(plan, { precomputedReceipt: receipt });
+    };
+    const localTightened = tightenPlanForOnePage({
+      tex: baseTexForSlots, revisionId: baseVersion, plan: editPlan, userMessage, privacy, allowRoutineRewrite: true,
+    });
+    if (localTightened) {
+      try {
+        return await compileFitted(localTightened);
+      } catch (error) {
+        if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
+        overflow = error.layout;
       }
     }
-    const reason = 'The verified edits need more room to fit on one page. Shorten the wording or pick another bullet below, then re-preview.';
+    const fitted = await fitStructuredPlan(editPlan, overflow, compileFitted);
+    if (fitted) return fitted;
+
+    const reason = 'The edit needs more room on one page. Your current version is still active.';
     const overflowMeta = await buildOverflowMeta(editPlan);
     return emitChat('clarify', reason, [{
       operation: 'edit', target: 'Resume', status: 'needs_clarification', kind: 'layout',

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createResumePrivacy } from '../resume-privacy.mjs';
-import { prepareStructuredEdit, requestedVerbatimWording, resolveStructuredEdit } from '../structured-edit-plan.mjs';
+import { prepareStructuredEdit, preserveLayoutEdit, requestedVerbatimWording, resolveStructuredEdit, tightenPlanForOnePage } from '../structured-edit-plan.mjs';
 
 const tex = String.raw`\begin{document}
 \section{Work Experience}
@@ -121,4 +121,45 @@ test('first-person house style and explicit quotations stay available without le
   assert.equal(requestedVerbatimWording('Polish my note: "At Cedar Labs I maintained verbatim transcripts."'), null);
   assert.deepEqual(requestedVerbatimWording('Polish "i helped with orders", but keep "Handled refunds." verbatim.').literals,
     ['Handled refunds.']);
+});
+
+test('a layout retry can combine a requested addition with the same role without dropping the original claim', () => {
+  const message = 'At Cedar Labs I designed reporting dashboards.';
+  const quote = 'I designed reporting dashboards.';
+  const claim = 'Designed reporting dashboards.';
+  const { prepared, forRole } = conversation(message);
+  const privacy = createResumePrivacy(tex);
+  const append = forRole('Cedar Labs');
+  const existing = prepared.document.targets.find((target) => target.operation === 'rewrite_bullet' &&
+    target.roleId === append.roleId);
+  const userFact = { sourceId: 'user:0', quote, claim };
+  const ownFact = { sourceId: `resume:0:${existing.id}`, quote: existing.text, claim: existing.text };
+  const resolve = (target, facts) => resolveStructuredEdit({
+    tex, revisionId: 1, prepared, privacy, payload: {
+      baseRevision: prepared.document.revision,
+      operations: [{ targetId: target.id, operation: target.operation, text: facts.map(({ claim }) => claim).join(' '), facts }],
+    },
+  });
+  const original = resolve(append, [userFact]);
+  const retry = resolve(existing, [ownFact, userFact]);
+  const fitted = preserveLayoutEdit(original, retry);
+  assert.match(fitted.latex, /Reported supplier performance\. Designed reporting dashboards\./);
+  assert.match(fitted.latex, /Reviewed vendor contracts\./);
+  assert.equal(preserveLayoutEdit(original, retry, null, { keepSeparateBullet: true }), null);
+  assert.equal(preserveLayoutEdit(original, resolve(existing, [userFact])), null);
+});
+
+test('local layout tightening updates the displayed wording and evidence together without adding a review step', () => {
+  const original = 'Built Kubernetes services with Amazon DynamoDB.';
+  const message = 'At Cedar Labs: ' + original;
+  const privacy = createResumePrivacy(tex);
+  const plan = writingPlan(message, original);
+  assert.equal(plan.outcomes[0].status, 'applied');
+  const revised = tightenPlanForOnePage({ tex, revisionId: 1, plan, userMessage: message, privacy, allowRoutineRewrite: true });
+  const concise = 'Built K8s services with DynamoDB.';
+  assert.equal(revised.outcomes[0].status, 'applied');
+  assert.equal(revised.outcomes[0].text, concise);
+  assert.equal(revised.approved[0].step.facts[0].quote, original);
+  assert.equal(revised.approved[0].step.facts[0].claim, concise);
+  assert.ok(revised.latex.includes(concise));
 });

@@ -908,17 +908,27 @@
     color: var(--text-secondary);
   }
 
-  .msg-edit-shorten-choices {
+  .msg-fit-actions {
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 6px;
+  }
 
-    > button {
-      max-inline-size: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      text-align: start;
+  .msg-details {
+    min-inline-size: 0;
+    margin-block-start: 3px;
+    color: var(--text-secondary);
+
+    > summary {
+      padding-block: 3px;
+      cursor: pointer;
+      font-size: 11.5px;
+      font-weight: 600;
+
+      &:hover {
+        color: var(--text-primary);
+      }
     }
   }
 

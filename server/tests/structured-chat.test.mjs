@@ -525,6 +525,68 @@ test('typed chat preserves the current revision until feedback yields a verified
   return checkOverflowingWorkEdit(t, { dropsMonitoring: true });
 });
 
+test('one natural request integrates a grounded experience into a full resume and saves it in the same turn', async (t) => {
+  const existing = 'Reviewed deployment logs for 30 release checks.';
+  const master = INFRASTRUCTURE_MASTER
+    .replace('\\begin{document}', String.raw`\setlength{\textheight}{6.25in}
+\let\originalItemize\itemize
+\renewcommand{\itemize}{\originalItemize\setlength{\itemsep}{30pt}}
+\begin{document}`)
+    .replace('\\item Documented deployment procedures.\n\\item Reviewed Linux service logs.', `\\item ${existing}`)
+    .replace('\\section{Technical Skills}', String.raw`\resumeSubheading{Cedar Labs}{2023}{Backend Engineer}{Remote}
+\begin{itemize}
+\item Maintained internal API services.
+\item Coordinated 14 migration tests.
+\end{itemize}
+\section{Technical Skills}`);
+  const { service, initial, state } = await fixture(t, { master, maxRepairAttempts: 1 });
+  const quote = 'I built an mcp which can retrieve confluence documents and do further analysis together with deployments data.';
+  const message = `at Juniper Lab, ${quote} add that to my resume and rephrase it.`;
+  const polished = 'Built an MCP server to retrieve Confluence documents and analyze them alongside deployment data.';
+  assert.equal(initial.pageCount, 1);
+
+  const edits = [];
+  state.answer = (context, prompt) => {
+    assert.match(prompt, /Prioritize experience with Confluence and deployment data\./);
+    const user = context.sources.find(({ text: passage }) => passage === message);
+    const isRepair = prompt.includes('One-page layout retry');
+    const work = context.targets.find(({ operation, label, text: wording }) => label.includes('Juniper Lab') &&
+      (isRepair ? operation === 'rewrite_bullet' && wording === existing : operation === 'append_bullet'));
+    assert.ok(work && user);
+    const old = context.sources.find(({ id }) => id === `resume:0:${work.id}`);
+    const operation = {
+      operation: work.operation, targetId: work.id, text: isRepair ? `${existing} ${polished}` : polished,
+      derivedMetric: null, riskLevel: 'low', reviewReason: '',
+      facts: [
+        ...(isRepair ? [{ sourceId: old.id, quote: existing, claim: existing }] : []),
+        { sourceId: user.id, quote, claim: polished },
+      ],
+    };
+    edits.push(operation.operation);
+    return { intent: 'edit', baseRevision: context.revision, operations: [operation] };
+  };
+  const result = await service.runChatTurn({
+    ...POSTING, jobDescription: 'Prioritize experience with Confluence and deployment data.',
+    editProtocol: 1, folderSlug: initial.folderSlug, baseVersion: 1,
+    sessionKey: 'fixture-natural-edit', messageId: 'fixture-integrate-overflow', message,
+  });
+
+  assert.deepEqual(edits, ['append_bullet', 'rewrite_bullet'], 'the actual TeX overflow should trigger one model retry');
+  assert.equal(result.activeVersion, 2, JSON.stringify(result.editOutcomes));
+  assert.equal(result.pageCount, 1);
+  assert.equal(result.confirmToken, undefined);
+  assert.equal((await service.listRevisions(initial.folderSlug)).length, 2);
+  const [pdfBytes, latex] = await Promise.all([fs.readFile(result.pdfPath), fs.readFile(result.texPath, 'utf8')]);
+  const pdf = (await extractResumePdfText(pdfBytes)).replace(/\s+/g, ' ');
+  const workText = pdf.slice(pdf.indexOf('Juniper Lab'), pdf.indexOf('Cedar Labs'));
+  assert.ok(workText.includes(existing), pdf);
+  assert.ok(workText.includes(polished), pdf);
+  assert.equal(pdf.split(polished).length, 2);
+  assert.doesNotMatch(pdf, /add that to my resume/i);
+  assert.match(latex, /\\item Maintained Linux build runners\./);
+  assert.match(latex, /\\item Maintained internal API services\.\n\\item Coordinated 14 migration tests\./);
+});
+
 test('an append that exceeds one page leaves the original TeX, PDF, and revision in place', async (t) => {
   const master = MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{4.1in}\n\\begin{document}');
   const { service, initial, state } = await fixture(t, { master });

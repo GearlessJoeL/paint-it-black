@@ -224,7 +224,9 @@ function needsResumePolish(text, { target, targets, message, verbatim }) {
   return !peers.length || peers.filter((item) => usesPersonalVoice(item.text, item.role)).length <= peers.length / 2;
 }
 
-export function resolveStructuredEdit({ tex, revisionId, prepared, payload, privacy, confirmed = false, verbatim = null }) {
+export function resolveStructuredEdit({
+  tex, revisionId, prepared, payload, privacy, confirmed = false, verbatim = null, allowRoutineRewrite = false,
+}) {
   const { document, sources } = prepared;
   const planned = payload.operations;
   const currentMessage = sources.findLast((source) => source.kind === 'user')?.text || '';
@@ -286,6 +288,7 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       riskLevel: step.riskLevel,
       reviewReason: step.reviewReason,
       exactUserSourceId: literalSource?.id,
+      allowRoutineRewrite,
     });
     if (verified.status === 'rejected') {
       outcomes.push(outcome(operation, label, 'rejected', verified.reason));
@@ -427,7 +430,29 @@ export function rejectUncommittedEdits(outcomes, message) {
     ? { ...entry, status: 'rejected', message } : entry);
 }
 
-export function preserveLayoutEdit(original, retry, verbatim = null) {
+function remainingLayoutFacts(before, after) {
+  const remaining = after.slice();
+  for (const fact of before) {
+    const index = remaining.findIndex(({ sourceId, quote, claim }) => sourceId === fact.sourceId &&
+      quote === fact.quote && equivalentEditClaim(fact.claim, claim));
+    if (index === -1) return null;
+    remaining.splice(index, 1);
+  }
+  return remaining;
+}
+
+function existingWordingPreserved(target, facts) {
+  const ownSource = `resume:0:${target.id}`;
+  return facts.length && facts.every(({ sourceId }) => sourceId === ownSource) &&
+    equivalentEditClaim(target.text, facts.map(({ claim }) => claim).join(' '));
+}
+
+function exactWordingPreserved(before, after, verbatim) {
+  if (!verbatim) return true;
+  return verbatim.literals.every((literal) => !before.includes(literal) || after.includes(literal));
+}
+
+export function preserveLayoutEdit(original, retry, verbatim = null, { keepSeparateBullet = false } = {}) {
   const base = original?.pending || original;
   const next = retry?.pending || retry;
   if (!base?.latex || !next?.latex || next.latex === base.latex ||
@@ -435,32 +460,40 @@ export function preserveLayoutEdit(original, retry, verbatim = null) {
     return null;
   }
   const previous = new Map(base.approved.map((entry) => [entry.target.id, entry]));
-  for (const { step, target, appliedText } of next.approved) {
-    const initialEntry = previous.get(target.id);
-    if (verbatim) {
-      // An unquoted request to keep "these sentences" protects every original
-      // operation. Other existing bullets can still be shortened separately.
-      const before = initialEntry?.appliedText || target.text;
-      if (initialEntry && !verbatim.literals.length && before !== appliedText) return null;
-      if (verbatim.literals.some((literal) => before.includes(literal) && !appliedText.includes(literal))) return null;
-      if (initialEntry?.reviewReason && before !== appliedText) return null;
+  const extraRewrites = [];
+  const previousByTarget = new Map();
+  for (const replacement of next.approved) {
+    const { step, target, appliedText } = replacement;
+    const initial = previous.get(target.id);
+    if (initial) {
+      const remaining = remainingLayoutFacts(initial.step.facts, step.facts);
+      if (!remaining || remaining.length ||
+          !exactWordingPreserved(initial.appliedText, appliedText, verbatim) ||
+          (verbatim && (!verbatim.literals.length || initial.reviewReason) && initial.appliedText !== appliedText)) return null;
+      previous.delete(target.id);
+      previousByTarget.set(target.id, initial);
+    } else {
+      if (step.operation !== 'rewrite_bullet' || !exactWordingPreserved(target.text, appliedText, verbatim)) return null;
+      extraRewrites.push(replacement);
     }
-    if (!initialEntry) {
-      const ownSource = `resume:0:${target.id}`;
-      if (step.operation !== 'rewrite_bullet' || appliedText.length >= target.text.length ||
-          !step.facts.every(({ sourceId }) => sourceId === ownSource) ||
-          !equivalentEditClaim(target.text, appliedText)) return null;
-      continue;
-    }
-    const initial = initialEntry.step;
-    const remaining = step.facts.slice();
-    for (const fact of initial.facts) {
-      const index = remaining.findIndex(({ sourceId, claim }) => sourceId === fact.sourceId && equivalentEditClaim(fact.claim, claim));
-      if (index < 0) return null;
-      remaining.splice(index, 1);
-    }
-    if (remaining.length) return null;
-    previous.delete(target.id);
+  }
+
+  for (const { step, target, appliedText } of extraRewrites) {
+    if (appliedText.length < target.text.length && existingWordingPreserved(target, step.facts)) continue;
+    // Combining the two statements is safe only within the identified role,
+    // when the existing bullet and all newly requested claims are retained.
+    if (keepSeparateBullet || !target.roleId) return null;
+    const matched = [...previous.values()].filter((entry) => {
+      if (entry.step.operation !== 'append_bullet' || entry.target.roleId !== target.roleId ||
+          entry.target.section !== target.section) return false;
+      const retained = remainingLayoutFacts(entry.step.facts, step.facts);
+      if (!retained || !existingWordingPreserved(target, retained)) return false;
+      if (!exactWordingPreserved(entry.appliedText, appliedText, verbatim)) return false;
+      return !verbatim || (verbatim.literals.length && !entry.reviewReason) || appliedText.includes(entry.appliedText);
+    });
+    if (matched.length !== 1) return null;
+    previous.delete(matched[0].target.id);
+    previousByTarget.set(target.id, matched[0]);
   }
   if (previous.size) return null;
   const rejected = base.outcomes.filter(({ status }) => status !== 'applied' && status !== 'needs_confirm');
@@ -470,10 +503,9 @@ export function preserveLayoutEdit(original, retry, verbatim = null) {
   if (!requiresConfirmation) {
     return { ...next, outcomes: [...next.outcomes, ...rejected] };
   }
-  const prevReasonByTarget = new Map(base.approved.map((entry) => [entry.target.id, entry.reviewReason]));
   const outcomes = next.approved.map((entry, idx) => {
     const baseOutcome = next.outcomes[idx];
-    const message = entry.reviewReason || prevReasonByTarget.get(entry.target.id) || baseOutcome?.message ||
+    const message = entry.reviewReason || previousByTarget.get(entry.target.id)?.reviewReason || baseOutcome?.message ||
       'Shortened to fit one page. Ready to apply with your confirmation.';
     return { ...baseOutcome, status: 'needs_confirm', message, selected: true };
   });
@@ -549,21 +581,28 @@ export function tightenTextLocally(text) {
   return next;
 }
 
-export function tightenPlanForOnePage({ tex, revisionId, plan, userMessage = '', privacy }) {
+export function tightenPlanForOnePage({ tex, revisionId, plan, userMessage = '', privacy, allowRoutineRewrite = false }) {
   if (requestedVerbatimWording(userMessage)) return null;
   const base = plan?.pending || plan;
   if (!base?.approved?.length) return null;
   let changed = false;
+  const pending = Boolean(plan.pending) || !allowRoutineRewrite;
   const nextApproved = base.approved.map((entry) => {
     if (entry.step.operation === 'add_skills') return entry;
-    const tightened = tightenTextLocally(entry.step.text);
-    if (tightened === entry.step.text) return entry;
+    const positions = entry.step.facts.map((fact) => ({
+      fact, start: entry.step.text.indexOf(fact.claim), tightened: tightenTextLocally(fact.claim),
+    }));
+    const edits = positions.filter(({ fact, tightened }) => fact.claim !== tightened).sort((a, b) => b.start - a.start);
+    if (!edits.length || edits.some(({ start }) => start < 0)) return entry;
+    let text = entry.step.text;
+    for (const { fact, start, tightened } of edits) {
+      text = text.slice(0, start) + tightened + text.slice(start + fact.claim.length);
+    }
+    if (!equivalentEditClaim(entry.step.text, text)) return entry;
     changed = true;
     return {
       ...entry,
-      step: { ...entry.step, text: tightened },
-      appliedText: tightened,
-      reviewReason: entry.reviewReason || 'Shortened phrasing locally to fit one page — review and apply.',
+      step: { ...entry.step, text, facts: positions.map(({ fact, tightened }) => ({ ...fact, claim: tightened })) },
     };
   });
   if (!changed) return null;
@@ -576,31 +615,27 @@ export function tightenPlanForOnePage({ tex, revisionId, plan, userMessage = '',
   } catch {
     return null;
   }
-  const byOpId = new Map(nextApproved.map((entry, idx) => [entry.operationId, { entry, renderedText: rendered.applied[idx]?.text || entry.appliedText }]));
-  const updatedApproved = nextApproved.map((entry, idx) => ({
+  const appliedText = new Map(rendered.applied.map(({ targetId, text }) => [targetId, text]));
+  const approved = nextApproved.map((entry) => ({
     ...entry,
-    appliedText: rendered.applied[idx]?.text || entry.appliedText,
+    appliedText: appliedText.get(entry.target.id) || entry.appliedText,
   }));
-  const updatedOutcomes = (base.outcomes || []).map((item) => {
-    const match = item.operationId ? byOpId.get(item.operationId) : null;
-    if (!match) return item;
+  const byOpId = new Map(approved.map((entry) => [entry.operationId, entry]));
+  const outcomes = base.outcomes.map((item) => {
+    const entry = byOpId.get(item.operationId);
+    if (!entry) return item;
     return {
       ...item,
-      status: 'needs_confirm',
-      text: privacy.sanitizeText(match.renderedText),
-      message: match.entry.reviewReason || 'Shortened phrasing locally to fit one page — review and apply.',
-      selected: true,
+      text: privacy.sanitizeText(entry.appliedText),
+      ...(pending && {
+        status: 'needs_confirm',
+        message: entry.reviewReason || 'Shortened to fit one page. Review and apply.',
+        selected: true,
+      }),
     };
   });
-  return {
-    outcomes: updatedOutcomes,
-    pending: {
-      latex: rendered.latex,
-      operations,
-      approved: updatedApproved,
-      outcomes: updatedOutcomes,
-    },
-  };
+  if (pending) return { outcomes, pending: { latex: rendered.latex, operations, approved, outcomes } };
+  return { latex: rendered.latex, approved, outcomes };
 }
 
 export function buildShortenTargets(document, usedTargetIds, privacy, limit = 8, selected = new Set()) {

@@ -1458,13 +1458,13 @@ function appendSaveExperience(container, outcome) {
   container.append(button, feedback);
 }
 
-function draftFeedback(text, { preserveDraft = false } = {}) {
+function draftFeedback(text) {
   if (state.activeAbortController || editorRestriction()) return;
   const draft = els.chatInput.value;
   const trimmed = draft.trimEnd();
   const suggestion = text.trimEnd();
   const alreadyDrafted = trimmed === suggestion || trimmed.endsWith(`\n${suggestion}`);
-  if (!alreadyDrafted && (!preserveDraft || !trimmed)) {
+  if (!alreadyDrafted) {
     els.chatInput.value = draft ? `${draft}${draft.endsWith('\n') ? '' : '\n'}${text}` : text;
     els.chatInput.dispatchEvent(new Event('input', { bubbles: true }));
   }
@@ -1778,6 +1778,46 @@ function appendReviewRecovery(actions, msg) {
   actions.append(reuse);
 }
 
+const fitInstruction = 'Fit this edit on one page. If my request allows it, merge the change into a related bullet in the same role. Tighten other bullets where needed and preserve the facts.';
+
+function appendFitRetry(container, msg) {
+  if (msg !== state.messages.at(-1)) return;
+  const prior = state.messages.slice(0, -1).findLast(({ role }) => role === 'user');
+  if (!prior?.text || prior.text.endsWith(fitInstruction)) return;
+  const actions = document.createElement('div');
+  actions.className = 'msg-fit-actions';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-primary btn-xs';
+  button.textContent = 'Retry to fit one page';
+  button.disabled = Boolean(state.activeAbortController || editorRestriction());
+  button.addEventListener('click', () => {
+    void handleChatSubmit(new Event('submit'), {
+      text: `${prior.text}\n\n${fitInstruction}`,
+      displayText: 'Retry this edit on one page',
+    });
+  });
+  actions.append(button);
+  container.append(actions);
+}
+
+const expandedMessageDetails = new WeakSet();
+
+function appendMessageDetails(container, msg, title) {
+  const details = document.createElement('details');
+  details.className = 'msg-details';
+  details.open = expandedMessageDetails.has(msg);
+  const summary = document.createElement('summary');
+  summary.textContent = title;
+  details.addEventListener('toggle', () => {
+    if (details.open) expandedMessageDetails.add(msg);
+    else expandedMessageDetails.delete(msg);
+  });
+  details.append(summary);
+  container.append(details);
+  return details;
+}
+
 function appendOverflowEditor(container, msg) {
   const token = msg.confirmToken;
   if (!token || !msg.overflowEditable) return;
@@ -1813,9 +1853,10 @@ function appendOverflowEditor(container, msg) {
     shortenWrap.className = 'msg-edit-shorten-list';
     const title = document.createElement('p');
     title.className = 'msg-edit-shorten-title';
-    title.textContent = 'Or pick another existing bullet to shorten (keeps your wording intact):';
-    const choices = document.createElement('div');
-    choices.className = 'msg-edit-shorten-choices';
+    title.textContent = 'Shorten an existing bullet';
+    const choices = document.createElement('select');
+    choices.setAttribute('aria-label', title.textContent);
+    choices.add(new Option('Choose a bullet…', ''));
     const editorsHost = document.createElement('div');
     editorsHost.className = 'msg-edit-shorten-list';
 
@@ -1852,19 +1893,19 @@ function appendOverflowEditor(container, msg) {
       if (Object.hasOwn(msg.shortenDrafts, target.targetId)) {
         mountShortenEditor(target, msg.shortenDrafts[target.targetId]);
       }
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-secondary btn-xs';
-      const snippet = target.text.length > 52 ? `${target.text.slice(0, 52)}…` : target.text;
-      btn.textContent = `${target.label}: ${snippet}`;
-      btn.addEventListener('click', () => {
-        if (shortenAreas.has(target.targetId)) return;
-        msg.shortenDrafts[target.targetId] = target.text;
-        mountShortenEditor(target, target.text);
-        void persistActiveSession();
-      });
-      choices.append(btn);
+      const snippet = target.text.length > 64 ? `${target.text.slice(0, 64)}…` : target.text;
+      const organization = target.label.split(' · ')[1];
+      choices.add(new Option(organization ? `${organization} — ${snippet}` : snippet, target.targetId));
     }
+    choices.addEventListener('change', () => {
+      const target = shortenTargets.find(({ targetId }) => targetId === choices.value);
+      choices.value = '';
+      if (!target || shortenAreas.has(target.targetId)) return;
+      msg.shortenDrafts[target.targetId] = target.text;
+      mountShortenEditor(target, target.text);
+      shortenAreas.get(target.targetId)?.focus();
+      void persistActiveSession();
+    });
     shortenWrap.append(title, choices, editorsHost);
     panel.append(shortenWrap);
   }
@@ -1896,10 +1937,6 @@ function appendOverflowEditor(container, msg) {
 function appendConfirmEditAction(container, msg) {
   const token = msg.confirmToken;
   if (!token) return;
-  if (msg.overflowEditable) {
-    appendOverflowEditor(container, msg);
-    return;
-  }
   if (msg.intent !== 'confirm' && msg.intent !== 'edit') return;
   const confirmable = (Array.isArray(msg.editOutcomes) ? msg.editOutcomes : [])
     .filter((o) => o && o.status === 'needs_confirm' && o.operationId);
@@ -2144,23 +2181,19 @@ function appendEditOutcomes(container, msg, outcomes) {
     if (canReply && outcome.status === 'needs_clarification') {
       const choices = document.createElement('div');
       choices.className = 'msg-edit-choices';
-      const appendChoice = (label, reply, options) => {
+      const appendChoice = (label, reply) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'btn btn-secondary btn-xs';
         button.disabled = Boolean(state.activeAbortController || editorRestriction());
         button.textContent = label;
-        button.addEventListener('click', () => draftFeedback(reply, options));
+        button.addEventListener('click', () => draftFeedback(reply));
         choices.append(button);
       };
       for (const choice of Array.isArray(outcome.choices) ? outcome.choices : []) {
         const reply = choice?.text;
         if (typeof reply !== 'string' || !reply.trim()) continue;
         appendChoice(typeof choice.label === 'string' && choice.label.trim() ? choice.label : reply, reply);
-      }
-      if (outcome.kind === 'layout') {
-        appendChoice('Edit feedback', 'Please retry my last edit. Keep the new facts and shorten the wording to fit one page.',
-          { preserveDraft: true });
       }
       if (choices.childElementCount) row.append(choices);
     }
@@ -2178,14 +2211,15 @@ function createMessageElement(msg) {
   wrap.className = msg.role === 'user' ? 'msg msg-user' : 'msg msg-assistant';
 
   if (msg.role === 'user') {
-    wrap.textContent = msg.text;
+    wrap.textContent = msg.displayText || msg.text;
     return wrap;
   }
 
   const outcomes = Array.isArray(msg.editOutcomes) ? msg.editOutcomes : [];
-  const hasLayoutOutcome = outcomes.some((outcome) => outcome?.kind === 'layout');
-  const legacyOverflow = msg.intent === 'clarify' && !hasLayoutOutcome &&
-    msg.text === 'The added text does not fit on one page. Choose an existing bullet to shorten or ask for a shorter addition.';
+  const overflow = msg.overflowEditable || (msg.intent === 'clarify' &&
+    (outcomes.some((outcome) => outcome?.kind === 'layout') ||
+      /^(?:Still over one page|The added text does not fit on one page|The verified edits need more room)/i.test(msg.text || '')));
+  const savedEdit = msg.intent === 'edit' && msg.result && !msg.confirmToken;
 
   if (msg.intent) {
     const header = document.createElement('div');
@@ -2195,13 +2229,13 @@ function createMessageElement(msg) {
 
     const badge = document.createElement('span');
     badge.className = 'msg-intent';
-    badge.dataset.intent = msg.intent;
-    if (msg.intent === 'qa') badge.textContent = 'Q&A';
+    badge.dataset.intent = overflow ? 'clarify' : msg.intent;
+    if (overflow) badge.textContent = 'Page limit';
+    else if (msg.intent === 'qa') badge.textContent = 'Q&A';
     else if (msg.intent === 'confirm') badge.textContent = 'Review edit';
     else if (msg.intent === 'discarded') badge.textContent = 'Discarded';
-    else if (msg.intent === 'clarify') {
-      badge.textContent = hasLayoutOutcome || legacyOverflow ? 'Doesn’t fit one page' : 'Needs clarification';
-    } else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
+    else if (msg.intent === 'clarify') badge.textContent = 'Needs clarification';
+    else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'generate') badge.textContent = `Generated v${msg.result?.activeVersion || 1}`;
     else if (msg.intent === 'error') {
       badge.textContent = msg.errorCode === 'RESUME_EDITS_REJECTED' ? 'Edit not applied' : 'Error';
@@ -2211,38 +2245,48 @@ function createMessageElement(msg) {
     wrap.append(header);
   }
 
-  if (msg.text) {
+  if (msg.text || overflow) {
     const body = document.createElement('div');
     body.className = 'msg-body';
-    renderFormattedText(body, msg.text);
+    if (overflow) body.textContent = 'This change needs more room to fit on one page.';
+    else renderFormattedText(body, msg.text);
     wrap.append(body);
   }
-  let outcomeContainer = wrap;
+  if (overflow) appendFitRetry(wrap, msg);
+  const detailOutcomes = overflow ? outcomes.filter((item) => item?.kind !== 'layout') : outcomes;
+  const report = savedEdit && (outcomes.length || msg.missingKeywords?.length || msg.impactGaps?.length)
+    ? appendMessageDetails(wrap, msg, 'Edit details')
+    : wrap;
+  let outcomeContainer = overflow && (msg.confirmToken || detailOutcomes.length)
+    ? appendMessageDetails(wrap, msg, msg.confirmToken ? 'Adjust wording manually' : 'Edit details')
+    : report;
   if (msg.confirmToken) {
-    outcomeContainer = document.createElement('fieldset');
-    outcomeContainer.className = 'msg-review-controls';
-    outcomeContainer.setAttribute('aria-label', 'Review proposed changes');
-    reviewFields.set(msg, outcomeContainer);
-    wrap.append(outcomeContainer);
+    const controls = document.createElement('fieldset');
+    controls.className = 'msg-review-controls';
+    controls.setAttribute('aria-label', 'Review proposed changes');
+    reviewFields.set(msg, controls);
+    outcomeContainer.append(controls);
+    outcomeContainer = controls;
   }
-  appendEditOutcomes(outcomeContainer, msg, legacyOverflow ? [...outcomes, { kind: 'layout', status: 'needs_clarification' }] : outcomes);
+  if (overflow && msg.confirmToken) appendOverflowEditor(outcomeContainer, msg);
+  else appendEditOutcomes(outcomeContainer, msg, detailOutcomes);
   if (msg.confirmToken) syncReviewControls(msg);
 
-  if (Array.isArray(msg.missingKeywords) && msg.missingKeywords.length > 0) {
+  if (!overflow && Array.isArray(msg.missingKeywords) && msg.missingKeywords.length > 0) {
     const gaps = document.createElement('p');
     gaps.className = 'msg-gaps';
     gaps.textContent = `Gaps (not on master): ${msg.missingKeywords.slice(0, 8).join(', ')}`;
-    wrap.append(gaps);
+    report.append(gaps);
   }
 
-  if (Array.isArray(msg.impactGaps) && msg.impactGaps.length > 0) {
+  if (!overflow && Array.isArray(msg.impactGaps) && msg.impactGaps.length > 0) {
     const impact = document.createElement('p');
     impact.className = 'msg-impact';
     const categories = msg.impactGaps.slice(0, 3).join(', ').replace(/, ([^,]*)$/, ' or $1');
     impact.textContent =
       `The top matching experiences are included. If you have evidence of ${categories} in any of them, ` +
       'let me know and I’ll update the bullets or replace a less-relevant bullet.';
-    wrap.append(impact);
+    report.append(impact);
   }
 
   if (msg.intent === 'error' && msg.reconnect) {
@@ -2303,7 +2347,8 @@ function createMessageElement(msg) {
       });
       actions.append(saveBtn);
     }
-    wrap.append(actions);
+    if (report === wrap) wrap.append(actions);
+    else wrap.insertBefore(actions, report);
   }
 
   return wrap;
@@ -2706,7 +2751,9 @@ async function handleChatSubmit(event, retry = null) {
     });
 
   if (!retry) els.chatInput.value = '';
-  if (retryIndex < 0) state.messages.push({ id: messageId, role: 'user', text });
+  if (retryIndex < 0) {
+    state.messages.push({ id: messageId, role: 'user', text, ...(retry?.displayText && { displayText: retry.displayText }) });
+  }
   renderChatThread();
 
   await streamEndpoint({
