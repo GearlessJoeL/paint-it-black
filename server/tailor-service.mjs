@@ -66,6 +66,7 @@ function localEditResult(edit, intent) {
 function revisionConflict() {
   return Object.assign(new Error('The active resume changed. Reopen the draft and try the edit again.'), {
     code: 'RESUME_VERSION_CONFLICT',
+    statusCode: 409,
   });
 }
 
@@ -86,7 +87,7 @@ async function publishArchiveFiles(files, checkBase) {
       if (entry.input.source) {
         await fs.copyFile(entry.input.source, entry.next, fsSync.constants.COPYFILE_EXCL);
       } else {
-        await fs.writeFile(entry.next, entry.input.text, { flag: 'wx', mode: 0o600 });
+        await fs.writeFile(entry.next, entry.input.data ?? entry.input.text, { flag: 'wx', mode: 0o600 });
       }
     }
     await checkBase();
@@ -176,7 +177,8 @@ export class TailorService {
       localPathStat(texPath),
       localPathStat(pdfPath),
     ]);
-    return metadata && tex?.isFile() && pdf?.isFile() ? { metadata, texPath, pdfPath } : null;
+    if (!metadata || !tex?.isFile() || (!pdf?.isFile() && metadata.hasPdf !== false)) return null;
+    return { metadata, texPath, pdfPath: pdf?.isFile() && metadata.hasPdf !== false ? pdfPath : null };
   }
 
   async #collectRevisions(folderSlug, { scopedDir, legacyDir, legacyOwned }) {
@@ -193,7 +195,8 @@ export class TailorService {
         revisions.set(version, {
           ...snapshot.metadata,
           version,
-          pdfUrl: `/api/tailored/${folderSlug}/revisions/${version}/pdf`,
+          hasPdf: Boolean(snapshot.pdfPath),
+          pdfUrl: snapshot.pdfPath ? `/api/tailored/${folderSlug}/revisions/${version}/pdf` : null,
         });
       }
     }
@@ -204,7 +207,7 @@ export class TailorService {
     return this.#collectRevisions(folderSlug, await revisionDirectories(this.config, folderSlug));
   }
 
-  async #saveRevisionSnapshot({ folderSlug, texContent, pdfPath, meta }) {
+  async #saveRevisionSnapshot({ folderSlug, texContent, pdfPath, pdfBytes, meta, minimumVersion = 1 }) {
     const directories = await revisionDirectories(this.config, folderSlug);
     const revDir = directories.scopedDir;
     await fs.mkdir(revDir, { recursive: true });
@@ -218,7 +221,7 @@ export class TailorService {
         if (Number.isSafeInteger(version)) highestVersion = Math.max(highestVersion, version);
       }
     }
-    const nextVersion = highestVersion + 1;
+    const nextVersion = Math.max(highestVersion + 1, minimumVersion);
     if (!Number.isSafeInteger(nextVersion)) throw new Error('Revision limit reached.');
 
     const revTexPath = path.join(revDir, `v${nextVersion}.tex`);
@@ -230,6 +233,7 @@ export class TailorService {
       createdAt: meta.createdAt || new Date().toISOString(),
       feedback: meta.feedback || '',
       mode: meta.mode || (nextVersion === 1 ? 'initial' : 'iterate'),
+      hasPdf: Boolean(pdfPath || pdfBytes),
       pageCount: meta.pageCount ?? null,
       overfullHboxCount: meta.overfullHboxCount ?? 0,
       pdfFilename: meta.pdfFilename || `resume-${folderSlug}.pdf`,
@@ -241,12 +245,19 @@ export class TailorService {
     };
 
     const created = [];
+    const write = async (filename, data) => {
+      const file = await fs.open(filename, 'wx', 0o600);
+      created.push(filename);
+      try { await file.writeFile(data); } finally { await file.close(); }
+    };
     try {
-      await fs.writeFile(revTexPath, texContent, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-      created.push(revTexPath);
-      await fs.copyFile(pdfPath, revPdfPath, fsSync.constants.COPYFILE_EXCL);
-      created.push(revPdfPath);
-      await fs.writeFile(revMetaPath, JSON.stringify(snapshotMeta, null, 2) + '\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      await write(revTexPath, texContent);
+      if (pdfBytes) await write(revPdfPath, pdfBytes);
+      else if (pdfPath) {
+        await fs.copyFile(pdfPath, revPdfPath, fsSync.constants.COPYFILE_EXCL);
+        created.push(revPdfPath);
+      }
+      await write(revMetaPath, JSON.stringify(snapshotMeta, null, 2) + '\n');
     } catch (error) {
       await Promise.allSettled(created.map((filename) => fs.rm(filename, { force: true })));
       throw error;
@@ -254,8 +265,8 @@ export class TailorService {
 
     return {
       version: nextVersion,
-      revisions: [...existing, { ...snapshotMeta, pdfUrl: `/api/tailored/${folderSlug}/revisions/${nextVersion}/pdf` }],
-      rollback: () => Promise.allSettled([revMetaPath, revTexPath, revPdfPath].map((file) => fs.rm(file, { force: true }))),
+      revisions: [...existing, { ...snapshotMeta, pdfUrl: snapshotMeta.hasPdf ? `/api/tailored/${folderSlug}/revisions/${nextVersion}/pdf` : null }],
+      rollback: () => Promise.allSettled(created.map((file) => fs.rm(file, { force: true }))),
     };
   }
 
@@ -271,7 +282,7 @@ export class TailorService {
 
     const revision = await this.#getRevision(folderSlug, verNum);
     const pdfFilename = archivePdfFilename(revision?.metadata.pdfFilename, `resume-${folderSlug}.pdf`);
-    return revision ? { pdfPath: revision.pdfPath, pdfFilename, version: verNum } : null;
+    return revision?.pdfPath ? { pdfPath: revision.pdfPath, pdfFilename, version: verNum } : null;
   }
 
   async restoreRevision(folderSlug, version) {
@@ -284,6 +295,7 @@ export class TailorService {
     const directories = await preserveLegacyOwnership(this.config, folderSlug);
     const revision = await this.#getRevision(folderSlug, verNum, directories);
     if (!revision) throw new Error('Resume revision not found.');
+    if (!revision.pdfPath) throw Object.assign(new Error('This revision has no PDF to restore.'), { statusCode: 409 });
     const revMeta = revision.metadata;
     const texContent = await readArchiveFile(revision.texPath, 'utf8');
     const existingMetaPath = path.join(targetDir, 'metadata.json');
@@ -353,6 +365,7 @@ export class TailorService {
     return {
       jobId: meta?.jobId || folderSlug,
       createdAt: meta?.createdAt || stat.mtime.toISOString(),
+      updatedAt: meta?.updatedAt || meta?.createdAt || stat.mtime.toISOString(),
       agentId: meta?.agentId || 'antigravity',
       agentLabel: meta?.agentLabel || 'Antigravity CLI (agy)',
       model: meta?.model || 'default',
@@ -362,6 +375,7 @@ export class TailorService {
       sourceUrl: meta?.sourceUrl || '',
       folderSlug,
       hasPdf: Boolean(resolvedPdf),
+      hasTex: Boolean(texStat?.isFile()),
       pdfFilename: resolvedPdf?.pdfFilename || archivePdfFilename(meta?.pdfFilename, `resume-${folderSlug}.pdf`),
       wslDir: targetDir,
       texPath,
@@ -382,6 +396,75 @@ export class TailorService {
       downloadUrl: resolvedPdf ? `/api/tailored/${folderSlug}/pdf` : null,
       tailoredDownloadUrl: resolvedPdf ? `/api/tailored/${folderSlug}/pdf` : null,
     };
+  }
+
+  async saveManualRevision({ folderSlug, masterFilename, base, rendered, checkExperience }) {
+    const targetDir = await resolveLocalDraftDirectory(this.config.resumeRepoDir, folderSlug);
+    const texPath = path.join(targetDir, 'resume.tex');
+    const metadataPath = path.join(targetDir, 'metadata.json');
+    const existingMeta = await readArchiveMetadata(metadataPath);
+    const original = await this.getTailoredDetails(folderSlug);
+    if (!original || original.activeVersion !== base.version) throw revisionConflict();
+    const checkBase = async () => {
+      await checkExperience();
+      const [tex, metadata] = await Promise.all([
+        readArchiveFile(texPath).catch(() => null), readArchiveMetadata(metadataPath),
+      ]);
+      if (!tex?.equals(base.bytes) || metadata?.activeVersion !== existingMeta?.activeVersion) throw revisionConflict();
+    };
+    await checkBase();
+
+    const pdfFilename = original.pdfFilename;
+    const pdfPath = path.join(targetDir, pdfFilename);
+    const standardPdfPath = path.join(targetDir, 'resume.pdf');
+    await assertArchiveFiles(targetDir, ['metadata.json', 'resume.tex', 'resume.pdf', pdfFilename]);
+    await preserveLegacyOwnership(this.config, folderSlug);
+
+    let baseline;
+    let snapshot;
+    try {
+      if (!original.revisions.some(({ version }) => version === base.version)) {
+        baseline = await this.#saveRevisionSnapshot({
+          folderSlug, texContent: base.bytes, pdfPath: original.pdfPath, minimumVersion: base.version,
+          meta: { ...original, mode: 'baseline', feedback: 'Baseline draft' },
+        });
+      }
+
+      const { pdf, latex, logSummary, experience } = rendered;
+      const updatedAt = new Date().toISOString();
+      const changeSummary = ['Edited LaTeX in the Resume Viewer.'];
+      if (experience) changeSummary.push('Used a confirmed bullet from your experience library.');
+      const revisionMeta = {
+        createdAt: updatedAt, mode: 'manual', pageCount: logSummary.pageCount,
+        overfullHboxCount: logSummary.overfullHbox?.length || 0,
+        pdfFilename, changeSummary, experience,
+      };
+      snapshot = await this.#saveRevisionSnapshot({
+        folderSlug, texContent: latex, pdfBytes: pdf, minimumVersion: base.version + 1, meta: revisionMeta,
+      });
+      const result = {
+        ...existingMeta, ...original,
+        intent: 'edit', reply: '', updatedAt, masterUsed: masterFilename,
+        texPath, pdfPath, standardPdfPath, pdfSizeBytes: pdf.length,
+        hasPdf: true, hasTex: true, pageCount: revisionMeta.pageCount, isOnePage: true,
+        overfullHboxCount: revisionMeta.overfullHboxCount, maxOverfullHboxPt: logSummary.maxOverfullHboxPt || 0,
+        overfullVboxCount: logSummary.overfullVbox?.length || 0, repairAttempts: 0, repairNotes: [],
+        matchedKeywords: [], missingKeywords: [], impactGaps: [], editOutcomes: [], changeSummary, experience,
+        activeVersion: snapshot.version, revisions: snapshot.revisions,
+      };
+      const files = new Map([
+        [texPath, { text: latex }],
+        [standardPdfPath, { data: pdf }],
+        [pdfPath, { data: pdf }],
+        [metadataPath, { text: JSON.stringify(result, null, 2) + '\n' }],
+      ]);
+      await publishArchiveFiles(files, checkBase);
+      return result;
+    } catch (error) {
+      await snapshot?.rollback();
+      await baseline?.rollback();
+      throw error;
+    }
   }
 
   async getHealth({ forceRefresh = false } = {}) {

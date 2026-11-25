@@ -6,6 +6,7 @@ import { URL, pathToFileURL } from 'node:url';
 import { buildToolEnv, listMasterResumes, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
 import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
+import { createManualTexCompiler } from './manual-tex-compiler.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
 import { createResumeLibraryRoutes } from './resume-library-routes.mjs';
@@ -98,7 +99,7 @@ function requireExperienceJson(req) {
   }
 }
 
-export function createCompanionServer({ config: customConfig, registry: customRegistry } = {}) {
+export function createCompanionServer({ config: customConfig, registry: customRegistry, manualTexCompiler } = {}) {
   const config = loadConfig(customConfig);
   const env = buildToolEnv(config);
   const registry = customRegistry || createDefaultRegistry({ config, env });
@@ -107,6 +108,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
   const resumeSetup = createResumeSetup({ config, registry });
   const libraryRoutes = createResumeLibraryRoutes({
     config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody,
+    manualTexCompiler: manualTexCompiler || createManualTexCompiler({ config }),
   });
 
   const server = http.createServer(async (req, res) => {
@@ -415,11 +417,17 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       sendJson(res, 404, { error: `Route not found: ${req.method} ${pathname}` });
     } catch (err) {
-      if (!res.headersSent && !res.destroyed) sendJson(res, err.statusCode || 400, { error: err.message || 'Bad request' });
+      if (!res.headersSent && !res.destroyed) sendJson(res, err.statusCode || 400, {
+        error: err.message || 'Bad request',
+        ...(err.statusCode && err.code && { code: err.code }),
+        ...(Array.isArray(err.diagnostics) && { diagnostics: err.diagnostics }),
+      });
     }
   });
 
+  server.once('listening', () => { void libraryRoutes.probeEditor().catch(() => {}); });
   server.on('close', () => {
+    libraryRoutes.disposeEditor();
     registry.disposeAll?.();
   });
 

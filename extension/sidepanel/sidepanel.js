@@ -13,7 +13,18 @@ import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
 import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { wireResumeLibrary } from './resume-library.js';
-import { clearDeletedResumeFromSessions, pendingSelectionKey, readJobSession, readWindowSession, writeSidebarSession } from './job-session-store.js';
+import {
+  RESUME_REVISION_COMMITTED_KEY,
+  activeDraftVersion,
+  applyResumeRevisionCommitToSessions,
+  clearDeletedResumeFromSessions,
+  compareDraftRevisions,
+  pendingSelectionKey,
+  readJobSession,
+  readWindowSession,
+  updatedResumeDraft,
+  writeSidebarSession,
+} from './job-session-store.js';
 import {
   API_PROVIDER_LABELS,
   DEFAULT_SETTINGS,
@@ -52,6 +63,7 @@ const state = {
   healthCheckId: 0,
   hostWindowId: null,
   sessionKey: crypto.randomUUID(),
+  previewOwnerId: crypto.randomUUID(),
   sessionUrl: '',
   jobSessionUrl: '',
   sessionToken: 0,
@@ -66,6 +78,7 @@ const state = {
   activeAbortController: null,
   browsingResumes: false,
   resumeId: '',
+  resumeServerUrl: '',
   archiveTabUrl: '',
   inlineResumeOpen: false,
   inlineResumeRequest: null,
@@ -413,6 +426,7 @@ async function persistActiveSession() {
   try {
     await writeSidebarSession(state.hostWindowId, {
       sessionKey: state.sessionKey,
+      previewOwnerId: state.previewOwnerId,
       sessionUrl: state.sessionUrl,
       jobSessionUrl: state.jobSessionUrl,
       sourceUrl: state.sourceUrl,
@@ -424,6 +438,7 @@ async function persistActiveSession() {
       jobTitleManual: state.jobTitleManual,
       jobDescriptionManual: state.jobDescriptionManual,
       resumeId: state.resumeId,
+      resumeServerUrl: state.resumeServerUrl,
       archiveTabUrl: state.archiveTabUrl,
       inlineResumeOpen: state.inlineResumeOpen,
       lastResult: state.lastResult,
@@ -442,6 +457,7 @@ function resetSession() {
   const hadScopedResume = Boolean(state.resumeId);
   state.sessionToken += 1;
   state.sessionKey = crypto.randomUUID();
+  state.previewOwnerId = crypto.randomUUID();
 
   if (state.activeAbortController) {
     state.activeAbortController.abort();
@@ -457,6 +473,7 @@ function resetSession() {
   state.jobTitleManual = false;
   state.jobDescriptionManual = false;
   state.resumeId = '';
+  state.resumeServerUrl = '';
   state.archiveTabUrl = '';
   state.inlineResumeOpen = false;
   clearInlineResumePreview();
@@ -487,25 +504,28 @@ async function publishPreviewSession({
   openWindow = false,
   focusWindow = false,
   sameWindowOnly = false,
-  previousSessionKey = '',
 } = {}) {
-  const { sessionKey, sessionToken, hostWindowId } = state;
-  const serverUrl = normalizeServerUrl(state.settings.serverUrl);
+  const { previewOwnerId, sessionToken, hostWindowId } = state;
+  const serverUrl = currentResumeServerUrl();
   const published = await navigator.locks.request('paint-it-black-preview-session', async () => {
     const existing = (await chrome.storage.session.get('previewSession')).previewSession || {};
     if (state.sessionToken !== sessionToken ||
-        (previousSessionKey && (existing.ownerWindowId !== hostWindowId || existing.ownerSessionKey !== previousSessionKey)) ||
         (sameWindowOnly && existing.ownerWindowId != null && existing.ownerWindowId !== hostWindowId)) return false;
+    const sameDraft = existing.ownerWindowId === hostWindowId &&
+      existing.ownerSessionKey === previewOwnerId && existing.serverUrl === serverUrl &&
+      sameDraftIdentity(existing.result, result);
+    if (sameDraft && compareDraftRevisions(result, existing.result) < 0) return false;
     const nextSession = {
       serverUrl,
       ownerWindowId: hostWindowId,
-      ownerSessionKey: sessionKey,
+      ownerSessionKey: previewOwnerId,
       result,
       viewingVersion: viewingVersion || result?.activeVersion || 1,
       status,
       progress,
       statusMessage,
       revisionNonce: bumpNonce ? Date.now() : existing.revisionNonce || Date.now(),
+      ...(sameDraft && existing.lastCommitNonce && { lastCommitNonce: existing.lastCommitNonce }),
     };
     await chrome.storage.session.set({ previewSession: nextSession });
     if (result) await chrome.storage.local.set({ lastPreviewSession: nextSession });
@@ -519,13 +539,53 @@ async function publishPreviewSession({
   return { ok: true };
 }
 
-function getCurrentPreviewUrl(result, version = null) {
-  const { pdf } = draftViewAssets(result, version);
-  return pdf ? `${normalizeServerUrl(state.settings.serverUrl)}${pdf}` : '';
+function currentResumeServerUrl() {
+  return state.resumeServerUrl || normalizeServerUrl(state.settings.serverUrl);
 }
 
-function activeDraftVersion(result) {
-  return result?.activeVersion || (Array.isArray(result?.revisions) ? result.revisions.at(-1)?.version : null) || 1;
+function sameDraftIdentity(left, right) {
+  if (!left || !right) return false;
+  if (left.resumeId || right.resumeId) return Boolean(left.resumeId && left.resumeId === right.resumeId);
+  return Boolean(left.folderSlug && left.folderSlug === right.folderSlug);
+}
+
+function getCurrentPreviewUrl(result, version = null) {
+  const { pdf } = draftViewAssets(result, version);
+  return pdf ? `${currentResumeServerUrl()}${pdf}` : '';
+}
+
+function applyDraftRevision(update, options) {
+  const draft = updatedResumeDraft(state, update, options);
+  if (!draft) return false;
+  Object.assign(state, draft);
+  renderActiveDraftStrip();
+  if (state.inlineResumeOpen) void renderInlineResumePreview();
+  return true;
+}
+
+async function refreshActiveResume() {
+  const { sessionToken } = state;
+  const resumeId = state.lastResult?.resumeId;
+  if (!resumeId || state.resumeId !== resumeId || state.activeAbortController) return;
+  const serverUrl = currentResumeServerUrl();
+  try {
+    const saved = await chrome.storage.session.get(RESUME_REVISION_COMMITTED_KEY);
+    if (state.sessionToken !== sessionToken || state.resumeId !== resumeId || state.activeAbortController) return;
+    const committed = saved[RESUME_REVISION_COMMITTED_KEY];
+    if (committed && applyDraftRevision(committed)) void applyResumeRevisionCommitToSessions(committed).catch(() => {});
+    const { lastResult } = state;
+    const response = await fetch(`${serverUrl}/api/resumes/${encodeURIComponent(resumeId)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      cache: 'no-store', signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return;
+    const { kind, resumeId: returnedId, draft: result } = await response.json();
+    if (kind !== 'draft' || returnedId !== resumeId || state.sessionToken !== sessionToken ||
+        state.lastResult !== lastResult || state.activeAbortController) return;
+    if (applyDraftRevision({ serverUrl, resumeId, result }, { refresh: true })) await persistActiveSession();
+  } catch {
+    // Keep the cached draft available while the companion cannot be reached.
+  }
 }
 
 function draftViewAssets(result, version) {
@@ -574,7 +634,7 @@ async function renderInlineResumePreview() {
   const controller = new AbortController();
   state.inlineResumeRequest = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
-  const url = `${normalizeServerUrl(state.settings.serverUrl)}${pdf || tex}`;
+  const url = `${currentResumeServerUrl()}${pdf || tex}`;
   els.editorInlineStatus.textContent = pdf ? 'Rendering PDF…' : 'Loading LaTeX…';
   try {
     if (pdf) {
@@ -1172,7 +1232,7 @@ function renderActiveDraftStrip() {
     state.viewingVersion = activeVersion;
   }
   const { pdf, tex } = draftViewAssets(result, state.viewingVersion);
-  els.btnOpenPreview.hidden = !pdf;
+  els.btnOpenPreview.hidden = !pdf && !tex;
   els.btnSavePdf.hidden = !pdf;
   els.btnGenerate.textContent = 'Regenerate Fresh';
   els.draftStrip.hidden = false;
@@ -1200,7 +1260,8 @@ function renderActiveDraftStrip() {
         void renderInlineResumePreview();
         return;
       }
-      if (!draftViewAssets(state.lastResult, rev.version).pdf) return;
+      const { pdf, tex } = draftViewAssets(state.lastResult, rev.version);
+      if (!pdf && !tex) return;
       await publishPreviewSession({
         result: state.lastResult,
         viewingVersion: rev.version,
@@ -1541,7 +1602,8 @@ function createMessageElement(msg) {
   }
 
   const messageVersion = msg.result?.retrievedVersion || msg.result?.activeVersion || 1;
-  if (msg.result && draftViewAssets(msg.result, messageVersion).pdf) {
+  const { pdf: messagePdf, tex: messageTex } = draftViewAssets(msg.result, messageVersion);
+  if (messagePdf || messageTex) {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
 
@@ -1550,23 +1612,29 @@ function createMessageElement(msg) {
     previewBtn.className = 'btn btn-secondary btn-xs';
     previewBtn.textContent = `Preview v${messageVersion}`;
     previewBtn.addEventListener('click', async () => {
-      state.lastResult = msg.result;
-      state.resumeId = msg.result.resumeId || '';
+      const currentDraft = sameDraftIdentity(state.lastResult, msg.result);
+      if (!currentDraft || compareDraftRevisions(msg.result, state.lastResult) > 0) {
+        state.lastResult = msg.result;
+        state.resumeId = msg.result.resumeId || '';
+        if (!currentDraft) state.resumeServerUrl = normalizeServerUrl(state.settings.serverUrl);
+      }
       state.viewingVersion = messageVersion;
       renderActiveDraftStrip();
       if (state.inlineResumeOpen) void renderInlineResumePreview();
       await openPreviewFromGesture();
     });
 
-    const saveBtn = document.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'btn btn-ghost btn-xs';
-    saveBtn.textContent = 'Save PDF';
-    saveBtn.addEventListener('click', async () => {
-      await saveCurrentPdf(msg.result, messageVersion);
-    });
-
-    actions.append(previewBtn, saveBtn);
+    actions.append(previewBtn);
+    if (messagePdf) {
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn btn-ghost btn-xs';
+      saveBtn.textContent = 'Save PDF';
+      saveBtn.addEventListener('click', async () => {
+        await saveCurrentPdf(msg.result, messageVersion);
+      });
+      actions.append(saveBtn);
+    }
     wrap.append(actions);
   }
 
@@ -1700,7 +1768,8 @@ async function openPreviewFromGesture() {
     showToast('Generate a resume or load one from Resumes first.', 'info');
     return;
   }
-  if (!draftViewAssets(state.lastResult, state.viewingVersion).pdf) return;
+  const { pdf, tex } = draftViewAssets(state.lastResult, state.viewingVersion);
+  if (!pdf && !tex) return;
   try {
     const res = await publishPreviewSession({
       result: state.lastResult,
@@ -1870,9 +1939,13 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       throw new Error('Server stream closed without returning a result.');
     }
 
-    state.lastResult = donePayload;
-    state.resumeId = donePayload.resumeId || '';
-    state.viewingVersion = donePayload.activeVersion || 1;
+    if (!sameDraftIdentity(state.lastResult, donePayload) || currentResumeServerUrl() !== baseUrl ||
+        compareDraftRevisions(donePayload, state.lastResult) >= 0) {
+      state.lastResult = donePayload;
+      state.resumeId = donePayload.resumeId || '';
+      state.resumeServerUrl = baseUrl;
+      state.viewingVersion = activeDraftVersion(donePayload);
+    }
 
     if (donePayload.companyName) {
       els.companyInput.value = donePayload.companyName;
@@ -1886,7 +1959,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     renderActiveDraftStrip();
     if (state.inlineResumeOpen) void renderInlineResumePreview();
 
-    const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload)}`;
+    const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, activeDraftVersion(donePayload))}`;
     if (state.folder?.handle && state.folder.permission === 'granted') {
       try {
         await savePdfToSelectedFolder(fullDownloadUrl, donePayload.pdfFilename, { interactive: false });
@@ -1915,10 +1988,10 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     });
     renderChatThread();
     await persistActiveSession();
+    if (state.sessionToken !== mySessionToken) return;
 
     // Open or live-refresh floating preview window while leaving sidebar open
     await publishPreviewSession({
-      result: donePayload,
       viewingVersion: state.viewingVersion,
       status: 'ready',
       progress: 100,
@@ -2108,6 +2181,7 @@ async function replaceEditorSession(session, { keepOutgoing = true } = {}) {
       sameWindowOnly: true,
       bumpNonce: true,
     }).catch(() => {});
+    if (!state.initializing) void refreshActiveResume();
   }
 }
 
@@ -2122,6 +2196,7 @@ async function activateResume(result) {
     const details = { ...result.draft, resumeId: result.resumeId, retrievedVersion: version };
     await replaceEditorSession({
       resumeId: result.resumeId,
+      resumeServerUrl: normalizeServerUrl(state.settings.serverUrl),
       archiveTabUrl,
       jobSessionUrl: '',
       inlineResumeOpen: true,
@@ -2239,6 +2314,7 @@ async function showJobSession(extracted, tab, { saved, isCurrent = () => true, r
     if (!state.jobDescriptionManual && extracted?.jobDescription) els.jdTextarea.value = extracted.jobDescription;
     updateJobDisplay();
     await persistActiveSession();
+    void refreshActiveResume();
   } else {
     await replaceEditorSession({
       company: extracted?.company || '',
@@ -2442,18 +2518,20 @@ function wireEvents() {
 
   els.btnRestoreRevision.addEventListener('click', async () => {
     if (state.activeAbortController || !canRestoreViewingRevision()) return;
-    const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-    const token = state.sessionToken;
+    const baseUrl = currentResumeServerUrl();
+    const { lastResult: targetDraft, sessionToken: token } = state;
     try {
       const res = await fetch(
-        `${baseUrl}${draftRestorePath(state.lastResult, state.viewingVersion)}`,
+        `${baseUrl}${draftRestorePath(targetDraft, state.viewingVersion)}`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const restored = await res.json();
-      if (state.sessionToken !== token) return;
+      if (state.sessionToken !== token || !sameDraftIdentity(state.lastResult, targetDraft)) return;
+      if (sameDraftIdentity(state.lastResult, restored) && compareDraftRevisions(restored, state.lastResult) < 0) return;
       state.lastResult = restored;
       state.resumeId = restored.resumeId || '';
+      state.resumeServerUrl = baseUrl;
       state.viewingVersion = restored.activeVersion;
       renderActiveDraftStrip();
       if (state.inlineResumeOpen) void renderInlineResumePreview();
@@ -2500,14 +2578,10 @@ function wireEvents() {
 
   els.btnClearChat.addEventListener('click', async () => {
     if (state.activeAbortController) return;
-    const previousSessionKey = state.sessionKey;
     state.sessionKey = crypto.randomUUID();
     state.messages = [];
     renderChatThread();
-    await Promise.all([
-      persistActiveSession(),
-      state.lastResult && publishPreviewSession({ previousSessionKey }).catch(() => {}),
-    ]);
+    await persistActiveSession();
   });
 
   const readQuickSettings = () => {
@@ -2718,24 +2792,35 @@ function wireEvents() {
       return;
     }
 
-    // Sync revision selection and restoration from the floating preview.
-    if (areaName !== 'session' || !changes.previewSession?.newValue) return;
-    const next = changes.previewSession.newValue;
-    if (!next.result || next.ownerWindowId !== state.hostWindowId || next.ownerSessionKey !== state.sessionKey) return;
-    if (
-      !state.lastResult ||
-      state.lastResult.folderSlug !== next.result.folderSlug ||
-      state.lastResult.resumeId !== next.result.resumeId ||
-      state.lastResult.activeVersion !== next.result.activeVersion ||
-      state.viewingVersion !== next.viewingVersion
-    ) {
-      state.lastResult = next.result;
-      state.resumeId = next.result.resumeId || '';
-      state.viewingVersion = next.viewingVersion || next.result.activeVersion || 1;
-      renderActiveDraftStrip();
-      if (state.inlineResumeOpen) void renderInlineResumePreview();
-      persistActiveSession();
+    if (areaName !== 'session') return;
+    const committed = changes[RESUME_REVISION_COMMITTED_KEY]?.newValue;
+    if (committed) {
+      applyDraftRevision(committed);
+      void applyResumeRevisionCommitToSessions(committed).catch(() => {});
     }
+
+    // Viewer selection and restoration still belong to the side panel that owns
+    // that preview. A save is a document update, independent of preview ownership.
+    const { oldValue, newValue: next } = changes.previewSession || {};
+    if (!next?.serverUrl || next.ownerWindowId !== state.hostWindowId ||
+        next.ownerSessionKey !== state.previewOwnerId || currentResumeServerUrl() !== normalizeServerUrl(next.serverUrl) ||
+        !sameDraftIdentity(state.lastResult, next.result)) return;
+    if (next.lastCommitNonce && next.lastCommitNonce !== oldValue?.lastCommitNonce) {
+      applyDraftRevision({ ...next, resumeId: next.result.resumeId });
+      return;
+    }
+
+    const order = compareDraftRevisions(next.result, state.lastResult);
+    const viewingVersion = next.viewingVersion || activeDraftVersion(next.result);
+    if (order < 0 || (order === 0 && viewingVersion === state.viewingVersion &&
+        activeDraftVersion(next.result) === activeDraftVersion(state.lastResult))) return;
+    if (order > 0 || activeDraftVersion(next.result) !== activeDraftVersion(state.lastResult)) {
+      state.lastResult = next.result;
+    }
+    state.viewingVersion = viewingVersion;
+    renderActiveDraftStrip();
+    if (state.inlineResumeOpen) void renderInlineResumePreview();
+    void persistActiveSession();
   });
 
   chrome.tabs.onActivated.addListener((activeInfo) => {
@@ -2771,8 +2856,10 @@ function restoreSavedSessionIntoState(savedSession) {
   if (savedSession.sessionKey) {
     state.sessionKey = savedSession.sessionKey;
   }
+  if (savedSession.previewOwnerId) state.previewOwnerId = savedSession.previewOwnerId;
   state.lastResult = savedSession.lastResult || null;
   state.resumeId = savedSession.resumeId || savedSession.lastResult?.resumeId || '';
+  state.resumeServerUrl = state.lastResult ? normalizeServerUrl(savedSession.resumeServerUrl || state.settings.serverUrl) : '';
   state.archiveTabUrl = savedSession.archiveTabUrl || '';
   state.inlineResumeOpen = savedSession.inlineResumeOpen === true;
   state.viewingVersion =
@@ -2812,10 +2899,13 @@ async function initializeEditorSession(tab) {
   ]);
   const fallback = previewSession?.result ? previewSession : lastPreviewSession;
   const fallbackUrl = normalizeJobUrl(fallback?.result?.sourceUrl);
-  const canUsePreview = fallback?.result && (fallback.ownerWindowId === state.hostWindowId ||
+  const canUsePreview = fallback?.result && normalizeServerUrl(fallback.serverUrl) === currentResumeServerUrl() &&
+    (fallback.ownerWindowId === state.hostWindowId ||
     (tabUrl && fallbackUrl === tabUrl) || (fallback.ownerWindowId == null && !tabUrl));
   const saved = windowSession || (canUsePreview ? {
     lastResult: fallback.result,
+    resumeServerUrl: fallback.serverUrl,
+    ...(fallback.ownerWindowId === state.hostWindowId && { previewOwnerId: fallback.ownerSessionKey }),
     sessionUrl: fallbackUrl,
     viewingVersion: fallback.viewingVersion,
   } : null);
@@ -2862,6 +2952,7 @@ async function init() {
     await consumePendingSelection();
   } finally {
     state.initializing = false;
+    void refreshActiveResume();
     void checkActiveJobTab();
   }
   await healthPromise;
