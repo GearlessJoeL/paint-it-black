@@ -33,6 +33,23 @@ const WORD_ALIASES = new Map([
   ['about', 'approximately'], ['roughly', 'approximately'],
   ['use', 'used'], ['uses', 'used'],
 ]);
+// Compare known spellings of the same technology. Do not infer product families or adjacent skills.
+const TECHNOLOGY_NAMES = new Map([
+  ['terraform', ['terraform', 'terrafrom']],
+  ['kubernetes', ['kubernetes', 'k8s']],
+  ['dynamodb', ['amazon dynamodb', 'aws dynamodb', 'dynamodb']],
+]);
+const CANONICAL_TECHNOLOGY = new Map([...TECHNOLOGY_NAMES].flatMap(([name, spellings]) =>
+  spellings.map((spelling) => [spelling, name])));
+
+function technologySpellingPattern(spellings, flags) {
+  const literal = spellings.map((spelling) => spelling.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const start = '(?:(?<![\\p{L}\\p{M}\\p{N}_+#]|[\\p{L}\\p{M}\\p{N}]\\.)|(?<=\\p{Script=Han}))';
+  const end = '(?:(?![\\p{L}\\p{M}\\p{N}_+#]|\\.[\\p{L}\\p{M}\\p{N}])|(?=\\p{Script=Han}))';
+  return new RegExp(`${start}(?:${literal})${end}`, flags);
+}
+
+const TECHNOLOGY_SPELLINGS = technologySpellingPattern([...CANONICAL_TECHNOLOGY.keys()], 'gu');
 const TOOL_ACTIONS = new Map([
   ['analyze', 'analyzed'], ['automate', 'automated'], ['configure', 'configured'],
   ['deploy', 'deployed'], ['design', 'designed'], ['develop', 'developed'],
@@ -160,6 +177,7 @@ function words(value) {
   const basic = value.normalize('NFKC').toLowerCase()
     .replace(/\\(?:textbf|textit|textnormal|texttt|emph|underline)(?=\s*\{)/g, '')
     .replace(/[{}]/g, '').replace(/\\([%&#_$])/g, '$1')
+    .replace(TECHNOLOGY_SPELLINGS, (spelling) => CANONICAL_TECHNOLOGY.get(spelling))
     .replace(/\b[a-z]+\b/g, (word) => NUMBER_WORDS.get(word) || word)
     .replace(/[.!?]+$/, '').trim();
   const cleaned = normalizeTenure(basic)
@@ -276,7 +294,8 @@ function matchesListedSkill(labels, { claim, quote }) {
 }
 
 function knownUserSkill(sources, directive, claim) {
-  const literal = new RegExp(claim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+  const spellings = TECHNOLOGY_NAMES.get(words(claim).join(' ')) || [claim];
+  const literal = technologySpellingPattern(spellings, 'iu');
   return sources.some((source) => {
     if (source.kind !== 'user' || source.id === directive.id) return false;
     const label = literal.exec(source.text)?.[0];

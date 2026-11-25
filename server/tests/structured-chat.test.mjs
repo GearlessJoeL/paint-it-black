@@ -29,6 +29,16 @@ Spreadsheets
 Fictional State College
 \end{document}
 `;
+const INFRASTRUCTURE_MASTER = MASTER
+  .replace('\\begin{document}', String.raw`\newcommand{\resumeSubheading}[4]{\noindent\textbf{#1}\hfill #2\\#3\hfill #4\par}
+\begin{document}`)
+  .replace('\\section{Work Experience}', String.raw`\section{Work Experience}
+\resumeSubheading{Juniper Lab}{2024}{Infrastructure Intern}{Remote}`)
+  .replace('\\item Organized inventory records for the pantry.', String.raw`\item Documented deployment procedures.
+\item Reviewed Linux service logs.
+\item Maintained Linux build runners.`)
+  .replace('Spreadsheets', String.raw`Languages: Python\\
+Infrastructure \& DevOps: Docker, Linux`);
 const FACT = 'I used GIS for two years.';
 const SAVED = 'Built volunteer inventory records for fire safety inspections.';
 const POSTING = {
@@ -173,17 +183,7 @@ test('structured chat uses a prior user fact once, appends a bullet and skills, 
 
 test('a follow-up can add a previously stated role fact to the selected bullet and categorized skills', async (t) => {
   const existingBullet = 'Reviewed Linux service logs.';
-  const master = MASTER
-    .replace('\\begin{document}', String.raw`\newcommand{\resumeSubheading}[4]{\noindent\textbf{#1}\hfill #2\\#3\hfill #4\par}
-\begin{document}`)
-    .replace('\\section{Work Experience}', String.raw`\section{Work Experience}
-\resumeSubheading{Juniper Lab}{2024}{Infrastructure Intern}{Remote}`)
-    .replace('\\item Organized inventory records for the pantry.', String.raw`\item Documented deployment procedures.
-\item Reviewed Linux service logs.
-\item Maintained Linux build runners.`)
-    .replace('Spreadsheets', String.raw`Languages: Python\\
-Infrastructure \& DevOps: Docker, Linux`);
-  const { service, initial, state } = await fixture(t, { master });
+  const { service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
   const base = { ...POSTING, editProtocol: 1, sessionKey: 'fixture-work-and-skills', folderSlug: initial.folderSlug, baseVersion: 1 };
   const statement = 'I use Terraform to initialize different resources';
   state.answer = () => ({ intent: 'clarify', reply: 'Which bullet should include this work?' });
@@ -233,6 +233,41 @@ Infrastructure \& DevOps: Docker, Linux`);
   assert.ok(latex.includes(String.raw`Languages: Python\\`));
   assert.match(latex, /Documented deployment procedures\./);
   assert.match(latex, /Maintained Linux build runners\./);
+});
+
+test('structured chat accepts corrected tool names in a supported role bullet and skills', async (t) => {
+  const { service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  const statement = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB';
+  const message = `At Juniper Lab, ${statement}. Add this to the resume.`;
+  const wording = 'Initialized new Kubernetes resources (pods and sidecars) and Amazon DynamoDB with Terraform.';
+  const skillNames = [['terrafrom', 'Terraform'], ['k8s', 'Kubernetes'], ['dynamoDB', 'Amazon DynamoDB']];
+  state.answer = (context) => {
+    const source = context.sources.find(({ text }) => text === message);
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const skills = context.targets.find(({ operation, text }) => operation === 'add_skills' && text.startsWith('Infrastructure & DevOps:'));
+    assert.ok(source && work && skills);
+    assert.equal(source.roleId, work.roleId);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [
+        { operation: 'append_bullet', targetId: work.id, text: wording, derivedMetric: null,
+          facts: [{ sourceId: source.id, quote: statement, claim: wording }] },
+        { operation: 'add_skills', targetId: skills.id, text: skillNames.map(([, claim]) => claim).join(', '), derivedMetric: null,
+          facts: skillNames.map(([quote, claim]) => ({ sourceId: source.id, quote, claim })) },
+      ],
+    };
+  };
+
+  const updated = await service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-tool-terms',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-tool-use', message });
+  assert.deepEqual(updated.editOutcomes.map(({ status }) => status), ['applied', 'applied'], JSON.stringify(updated.editOutcomes));
+  assert.equal(updated.activeVersion, 2);
+  assert.equal(updated.pageCount, 1);
+  const [latex, pdf] = await Promise.all([fs.readFile(updated.texPath, 'utf8'), fs.readFile(updated.pdfPath)]);
+  assert.ok(latex.includes(`\\item ${wording}`));
+  assert.ok(latex.includes(String.raw`Infrastructure \& DevOps: Docker, Linux, Terraform, Kubernetes, Amazon DynamoDB`));
+  assert.ok(latex.includes('Reviewed Linux service logs.'));
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
 });
 
 test('typed chat edits the underlying draft while saved experience stays local', async (t) => {
