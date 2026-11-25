@@ -7,7 +7,17 @@ import { applyStructuredEdits, describeStructuredEditDocument } from './structur
 
 const TRAILER = '\n% paint-it-black-experience ';
 const segmenter = new Intl.Segmenter('und', { granularity: 'word' });
-const COMMON_WORDS = new Set('and are can for from has have help job our role the their this was were will with work your une des les est pour dans avec qui que los las del para con por una sus'.split(' '));
+const COMMON_WORDS = new Set((
+  'and are can for from has have help job our role the their this was were will with work your ' +
+  'new using used use resources resource also into onto over under within across through while where when what which that these those there here ' +
+  'more most some such only other each every both all any well able make made take give keep good best real time full part high low long ' +
+  'based related including include includes provide provides support supports ensure ensures enable enables deliver delivers ' +
+  'create created build built develop developed working worked strong modern experience skills ability knowledge understanding exposure familiarity proficiency proven ' +
+  'world global millions users user people company companies organization products product solutions solution features feature projects project ' +
+  'systems system services service tools tool code software technical various multiple different several per via custom production scalable reliable end own ' +
+  'teams team platform platforms applications application maintain maintained manage managed improve improved reduce reduced design designed ' +
+  'une des les est pour dans avec qui que los las del para con por una sus'
+).split(' '));
 
 function words(text) {
   return new Set([...segmenter.segment(text.normalize('NFKC').toLowerCase())]
@@ -130,6 +140,10 @@ export function overlayExperience({ entries, masterLatex, latex, companyName, jo
     const slot = previous ? (replaySlots.length === 1 ? replaySlots[0] : null) :
       (slotsMatch && bullets.find(({ id }) => id === target.slotId));
     if (!slot || protectedSlotIds?.has(slot.id) || !preservesJobEvidence(entry.text, relevantEvidence.get(slot.id))) continue;
+    if (!previous) {
+      const slotScore = [...words(plainExperienceText(slot.content))].filter((word) => jobWords.has(word)).length;
+      if (score < slotScore) continue;
+    }
     candidates.push({ entry, slot, score });
   }
   candidates.sort((a, b) => b.score - a.score);

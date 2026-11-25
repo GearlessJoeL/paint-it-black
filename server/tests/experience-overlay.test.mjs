@@ -211,3 +211,43 @@ test('local experience reuse cannot replace the only current bullet with product
   assert.equal(prompts.length, 3);
   assert.equal(await fs.readFile(masterPath, 'utf8'), master);
 });
+
+test('local experience reuse ignores generic filler words and never replaces a more job-relevant role bullet', () => {
+  const role = experienceTargets(MASTER).find((target) => target.organization === 'Harbor Center');
+  const activeBullet = 'Built low-latency LLM workflows grounding agents on live Confluence runbooks and Jira tickets via MCP.';
+  const latex = MASTER.replace('Summarized desk notes.', activeBullet);
+  const unrelatedSaved = {
+    id: 'terraform-chat-entry',
+    source: 'chat',
+    targetKey: role.key,
+    text: 'Initialized new Kubernetes resources (pods/sidecars) and DynamoDB using Terraform.',
+  };
+
+  // Generic JD containing filler words ("new", "resources", "using") but NO Kubernetes/Terraform/DynamoDB:
+  // must NOT score >= 2 on filler words and must NOT overwrite the active LLM/runbooks bullet.
+  const genericJd = 'Develop scalable new cloud software features and resources using modern engineering workflows, LLM latency tuning, and live runbooks.';
+  const genericOverlay = overlayExperience({
+    entries: [unrelatedSaved],
+    masterLatex: latex,
+    latex,
+    companyName: 'Acme Corp',
+    jobDescription: genericJd,
+  });
+  assert.equal(genericOverlay, null);
+
+  // Even when a saved bullet shares 2 real domain terms, it must NOT overwrite an active bullet that matches strictly more domain terms.
+  const lessRelevantSaved = {
+    id: 'less-relevant-entry',
+    source: 'manual',
+    targetKey: role.key,
+    text: 'Deployed latency dashboards and runbooks for backend services.',
+  };
+  const lessRelevantOverlay = overlayExperience({
+    entries: [lessRelevantSaved],
+    masterLatex: latex,
+    latex,
+    companyName: 'Acme Corp',
+    jobDescription: 'Optimize latency, runbooks, and LLM workflows for production.',
+  });
+  assert.equal(lessRelevantOverlay, null);
+});

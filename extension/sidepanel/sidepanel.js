@@ -1545,6 +1545,7 @@ async function showReviewRequestError(msg, response, data, feedback) {
   if (data?.code === 'RESUME_VERSION_CONFLICT') {
     msg.versionConflict = true;
     msg.reviewError = message;
+    void refreshActiveResume();
   } else if (['RESUME_PREVIEW_SUPERSEDED', 'RESUME_TARGET_CHANGED', 'RESUME_CONFIRM_UNAVAILABLE'].includes(data?.code)) {
     msg.reviewUnavailable = true;
     msg.reviewError = message;
@@ -2289,19 +2290,26 @@ function createMessageElement(msg) {
     report.append(impact);
   }
 
-  if (msg.intent === 'error' && msg.reconnect) {
+  if (msg.intent === 'error' && (msg.reconnect || (msg.versionConflict && msg.retryAction))) {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
 
     const retryBtn = document.createElement('button');
     retryBtn.type = 'button';
     retryBtn.className = 'btn btn-secondary btn-xs';
-    retryBtn.textContent = msg.retryAction ? 'Reconnect & Retry' : 'Reconnect';
+    retryBtn.textContent = msg.versionConflict && !msg.reconnect
+      ? 'Retry on latest'
+      : msg.retryAction ? 'Reconnect & Retry' : 'Reconnect';
     retryBtn.addEventListener('click', async () => {
       if (state.activeAbortController) return;
       const sessionToken = state.sessionToken;
-      const ok = await reconnectLocalClients({ silent: Boolean(msg.retryAction) });
-      if (!ok || state.sessionToken !== sessionToken || !msg.retryAction) return;
+      if (msg.reconnect) {
+        const ok = await reconnectLocalClients({ silent: Boolean(msg.retryAction) });
+        if (!ok || state.sessionToken !== sessionToken || !msg.retryAction) return;
+      } else {
+        await refreshActiveResume();
+        if (state.sessionToken !== sessionToken || !msg.retryAction) return;
+      }
       if (msg.retryAction.type === 'generate') {
         await handleOneClickGenerate();
       } else if (msg.retryAction.type === 'chat' && msg.retryAction.text) {
@@ -2668,17 +2676,25 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     if (err.name === 'AbortError') {
       showToast('Cancelled.', 'info');
     } else {
+      const versionConflict = err.code === 'RESUME_VERSION_CONFLICT';
+      const nextRetry = versionConflict && retryAction?.type === 'chat'
+        ? { ...retryAction, baseVersion: undefined }
+        : retryAction;
       state.messages.push({
         role: 'assistant',
         intent: 'error',
         text: err.message,
         errorCode: err.code,
         editOutcomes: err.editOutcomes,
-        ...(reconnect ? { reconnect, retryAction } : {}),
+        ...(reconnect ? { reconnect, retryAction: nextRetry } : {}),
+        ...(versionConflict && nextRetry ? { versionConflict: true, retryAction: nextRetry } : {}),
       });
       renderChatThread();
       await persistActiveSession();
-      if (err.code === 'AUTH_REQUIRED') {
+      if (versionConflict) {
+        state.activeAbortController = null;
+        await refreshActiveResume();
+      } else if (err.code === 'AUTH_REQUIRED') {
         await checkServerHealth({ allowAutoWake: false });
       }
     }
@@ -2733,6 +2749,16 @@ async function handleOneClickGenerate() {
 async function handleChatSubmit(event, retry = null) {
   event.preventDefault();
   if (state.activeAbortController || editorRestriction()) return;
+
+  if (state.lastResult?.resumeId) {
+    try {
+      const saved = await chrome.storage.session.get(RESUME_REVISION_COMMITTED_KEY);
+      const committed = saved[RESUME_REVISION_COMMITTED_KEY];
+      if (committed && applyDraftRevision(committed)) void applyResumeRevisionCommitToSessions(committed).catch(() => {});
+    } catch {
+      // ignore session storage read failure
+    }
+  }
 
   const text = (retry?.text || els.chatInput.value).trim();
   if (!text) return;
