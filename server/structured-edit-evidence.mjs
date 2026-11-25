@@ -6,6 +6,10 @@ const OWNED_FACT = /^(?:my|our)\s+(?:(?:[\p{L}\p{N}.+\-]+\s+){0,8}(?:experience|
 const EDIT_DESTINATION = /\s+(?:to|in|into|under)\s+(?:the\s+|my\s+|our\s+)?(?:professional\s+|technical\s+)?(?:highlights|summary|skills)\b/i;
 const OVERVIEW_DESTINATION = /\s+(?:to|in|into|under)\s+(?:the\s+|my\s+|our\s+)?(?:professional\s+)?(?:highlights|summary)\b/i;
 const ENGLISH_ROLE_SCOPE = /^(?:at|in|for|on)\s+[^,]+,\s*/i;
+const FIRST_PERSON = /^(?:(?:i|we)\s+(?!(?:wanna|will|would|should|must|please|need|wish)\b)|(?:i|we)['’]ve\s+)(?=\p{L})/iu;
+const CONVERSATIONAL_PREFIX = /^(?:(?:yes|sure|actually|also)[,:]?\s+)+/i;
+const CONTINUING_SEPARATOR = /^(?:[.!;。！；][ \t\r\n]*|\r?\n)$/u;
+const PASSIVE_ACTION = /^[\p{L}\p{M}-]+\s+by\b/iu;
 const IMPLICIT_TENURE = /^(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:years?|months?|weeks?)\s+of\s+(?:[\p{L}][\p{L}-]*\s+){1,6}experience\b/iu;
 const REQUIRED_QUALIFICATION = /\b(?:required|preferred|expected)\b|\b(?:the|this) (?:job|role|posting|description)\b/i;
 const CONDITIONAL_SKILLS = /\b(?:unfamiliar with|new to|not sure|(?:when|after) (?:i|we) (?:learn|try|get|start|finish))\b/i;
@@ -94,38 +98,66 @@ function exactSpan(text, snippet) {
   return { start, end };
 }
 
-function sourceClause(text, span) {
+function* clauseSpans(text) {
   let start = 0;
   for (const delimiter of text.matchAll(CLAUSE_BREAK)) {
-    const end = delimiter.index + delimiter[0].length;
-    if (end <= span.start) start = end;
-    else if (delimiter.index >= span.end - 1) return text.slice(start, delimiter.index + 1).trim();
-    else if (end < span.end) return '';
+    yield { start, end: delimiter.index + 1, separator: delimiter[0] };
+    start = delimiter.index + delimiter[0].length;
   }
-  return text.slice(start).trim();
+  if (start < text.length) yield { start, end: text.length, separator: '' };
 }
 
-function userEvidenceText(source, span) {
-  const clause = sourceClause(source, span)
-    .replace(/^(?:(?:yes|sure|actually|also)[,:]?\s+)+/i, '');
+function sourceClause(text, span) {
+  for (const { start, end } of clauseSpans(text)) {
+    if (start <= span.start && span.end <= end) return text.slice(start, end).trim();
+  }
+  return '';
+}
+
+function candidateAction(text) {
+  if (PASSIVE_ACTION.test(text)) return false;
+  const tokens = words(text);
+  return CHINESE_ACTION.test(text) || (tokens.length > 1 && (TOOL_ACTION_VERBS.has(tokens[0]) ||
+    OTHER_ACTION_VERBS.test(tokens[0]) || CLAIM_ACTION.test(tokens.join(' '))));
+}
+
+function classifyUserClause(text, canContinue) {
+  const clause = text.replace(CONVERSATIONAL_PREFIX, '');
   const afterRequest = clause.replace(REQUEST, '');
   const owned = OWNED_FACT.test(afterRequest);
   const statedTenure = afterRequest !== clause && IMPLICIT_TENURE.test(afterRequest) && OVERVIEW_DESTINATION.test(afterRequest);
   // The request can supply a fact as its object. Its rationale is not evidence.
   if (owned || statedTenure) {
     const clauseBody = afterRequest.split(EDIT_DESTINATION, 1)[0];
-    const quote = source.slice(span.start, span.end);
     return !UNSUPPORTED_CONTEXT.test(clauseBody) &&
-      (!statedTenure || (!UNSUPPORTED_CONTEXT.test(source.replace(REQUEST, '')) && !REQUIRED_QUALIFICATION.test(clauseBody))) &&
-      clauseBody.includes(quote) ? clauseBody : '';
+      (!statedTenure || !REQUIRED_QUALIFICATION.test(clauseBody)) ? { context: clauseBody, statedTenure } : null;
   }
-  if (afterRequest !== clause || /[?？]$/.test(clause) || UNSUPPORTED_CONTEXT.test(clause)) return '';
+  if (afterRequest !== clause || /[?？]$/.test(clause) || UNSUPPORTED_CONTEXT.test(clause)) return null;
   const chinese = clause.match(CHINESE_SUBJECT);
-  if (chinese && CHINESE_ACTION.test(clause.slice(chinese[0].length)) &&
-      clause.includes(source.slice(span.start, span.end))) return clause;
+  if (chinese && CHINESE_ACTION.test(clause.slice(chinese[0].length))) return { context: clause, carriesSubject: true };
   const unscoped = clause.replace(ENGLISH_ROLE_SCOPE, '');
-  return /^(?:(?:i|we)\s+(?!(?:wanna|will|would|should|must|please|need|wish)\b)|(?:i|we)['’]ve\s+)\p{L}/iu.test(unscoped) &&
-    unscoped.includes(source.slice(span.start, span.end).replace(ENGLISH_ROLE_SCOPE, '')) ? unscoped : '';
+  const firstPerson = unscoped.match(FIRST_PERSON);
+  if (firstPerson) return { context: unscoped, carriesSubject: candidateAction(unscoped.slice(firstPerson[0].length)) };
+  if (canContinue && unscoped === clause && candidateAction(clause)) {
+    return { context: clause, carriesSubject: true };
+  }
+  return null;
+}
+
+function userEvidencePassages(source, span) {
+  const passages = [];
+  let canContinue = false;
+  for (const { start, end, separator } of clauseSpans(source)) {
+    if (start >= span.end) break;
+    const clause = classifyUserClause(source.slice(start, end).trim(), canContinue);
+    // Carry the subject only through adjacent, independently affirmative clauses from this turn.
+    canContinue = Boolean(clause?.carriesSubject && CONTINUING_SEPARATOR.test(separator) && !/\n\s*\n/.test(separator));
+    if (!clause || end <= span.start || (clause.statedTenure && UNSUPPORTED_CONTEXT.test(source.replace(REQUEST, '')))) continue;
+    const quote = source.slice(Math.max(start, span.start), Math.min(end, span.end)).trim();
+    const proof = quote.replace(CONVERSATIONAL_PREFIX, '').replace(ENGLISH_ROLE_SCOPE, '');
+    if (proof && clause.context.includes(proof)) passages.push({ context: clause.context, proof, quote });
+  }
+  return passages;
 }
 
 function listedSkillClaims(source, span, destinationPattern = PERSONAL_SKILL_DESTINATION) {
@@ -238,6 +270,19 @@ function supportsClaim(context, quote, claim) {
   return fits(quote) && fits(context);
 }
 
+function supportsCitedStatements(passages, claim) {
+  if (passages.some(({ context, proof }) => supportsClaim(context, proof, claim))) return true;
+  const statements = claim.split(/(?<=[.!?;])\s+|(?<=[。！？；])\s*/u).filter(Boolean);
+  if (statements.length < 2 || statements.length > passages.length) return false;
+  let position = 0;
+  for (const statement of statements) {
+    const next = passages.findIndex(({ context, proof }, index) => index >= position && supportsClaim(context, proof, statement));
+    if (next < 0) return false;
+    position = next + 1;
+  }
+  return true;
+}
+
 function toolAction(tokens) {
   let action;
   let tool;
@@ -306,7 +351,7 @@ function knownUserSkill(sources, directive, claim) {
     if (!span) return false;
     const stated = listedSkillClaims(source.text, span);
     if (stated) return matchesListedSkill(stated, { claim, quote: label });
-    const context = userEvidenceText(source.text, span);
+    const context = userEvidencePassages(source.text, span)[0]?.context;
     if (!context || !supportsSkill(context, label, claim)) return false;
     // Something mentioned in the purpose clause of using a different tool is not itself a tool used.
     const usage = context.match(/^(?:(?:i|we)\s+|(?:i|we)['’]ve\s+)?(?:use|uses|used)\s+(.+?)\s+to\s+/i);
@@ -374,23 +419,27 @@ function checkEditEvidence({ facts, sources, targetRoleId, operation, text, deri
         return 'A proposed skill does not match an explicitly stated skill name.';
       }
     } else {
-      const context = user ? userEvidenceText(source.text, quote) : sourceClause(source.text, quote);
-      if (!context || UNSUPPORTED_CONTEXT.test(context)) {
+      const context = user ? '' : sourceClause(source.text, quote);
+      const passages = user ? userEvidencePassages(source.text, quote) :
+        context && !UNSUPPORTED_CONTEXT.test(context) ? [{ context, proof: fact.quote, quote: fact.quote }] : [];
+      if (!passages.length) {
         if (operation !== 'add_skills' || !user || !supportsSkillRequest(source, quote, fact, sources)) {
           return 'The cited wording does not establish an affirmative candidate fact.';
         }
-      } else {
-        const proof = user ? fact.quote.replace(ENGLISH_ROLE_SCOPE, '') : fact.quote;
-        if (operation === 'add_skills') {
-          if (!supportsSkill(context, proof, fact.claim)) return 'A proposed skill is not supported by the cited candidate fact.';
-        } else if (!supportsClaim(context, proof, fact.claim)) {
-          const verified = metricRewrite(derivedMetric, fact);
-          const rewrite = user ? verified?.replace(ENGLISH_ROLE_SCOPE, '') : verified;
-          if (!rewrite || !supportsClaim(context.replace(proof, rewrite), rewrite, fact.claim)) {
-            return 'A proposed claim changes the cited fact, its scope, or its quantities.';
-          }
-          usedDerivation = true;
+      } else if (operation === 'add_skills') {
+        if (!passages.some(({ context, proof }) => supportsSkill(context, proof, fact.claim))) {
+          return 'A proposed skill is not supported by the cited candidate fact.';
         }
+      } else if (!supportsCitedStatements(passages, fact.claim)) {
+        const verified = passages.some(({ context, proof, quote }) => {
+          const computed = metricRewrite(derivedMetric, { ...fact, quote });
+          const rewrite = user ? computed?.replace(CONVERSATIONAL_PREFIX, '').replace(ENGLISH_ROLE_SCOPE, '') : computed;
+          return rewrite && supportsClaim(context.replace(proof, rewrite), rewrite, fact.claim);
+        });
+        if (!verified) {
+          return 'A proposed claim changes the cited fact, its scope, or its quantities.';
+        }
+        usedDerivation = true;
       }
     }
     ranges.push({ ...claim, fact });

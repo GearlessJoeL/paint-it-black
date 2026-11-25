@@ -138,6 +138,44 @@ test('recognizes equivalent technology spellings while preserving the action and
   assert.equal(check('Kubernetes', [chinese], [fact(chinese, 'Kubernetes', 'K8s')], { operation: 'add_skills' }), null);
 });
 
+test('uses a same-message candidate subject for consecutive action statements', () => {
+  const use = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB.';
+  const monitoring = 'monitored image ACR tier provisioning.';
+  const evidence = source('infra', `At Juniper Lab, ${use} ${monitoring} Add this to the resume.`, 'user', 'infra');
+  const one = 'Initialized new Kubernetes resources (pods and sidecars) and DynamoDB using Terraform.';
+  const two = 'Monitored image ACR tier provisioning.';
+  const text = `${one} ${two}`;
+  const options = { operation: 'rewrite_bullet', targetRoleId: 'infra' };
+  assert.equal(check(text, [evidence], [fact(evidence, one, use), fact(evidence, two, monitoring)], options), null);
+  assert.equal(check(text, [evidence], [fact(evidence, text, `${use} ${monitoring}`)], options), null);
+  assert.equal(check(two, [evidence], [fact(evidence, two, `${use} ${monitoring}`)], options), null);
+  assert.ok(check(`${one} ${two.replace('Monitored', 'Managed')}`, [evidence],
+    [fact(evidence, `${one} ${two.replace('Monitored', 'Managed')}`, `${use} ${monitoring}`)], options));
+  assert.ok(check('Initialized new Kubernetes resources and monitored them using Terraform.', [evidence],
+    [fact(evidence, 'Initialized new Kubernetes resources and monitored them using Terraform.', `${use} ${monitoring}`)], options));
+  assert.ok(check(two, [evidence], [fact(evidence, two, monitoring)], { ...options, targetRoleId: 'other' }));
+});
+
+test('does not inherit a candidate subject across questions, layout breaks, instructions or other people', () => {
+  const monitoring = 'monitored image ACR tier provisioning.';
+  const claim = 'Monitored image ACR tier provisioning.';
+  for (const context of [
+    '', 'I used Terraform? ', 'I might have used Terraform. ', 'I never used Terraform. ',
+    'I used Terraform. Add a new skill. ', 'I used Terraform. My manager assigned the task. ',
+    'I used Terraform. My teammate ', 'I used Terraform. At another employer, ',
+    'I used Terraform.\n\n', 'I used Terraform. I read the job posting. ',
+    'I used Terraform. I might have ', 'I used Terraform. I did not ',
+  ]) {
+    const evidence = source('candidate', context + monitoring, 'user');
+    assert.ok(check(claim, [evidence], [fact(evidence, claim, monitoring)]), context);
+  }
+  const earlier = source('earlier', 'I used Terraform.', 'user');
+  const separate = source('separate', monitoring, 'user');
+  assert.ok(check(claim, [earlier, separate], [fact(separate, claim, monitoring)]));
+  const passive = source('passive', 'I deployed services. Monitored by an outside vendor.', 'user');
+  assert.ok(check('Monitored by an outside vendor.', [passive], [fact(passive, 'Monitored by an outside vendor.', 'Monitored by an outside vendor.')]));
+});
+
 test('prevents recombining distinct evidence or borrowing somebody else’s skills', () => {
   const vision = source('research', 'Tested CNN models.', 'resume', 'research');
   const workflows = source('ops', 'Maintained import workflows for 2 years.', 'resume', 'ops');

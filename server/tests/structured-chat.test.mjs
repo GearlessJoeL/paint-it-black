@@ -317,6 +317,49 @@ test('structured chat saves joined work facts as separate sentences when a skill
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
 });
 
+test('structured chat saves a subjectless follow-up statement under the stated role', async (t) => {
+  const { service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  const initialization = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB.';
+  const monitoring = 'monitored image ACR tier provisioning.';
+  const message = `At Juniper Lab, ${initialization} ${monitoring} add this to the resume`;
+  const existing = 'Reviewed Linux service logs.';
+  const initialized = 'Initialized new Kubernetes resources (pods and sidecars) and Amazon DynamoDB with Terraform.';
+  const monitored = 'Monitored image ACR tier provisioning.';
+  const wording = `${existing} ${initialized} ${monitored}`;
+
+  state.answer = (context) => {
+    const work = context.targets.find(({ operation, text }) => operation === 'rewrite_bullet' && text === existing);
+    const resume = context.sources.find(({ id }) => id === `resume:0:${work?.id}`);
+    const user = context.sources.find(({ text }) => text === message);
+    assert.ok(work && resume && user);
+    assert.ok(work.roleId);
+    assert.equal(user.roleId, work.roleId);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'rewrite_bullet', targetId: work.id, text: wording, derivedMetric: null,
+        facts: [
+          { sourceId: resume.id, quote: resume.text, claim: existing },
+          { sourceId: user.id, quote: initialization, claim: initialized },
+          { sourceId: user.id, quote: monitoring, claim: monitored },
+        ],
+      }],
+    };
+  };
+
+  const updated = await service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-role-continuation',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-elliptical-work-facts', message });
+  assert.equal(updated.activeVersion, 2, JSON.stringify(updated.editOutcomes));
+  assert.equal(updated.pageCount, 1);
+  assert.deepEqual(updated.editOutcomes.map(({ status }) => status), ['applied']);
+  const [latex, pdf] = await Promise.all([fs.readFile(updated.texPath, 'utf8'), fs.readFile(updated.pdfPath)]);
+  assert.ok(latex.includes(String.raw`\resumeSubheading{Juniper Lab}{2024}{Infrastructure Intern}{Remote}`));
+  assert.ok(latex.includes(`\\item ${wording}`));
+  assert.match(latex, /Documented deployment procedures\./);
+  assert.match(latex, /Maintained Linux build runners\./);
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+});
+
 test('typed chat edits the underlying draft while saved experience stays local', async (t) => {
   const { service, initial, state } = await fixture(t, { confirmed: SAVED });
   const base = { ...POSTING, editProtocol: 1, sessionKey: 'fixture-local-experience', folderSlug: initial.folderSlug, baseVersion: 1 };
