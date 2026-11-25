@@ -26,6 +26,7 @@ export function hashSnapshot(value) {
 export function issuePendingEditToken(registry, {
   sessionKey,
   resumeId = '',
+  workspace = '',
   folderSlug = '',
   baseVersion = 0,
   masterFilename,
@@ -43,6 +44,7 @@ export function issuePendingEditToken(registry, {
   agentMeta,
 }) {
   if (!registry || typeof sessionKey !== 'string' || !SESSION_KEY.test(sessionKey) ||
+      typeof workspace !== 'string' || !workspace ||
       !Array.isArray(operations) || !operations.length || typeof masterFilename !== 'string') {
     return '';
   }
@@ -58,9 +60,13 @@ export function issuePendingEditToken(registry, {
   const token = randomBytes(24).toString('base64url');
   entries.set(token, {
     sessionKey,
+    workspace,
+    resumeId,
+    masterFilename,
     expiresAt: now + CONFIRM_TTL_MS,
     payload: {
       resumeId,
+      workspace,
       folderSlug,
       baseVersion,
       masterFilename,
@@ -103,8 +109,11 @@ export function peekPendingEdit(registry, body) {
     throw confirmEditUnavailable();
   }
   return {
-    resumeId: entry.payload?.resumeId || entry.result?.resumeId || '',
-    folderSlug: entry.payload?.folderSlug || entry.result?.folderSlug || '',
+    resumeId: entry.resumeId || '',
+    workspace: entry.workspace,
+    masterFilename: entry.masterFilename,
+    folderSlug: entry.payload?.folderSlug || entry.result?.result?.folderSlug || '',
+    isCached: Boolean(entry.result),
   };
 }
 

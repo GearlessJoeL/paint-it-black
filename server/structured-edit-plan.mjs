@@ -252,17 +252,23 @@ export function rejectUncommittedEdits(outcomes, message) {
 }
 
 export function preserveLayoutEdit(original, retry) {
-  if (!retry.latex || retry.latex === original.latex || retry.outcomes.some(({ status }) => status !== 'applied')) return null;
-  const previous = new Map(original.approved.map((entry) => [entry.target.id, entry.step]));
-  for (const { step, target, appliedText } of retry.approved) {
-    const initial = previous.get(target.id);
-    if (!initial) {
+  const base = original?.pending || original;
+  const next = retry?.pending || retry;
+  if (!base?.latex || !next?.latex || next.latex === base.latex ||
+      next.outcomes.some(({ status }) => status !== 'applied' && status !== 'needs_confirm')) {
+    return null;
+  }
+  const previous = new Map(base.approved.map((entry) => [entry.target.id, entry]));
+  for (const { step, target, appliedText } of next.approved) {
+    const initialEntry = previous.get(target.id);
+    if (!initialEntry) {
       const ownSource = `resume:0:${target.id}`;
       if (step.operation !== 'rewrite_bullet' || appliedText.length >= target.text.length ||
           !step.facts.every(({ sourceId }) => sourceId === ownSource) ||
           !equivalentEditClaim(target.text, appliedText)) return null;
       continue;
     }
+    const initial = initialEntry.step;
     const remaining = step.facts.slice();
     for (const fact of initial.facts) {
       const index = remaining.findIndex(({ sourceId, claim }) => sourceId === fact.sourceId && equivalentEditClaim(fact.claim, claim));
@@ -273,7 +279,28 @@ export function preserveLayoutEdit(original, retry) {
     previous.delete(target.id);
   }
   if (previous.size) return null;
-  return { ...retry, outcomes: [...retry.outcomes, ...original.outcomes.filter(({ status }) => status !== 'applied')] };
+  const rejected = base.outcomes.filter(({ status }) => status !== 'applied' && status !== 'needs_confirm');
+  if (!original?.pending) {
+    return { ...next, outcomes: [...next.outcomes, ...rejected] };
+  }
+  const prevReasonByTarget = new Map(base.approved.map((entry) => [entry.target.id, entry.reviewReason]));
+  const outcomes = next.approved.map((entry, idx) => {
+    const baseOutcome = next.outcomes[idx];
+    const message = prevReasonByTarget.get(entry.target.id) || baseOutcome?.message || 'Shortened to fit one page. Ready to apply with your confirmation.';
+    return { ...baseOutcome, status: 'needs_confirm', message };
+  });
+  const allOutcomes = [...outcomes, ...rejected];
+  return {
+    outcomes: allOutcomes,
+    pending: {
+      latex: next.latex,
+      operations: next.approved.map(({ step }) => ({
+        operation: step.operation, targetId: step.targetId, text: step.text,
+      })),
+      approved: next.approved,
+      outcomes: allOutcomes,
+    },
+  };
 }
 
 export function clarificationOutcome(payload, privacy) {

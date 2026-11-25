@@ -1565,6 +1565,7 @@ function appendConfirmEditAction(container, msg) {
     if (button.disabled || state.activeAbortController || editorRestriction()) return;
     const mySessionToken = state.sessionToken;
     const baseUrl = normalizeServerUrl(state.settings.serverUrl);
+    button.dataset.submitting = '1';
     button.disabled = true;
     feedback.textContent = 'Compiling and saving…';
     try {
@@ -1602,6 +1603,8 @@ function appendConfirmEditAction(container, msg) {
     } catch (error) {
       feedback.textContent = error?.message || 'Could not apply the edit. Try again.';
       button.disabled = Boolean(state.activeAbortController || editorRestriction());
+    } finally {
+      delete button.dataset.submitting;
     }
   });
   actions.append(button, feedback);
@@ -1864,8 +1867,8 @@ function setBusy(busy) {
   els.btnRestoreRevision.disabled = busy;
   els.btnClearChat.disabled = busy;
   for (const button of els.revisionBar.querySelectorAll('button')) button.disabled = busy;
-  for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button')) {
-    button.disabled = busy || Boolean(restriction);
+  for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button, .msg-edit-confirm button')) {
+    button.disabled = busy || Boolean(restriction) || button.dataset.submitting === '1';
   }
   els.editorContextNote.textContent = restriction;
   els.editorContextNote.hidden = !restriction;

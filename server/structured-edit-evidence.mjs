@@ -29,7 +29,6 @@ const COORDINATING_GAP = /^\s*[,，、]?\s*(?:and\b|和|及)?\s*$/iu;
 const COORDINATING_PREFIX = /^(?:and\s+|[和及]\s*)/iu;
 const TRAILING_COMMA = /[,，、]$/u;
 const CLAIM_FRAGMENT = /^(?:[<>+=-]?\d|(?:about|approximately|as|at least|by|for|from|in|of|over|roughly|since|to|using|with|duration|years?|months?|weeks?|days?|hours?|minutes?|seconds?)\b|为期|為期|超过|超過|至少|约|約)/iu;
-const COMPLETE_ACTION_FALLBACK = /^[\p{L}\p{M}]{2,}/u;
 const CHINESE_ACTION = /(?:使用|用过|用過|用|开发|開發|设计|設計|负责|負責|担任|擔任|从事|從事|参与|參與|研究|构建|構建|建立|完成|领导|領導|维护|維護|实现|實現|发表|發表|获得|獲得|改善|提高|降低|缩短|縮短|工作|学习|學習|监控|監控|搭建|部署)/u;
 
 const SKILL_LABEL = /^[\p{L}\p{M}\p{N}./+#() -]{1,80}$/u;
@@ -105,6 +104,37 @@ const COMMON_PROPER_STOPWORDS = new Set([
   'increased', 'worked', 'served', 'managed', 'deployed', 'maintained', 'configured', 'automated', 'analyzed',
   'implemented', 'designed', 'integrated', 'migrated', 'provisioned', 'tested', 'validated', 'reviewed',
 ]);
+const EQUIV_FILLER = new Set([
+  'a', 'an', 'the', 'i', 'we', 'my', 'our', 'in', 'on', 'at', 'to', 'for', 'of', 'by', 'with', 'using',
+  'and', 'or', 'that', 'which', 'as', 'into', 'order', 'different', 'various', 'also', 'actually',
+  'primarily', 'mainly', 'experience', 'please', 'add', 'this', 'resume',
+  '我', '们', '們', '的', '了', '着', '过', '過', '把', '将', '將', '并', '並', '与', '與', '和', '曾', '经', '經', '已',
+]);
+const SAFE_VERB_SYNONYMS = new Map([
+  ['authored', 'write'], ['wrote', 'write'], ['write', 'write'], ['writes', 'write'],
+  ['built', 'build'], ['build', 'build'], ['builds', 'build'],
+  ['developed', 'build'], ['develop', 'build'], ['develops', 'build'],
+  ['created', 'create'], ['create', 'create'], ['creates', 'create'],
+  ['working', 'work'], ['worked', 'work'], ['work', 'work'], ['works', 'work'],
+  ['organized', 'organize'], ['organise', 'organize'], ['organised', 'organize'],
+  ['optimized', 'optimize'], ['optimise', 'optimize'], ['optimised', 'optimize'],
+  ['analyzed', 'analyze'], ['analyse', 'analyze'], ['analysed', 'analyze'],
+  ['led', 'lead'], ['lead', 'lead'], ['leads', 'lead'],
+  ['cut', 'reduce'], ['reduced', 'reduce'], ['decreased', 'reduce'],
+  ['made', 'make'], ['did', 'do'], ['ran', 'run'], ['kept', 'keep'],
+  ['about', 'approximately'], ['roughly', 'approximately'],
+  ['without', 'no'], ['zero', 'no'], ['when', 'if'],
+]);
+const RESPONSIBILITY_MODIFIERS = new Set([
+  'assisted', 'helped', 'supported', 'observed', 'shadowed', 'participated',
+  '协', '助', '参', '与', '配', '合', '辅',
+]);
+const COMPRESSION_FILLER = new Set(['primarily', 'mainly', 'experience']);
+const OBJECT_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'with', 'in', 'on', 'at', 'by', 'new', 'more', 'than', 'over',
+  '个', '张', '台', '套', '名', '次', '项', '家', '组', '种', '和', '与', '及',
+]);
+const WORD_TOKEN = /\.[\p{L}\p{N}]+|[\p{L}\p{M}][\p{L}\p{M}\p{N}_-]*(?:\.[\p{L}\p{M}\p{N}_-]+)*(?:\+\+|#)?/gu;
 
 function exactSpan(text, snippet) {
   if (typeof snippet !== 'string' || !snippet.trim() || snippet !== snippet.trim()) return null;
@@ -233,7 +263,7 @@ function normalizeTextForQuantities(value) {
       if (SMALL_NUMBER_WORDS.has(first)) return String(SMALL_NUMBER_WORDS.get(first));
       return String((TENS_WORDS.get(first) || 0) + (second ? (SMALL_NUMBER_WORDS.get(second) || 0) : 0));
     })
-    .replace(/([零〇一二两兩三四五六七八九十]{1,3})(?=\s*(?:年|个月|個月|月|周|週|天|小时|小時|分钟|分鐘|秒))/gu,
+    .replace(/([零〇一二两兩三四五六七八九十]{1,3})(?=\s*(?:年|个月|個月|月|周|週|天|小时|小時|分钟|分鐘|秒|个|张|台|套|名|次|项|家|组|种))/gu,
       (_, amount) => ` ${chineseQuantity(amount)} `)
     .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (number) => number.replaceAll(',', ''))
     .replace(/(?:最多|不超过|不超過)\s*(?=\d)/gu, '<= ')
@@ -249,7 +279,14 @@ function normalizeTextForQuantities(value) {
     .replace(/\bpercent\b/g, '%');
 }
 
-function extractQuantities(text) {
+function stemObjectWord(word) {
+  if (word.endsWith('ies') && word.length > 4) return word.slice(0, -3) + 'y';
+  if (word.endsWith('ses') && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith('s') && !word.endsWith('ss') && word.length > 3) return word.slice(0, -1);
+  return word;
+}
+
+function extractQuantityEntries(text) {
   const visible = normalizeTextForQuantities(text);
   const pattern = /(?<![\p{L}\p{N}.,])([<>]=?|~)?\s*([$€£¥])?([+-]?\d+(?:\.\d+)?)(?:(?:\s*(%|×|x\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|sec\b|minutes?\b|mins?\b|min\b|hours?\b|hrs?\b|hr\b|days?\b|weeks?\b|wks?\b|wk\b|months?\b|mos?\b|mo\b|years?\b|yrs?\b|yr\b|年|个月|個月|月|周|週|天|小时|小時|分钟|分鐘|秒))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/giu;
   const items = [...visible.matchAll(pattern)].map((match) => {
@@ -267,8 +304,22 @@ function extractQuantities(text) {
     const next = items[index + 1];
     const range = next && /^(?:\s+(?:to|and)\s+|\s*[-–—至到]+\s*)$/u.test(visible.slice(item.end, next.start));
     const unit = item.unit || (range ? next.unit : '');
-    return `${item.bound}${item.value}${unit ? ' ' + unit : ''}`;
+    const qty = `${item.bound}${item.value}${unit ? ' ' + unit : ''}`;
+    let objectWords = [];
+    if (!unit) {
+      const stopIndex = Math.min(next ? next.start : visible.length, item.end + 48);
+      const afterSlice = visible.slice(item.end, stopIndex).split(/[,.;!?，。！？；]/, 1)[0];
+      const wordsAfter = (afterSlice.replace(/\p{Script=Han}/gu, ' $& ').match(/[a-z]{2,}|\p{Script=Han}/gu) || [])
+        .filter((w) => !OBJECT_STOPWORDS.has(w))
+        .map(stemObjectWord);
+      objectWords = wordsAfter.slice(0, 3);
+    }
+    return { qty, objectWords };
   });
+}
+
+function extractQuantities(text) {
+  return extractQuantityEntries(text).map(({ qty }) => qty);
 }
 
 function canonicalToken(token) {
@@ -293,8 +344,6 @@ function levenshtein(a, b) {
   }
   return prev[b.length];
 }
-
-const WORD_TOKEN = /\.[\p{L}\p{N}]+|[\p{L}\p{M}][\p{L}\p{M}\p{N}_-]*(?:\.[\p{L}\p{M}\p{N}_-]+)*(?:\+\+|#)?/gu;
 
 function tokenizeWords(text) {
   return String(text ?? '').normalize('NFKC')
@@ -351,21 +400,111 @@ function unseenHighSignalTerms(sourceText, claimText) {
   return [...new Set(unseen)];
 }
 
+function stemEquivToken(token) {
+  const lower = canonicalToken(token);
+  if (SAFE_VERB_SYNONYMS.has(lower)) return SAFE_VERB_SYNONYMS.get(lower);
+  if (HAN.test(lower)) return lower;
+  if (lower.length > 5 && lower.endsWith('ied')) return lower.slice(0, -3) + 'y';
+  if (lower.length > 4 && lower.endsWith('ed')) return lower.slice(0, -2);
+  if (lower.length > 5 && lower.endsWith('ing')) return lower.slice(0, -3);
+  if (lower.length > 4 && lower.endsWith('es')) return lower.slice(0, -2);
+  if (lower.length > 3 && lower.endsWith('s') && !lower.endsWith('ss')) return lower.slice(0, -1);
+  return lower;
+}
+
+function equivalenceTokens(text, { stripRolePrefix = false, preserveCompressionScope = false } = {}) {
+  let cleaned = normalizeTextForQuantities(text);
+  if (stripRolePrefix) {
+    cleaned = cleaned
+      .replace(/^(?:(?:yes|sure|actually|also)[,:]?\s+)+/i, '')
+      .replace(/^(?:at|in|for|on)\s+[^,:]+,\s*/i, '')
+      .replace(/^[\p{L}\p{N} &.'-]{2,40}:\s*/u, '');
+  }
+  // Normalize "used <tool> to <verb> ..." -> "<tool> <verb> ..." so tool-action recasting is symmetric.
+  cleaned = cleaned.replace(/^(?:(?:i|we)\s+)?used?\s+(.+?)\s+to\s+([a-z]{3,})\b/i, '$1 $2');
+  const rawTokens = tokenizeWords(cleaned).map((t) => canonicalToken(t));
+  const tokens = [];
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    const token = rawTokens[i];
+    if (EQUIV_FILLER.has(token) && !(preserveCompressionScope && COMPRESSION_FILLER.has(token))) continue;
+    if (CLOUD_VENDOR_PREFIXES.has(token) && rawTokens[i + 1] && TECH_ALIASES.has(rawTokens[i + 1])) {
+      continue;
+    }
+    tokens.push(stemEquivToken(token));
+  }
+  return tokens;
+}
+
+function equivTokenMatches(token, candidates) {
+  return candidates.some((cand) => cand === token ||
+    (cand.length >= 4 && token.length >= 4 && (cand.startsWith(token) || token.startsWith(cand))) ||
+    (cand.length >= 5 && token.length >= 5 && levenshtein(cand, token) <= 2));
+}
+
+function isProvablyEquivalentClaim(context, quote, claim, sourceKind = 'user') {
+  if (HAN.test(quote) !== HAN.test(claim)) return false;
+  const combinedSource = `${context} ${quote}`;
+  if (unseenHighSignalTerms(combinedSource, claim).length > 0) return false;
+
+  const quoteTokens = equivalenceTokens(quote, { stripRolePrefix: true });
+  const sourceTokens = equivalenceTokens(combinedSource, { stripRolePrefix: true });
+  const claimTokens = equivalenceTokens(claim);
+  if (!claimTokens.length || !quoteTokens.length) return false;
+
+  // Responsibility/collaboration modifiers in the source must never be dropped in auto-apply.
+  for (const mod of RESPONSIBILITY_MODIFIERS) {
+    const stemmedMod = stemEquivToken(mod);
+    if (sourceTokens.some((t) => t === stemmedMod || t === mod) &&
+        !claimTokens.some((t) => t === stemmedMod || t === mod)) {
+      return false;
+    }
+  }
+
+  // Every content token in claim must be grounded in source.
+  if (claimTokens.some((t) => !equivTokenMatches(t, sourceTokens))) return false;
+  // For user sources, require full bidirectional token preservation so omitted context/modifiers trigger review.
+  // For existing resume bullets, allow trimming trailing prepositional phrases when the core verb/terms remain intact.
+  if (sourceKind !== 'resume') {
+    if (quoteTokens.some((t) => !equivTokenMatches(t, claimTokens))) return false;
+  } else {
+    if (!equivTokenMatches(quoteTokens[0], claimTokens)) return false;
+    const dropped = quoteTokens.filter((t) => !equivTokenMatches(t, claimTokens));
+    if (dropped.some((t) => /^\d/.test(t)) || (dropped.length > 0 && /\b(?:and|or|but|while)\b/i.test(quote))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
   const combinedSource = `${context} ${quote}`;
-  const sourceQuantities = new Set(extractQuantities(combinedSource));
+  const sourceEntries = extractQuantityEntries(combinedSource);
+  const sourceQuantities = new Set(sourceEntries.map(({ qty }) => qty));
   let rewrittenQuote = null;
   let usedDerivation = false;
   if (derivedMetric) {
     rewrittenQuote = metricRewrite(derivedMetric, fact);
     if (rewrittenQuote) {
-      for (const q of extractQuantities(rewrittenQuote)) sourceQuantities.add(q);
+      for (const entry of extractQuantityEntries(rewrittenQuote)) {
+        sourceEntries.push(entry);
+        sourceQuantities.add(entry.qty);
+      }
     }
   }
-  const claimQuantities = extractQuantities(claim);
-  for (const qty of claimQuantities) {
+  const claimEntries = extractQuantityEntries(claim);
+  for (const { qty, objectWords } of claimEntries) {
     if (!sourceQuantities.has(qty)) {
       return { ok: false, usedDerivation: false };
+    }
+    if (objectWords.length) {
+      const matchingSourceEntries = sourceEntries.filter((entry) => entry.qty === qty);
+      const headNoun = objectWords.findLast((w) => !TECH_ALIASES.has(w)) || objectWords.at(-1);
+      const paired = matchingSourceEntries.some((entry) =>
+        entry.objectWords.length === 0 ||
+        entry.objectWords.some((sw) => sw === headNoun || (sw.length >= 4 && headNoun.length >= 4 && (sw.startsWith(headNoun) || headNoun.startsWith(sw)))));
+      if (!paired) {
+        return { ok: false, usedDerivation: false };
+      }
     }
     if (rewrittenQuote && extractQuantities(rewrittenQuote).includes(qty) &&
         !extractQuantities(combinedSource).includes(qty)) {
@@ -488,9 +627,15 @@ export function equivalentEditClaim(original, revised) {
   const left = String(original ?? '').trim();
   const right = String(revised ?? '').trim();
   if (!left || !right) return false;
-  const qLeft = extractQuantities(left).sort();
-  const qRight = extractQuantities(right).sort();
-  if (qLeft.length !== qRight.length || qLeft.some((q, i) => q !== qRight[i])) return false;
+  if (HAN.test(left) !== HAN.test(right)) return false;
+
+  const qLeft = extractQuantityEntries(left);
+  const qRight = extractQuantityEntries(right);
+  if (qLeft.length !== qRight.length) return false;
+  const sortEntries = (entries) => entries.map((e) => `${e.qty}:${e.objectWords.join(' ')}`).sort();
+  const sLeft = sortEntries(qLeft);
+  const sRight = sortEntries(qRight);
+  if (sLeft.some((entry, i) => entry !== sRight[i])) return false;
 
   const scopeLeft = new Set([...left.matchAll(EVIDENCE_SCOPE)].map(([m]) => m.toLowerCase()));
   const scopeRight = new Set([...right.matchAll(EVIDENCE_SCOPE)].map(([m]) => m.toLowerCase()));
@@ -501,20 +646,14 @@ export function equivalentEditClaim(original, revised) {
   for (const w of SCOPE_WORDS) {
     if (leftWords.includes(w) !== rightWords.includes(w)) return false;
   }
-  if (unseenHighSignalTerms(left, right).length > 0) return false;
+  if (unseenHighSignalTerms(left, right).length > 0 || unseenHighSignalTerms(right, left).length > 0) return false;
 
-  const leftTokens = leftWords.map(canonicalToken);
-  const rightTokens = rightWords.map(canonicalToken);
-  if (leftTokens.join(' ') === rightTokens.join(' ')) return true;
-
-  // Ensure the primary action verb wasn't swapped for an unrelated verb.
-  const firstRight = rightTokens[0];
-  const firstLeft = leftTokens[0];
-  if (firstRight && firstLeft && firstRight !== firstLeft && firstRight !== 'used') {
-    if (!leftTokens.some((t) => t === firstRight || (t.length >= 4 && firstRight.startsWith(t.slice(0, 4))))) {
-      return false;
-    }
-  }
+  const leftTokens = equivalenceTokens(left, { preserveCompressionScope: true });
+  const rightTokens = equivalenceTokens(right, { preserveCompressionScope: true });
+  if (!leftTokens.length || !rightTokens.length) return false;
+  // Bidirectional token preservation prevents one-page compression from dropping facts/clauses.
+  if (leftTokens.some((t) => !equivTokenMatches(t, rightTokens))) return false;
+  if (rightTokens.some((t) => !equivTokenMatches(t, leftTokens))) return false;
   return true;
 }
 
@@ -594,16 +733,8 @@ function checkEditEvidence({
           const unseen = unseenHighSignalTerms(`${combinedContext} ${fact.quote}`, fact.claim);
           if (unseen.length) {
             reviewReasons.push(`Introduced standardized or inferred terms (${unseen.slice(0, 3).join(', ')}) — review before applying.`);
-          } else {
-            const sourceNouns = new Set(tokenizeWords(`${combinedContext} ${fact.quote}`).map((w) => w.toLowerCase()));
-            const claimContent = tokenizeWords(fact.claim)
-              .map((w) => w.toLowerCase())
-              .filter((w) => /^[a-z]{4,}$/.test(w) && !COMMON_PROPER_STOPWORDS.has(w));
-            const missingContent = claimContent.filter((w) => !sourceNouns.has(w) &&
-              ![...sourceNouns].some((s) => s.length >= 4 && (s.startsWith(w.slice(0, 4)) || w.startsWith(s.slice(0, 4)))));
-            if (claimContent.length >= 3 && missingContent.length / claimContent.length > 0.6) {
-              reviewReasons.push('Substantially reworded wording — review before applying.');
-            }
+          } else if (!numericCheck.usedDerivation && !isProvablyEquivalentClaim(combinedContext, fact.quote, fact.claim, source.kind)) {
+            reviewReasons.push('Reworded or condensed phrasing — review wording before applying.');
           }
         }
       }

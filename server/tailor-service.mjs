@@ -1522,29 +1522,119 @@ export class TailorService {
       ? resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload, privacy })
       : null;
     if (editPlan?.pending) {
+      const workspace = await fs.realpath(resumeRepoDir).catch(() => path.resolve(resumeRepoDir));
       const pendingCompany = String(
         (input.companyManual && input.companyName) || payload.companyName || companyHint || 'Company',
       ).trim();
       const pendingTitle = String(
         (input.jobTitleManual && input.jobTitle) || payload.jobTitle || jobTitleHint || 'Role',
       ).trim();
+      const stagingDir = hasDraft
+        ? await resolveLocalDraftDirectory(resumeRepoDir, folderSlug)
+        : await fs.mkdtemp(path.join(os.tmpdir(), 'paint-it-black-confirm-'));
+      const checkPendingOnePage = async (candidateLatex) => {
+        const result = await this.#withCompiledDraft({
+          jobId,
+          targetDir: stagingDir,
+          texPath: path.join(stagingDir, 'resume.tex'),
+          tailoredLatex: candidateLatex,
+          masterLatex,
+          jobDescription,
+          userEvidence: userMessage,
+          privacy,
+          allowRepair: false,
+          experience: hasDraft ? { masterPath, previous: previousExperience } : { masterPath },
+          signal,
+          emit,
+        }, async (compiled) => {
+          if (compiled.compileResult.logSummary.hasSevereOverfull) {
+            throw resumePageOverflow(compiled.compileResult.logSummary);
+          }
+          return compiled;
+        });
+        return result;
+      };
+
+      let fittedPending = editPlan;
+      try {
+        if (!hasDraft) {
+          const repoEntries = await fs.readdir(resumeRepoDir, { withFileTypes: true }).catch(() => []);
+          await Promise.all(repoEntries
+            .filter((entry) => entry.isFile() && !/\.(?:tex|pdf|log|aux|out)$/i.test(entry.name))
+            .map((entry) => fs.copyFile(path.join(resumeRepoDir, entry.name), path.join(stagingDir, entry.name)).catch(() => {})));
+        }
+        let overflow;
+        try {
+          await checkPendingOnePage(fittedPending.pending.latex);
+        } catch (error) {
+          if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
+          overflow = error.layout;
+          fittedPending = null;
+          if (this.config.maxRepairAttempts > 0) {
+            emit('stage', { jobId, step: 'repair', progress: 78, message: 'Shortening verified edits to fit one page…' });
+            const repair = await this.#invokeAgent({
+              agent, sessionKey, apiConfig, signal, emit, jobId,
+              model: input.model || '', effort: input.effort || '',
+              fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
+              prompt: buildStructuredChatPrompt({
+                ...structuredPromptOptions,
+                layoutRetry: { ...overflow, approved: editPlan.pending.approved.map(({ step }) => step) },
+              }),
+            }).catch(() => null);
+            signal?.throwIfAborted();
+            const retryPayload = repair?.data;
+            if (retryPayload?.intent === 'edit') {
+              const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy });
+              const candidatePlan = preserveLayoutEdit(editPlan, retry);
+              if (candidatePlan?.pending) {
+                try {
+                  await checkPendingOnePage(candidatePlan.pending.latex);
+                  fittedPending = candidatePlan;
+                } catch (retryError) {
+                  if (retryError.code !== 'RESUME_PAGE_OVERFLOW') throw retryError;
+                }
+              }
+            }
+          }
+        }
+      } finally {
+        if (!hasDraft) await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      }
+
+      if (!fittedPending?.pending) {
+        const reason = 'The verified edits need more room to fit on one page. Add feedback about what to shorten and try again.';
+        return emitChat('clarify', reason, [{
+          operation: 'edit', target: 'Resume', status: 'needs_clarification', kind: 'layout',
+          choices: [
+            { label: 'Shorten the additions', text: 'Keep the requested facts and placement from my previous edit. Use shorter wording to fit them on one page.' },
+            { label: 'Choose a bullet to shorten', text: 'Keep the requested additions. To fit them on one page, shorten this existing bullet: ' },
+          ],
+        }, ...rejectUncommittedEdits(editPlan.outcomes, reason)]);
+      }
+
+      const fittedPayload = {
+        ...payload,
+        baseRevision: prepared.context.revision,
+        operations: fittedPending.pending.approved.map(({ step }) => step),
+      };
       const confirmToken = issuePendingEditToken(this.registry, {
         sessionKey: input.sessionKey,
         resumeId: input.resumeId || '',
+        workspace,
         folderSlug,
         baseVersion,
         masterFilename,
         masterHash: hashSnapshot(masterSource),
         draftHash: hashSnapshot(currentDraft),
-        operations: editPlan.pending.operations,
-        outcomes: editPlan.pending.outcomes,
+        operations: fittedPending.pending.operations,
+        outcomes: fittedPending.pending.outcomes,
         userMessage,
         companyName: pendingCompany,
         jobTitle: pendingTitle,
         sourceUrl,
         jobDescription,
         prepared,
-        payload,
+        payload: fittedPayload,
         agentMeta: {
           agentId: agent.id,
           agentLabel: agent.label,
@@ -1553,12 +1643,12 @@ export class TailorService {
         },
       });
       if (!confirmToken) {
-        return emitChat('clarify', 'Could not prepare edit preview. Confirm your session and try again.', editPlan.pending.outcomes);
+        return emitChat('clarify', 'Could not prepare edit preview. Confirm your session and try again.', fittedPending.pending.outcomes);
       }
       return emitChat(
         'confirm',
         'Review the formatted wording below and click Apply to update your resume.',
-        editPlan.pending.outcomes,
+        fittedPending.pending.outcomes,
         { confirmToken },
       );
     }

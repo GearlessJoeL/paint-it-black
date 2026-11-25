@@ -163,7 +163,7 @@ test('accepts subjectless casual statements and technical phrasing while rejecti
   const options = { operation: 'rewrite_bullet', targetRoleId: 'infra' };
   assert.equal(check(text, [evidence], [fact(evidence, one, use), fact(evidence, two, monitoring)], options), null);
   assert.equal(check(text, [evidence], [fact(evidence, text, `${use} ${monitoring}`)], options), null);
-  assert.equal(check(two, [evidence], [fact(evidence, two, `${use} ${monitoring}`)], options), null);
+  assert.equal(evaluate(two, [evidence], [fact(evidence, two, `${use} ${monitoring}`)], options).status, 'needs_confirm');
   assert.equal(evaluate(two, [evidence], [fact(evidence, two, monitoring)], { ...options, targetRoleId: 'other' }).status, 'rejected');
 
   // Standalone subjectless casual note & normal technical phrases containing "no"/"without"/"if" are accepted.
@@ -196,6 +196,8 @@ test('prevents recombining distinct evidence or borrowing somebody else’s skil
   const workflows = source('ops', 'Maintained import workflows for 2 years.', 'resume', 'ops');
   const recombined = 'Tested CNN models for 2 years.';
   assert.equal(evaluate(recombined, [vision, workflows], [fact(vision, recombined)]).status, 'rejected');
+  const compound = source('compound', 'Tested CNN models and maintained import workflows for 2 years.');
+  assert.equal(evaluate(recombined, [compound], [fact(compound, recombined)]).status, 'needs_confirm');
   const mentor = source('mentor', 'My mentor used Docker in production.');
   assert.equal(evaluate('Used Docker in production.', [mentor], [fact(mentor, 'Used Docker in production.', 'used Docker in production')]).status, 'rejected');
   const project = source('project', 'I developed tests for OCR.', 'user', 'research');
@@ -381,4 +383,24 @@ test('verifies derived percentages against one cited same-unit range and its dir
   assert.ok(check(text, [mixed], [fact(mixed, text)], {
     derivedMetric: { ...derivedMetric, sourceId: mixed.id, quote: 'from 12 minutes to 8 seconds', unit: 'seconds' },
   }));
+});
+
+test('prevents responsibility escalation, quantity-object swaps, and dropped-fact compression', () => {
+  const enAssist = source('assist-en', 'Assisted engineers managing Kubernetes deployments.', 'user', 'infra');
+  const enEscalated = 'Managed Kubernetes deployments.';
+  assert.equal(evaluate(enEscalated, [enAssist], [fact(enAssist, enEscalated)], { targetRoleId: 'infra' }).status, 'needs_confirm');
+
+  const zhAssist = source('assist-zh', '协助负责 Kubernetes 部署的工程师。', 'user', 'infra');
+  const zhEscalated = '负责 Kubernetes 部署。';
+  assert.equal(evaluate(zhEscalated, [zhAssist], [fact(zhAssist, zhEscalated)], { targetRoleId: 'infra' }).status, 'needs_confirm');
+
+  const counts = source('counts', 'Managed 2 clusters and 5 tables.', 'user', 'infra');
+  assert.equal(evaluate('Managed 2 clusters and 5 tables.', [counts], [fact(counts, 'Managed 2 clusters and 5 tables.')], { targetRoleId: 'infra' }).status, 'approved');
+  assert.equal(evaluate('Managed 5 clusters and 2 tables.', [counts], [fact(counts, 'Managed 5 clusters and 2 tables.')], { targetRoleId: 'infra' }).status, 'rejected');
+
+  const zhCounts = source('zh-counts', '管理 2 个集群和 5 张表。', 'user', 'infra');
+  assert.equal(evaluate('管理 5 个集群和 2 张表。', [zhCounts], [fact(zhCounts, '管理 5 个集群和 2 张表。')], { targetRoleId: 'infra' }).status, 'rejected');
+
+  assert.equal(equivalentEditClaim('Maintained Terraform deployments and participated in on-call rotation.', 'Maintained Terraform deployments.'), false);
+  assert.equal(equivalentEditClaim('维护 Terraform 部署并参与值班。', '维护 Terraform 部署。'), false);
 });

@@ -8,6 +8,7 @@ import { AgentRegistry } from '../agents/registry.mjs';
 import { createCompanionServer } from '../index.mjs';
 import { ExperienceLibrary } from '../experience-library.mjs';
 import { createResumePrivacy } from '../resume-privacy.mjs';
+import { resumeItemId } from '../resume-workspaces.mjs';
 import { saveChatExperience } from '../structured-edit-experiences.mjs';
 import { prepareStructuredEdit } from '../structured-edit-plan.mjs';
 
@@ -657,4 +658,120 @@ test('casual technical phrasing auto-applies while cross-language or needs_revie
   const latestTex = await fs.readFile(confirmed.result.texPath, 'utf8');
   assert.ok(latestTex.includes(`\\item ${casualClaim}`));
   assert.ok(latestTex.includes(`\\item ${enClaim}`));
+});
+
+test('confirm tokens bind strictly to their workspace on both first apply and cached retry', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-confirm-workspaces-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const workspaceA = path.join(root, 'ws-a');
+  const workspaceB = path.join(root, 'ws-b');
+  const dataDir = path.join(root, 'data');
+  await Promise.all([fs.mkdir(workspaceA), fs.mkdir(workspaceB)]);
+  await Promise.all([
+    fs.writeFile(path.join(workspaceA, 'resume.tex'), INFRASTRUCTURE_MASTER),
+    fs.writeFile(path.join(workspaceB, 'resume.tex'), INFRASTRUCTURE_MASTER),
+  ]);
+
+  const state = { answer: null };
+  const registry = new AgentRegistry().register({
+    id: 'fixture', label: 'Fixture',
+    async runStructuredPrompt({ prompt, schema }) {
+      if (!schema.properties.operations) {
+        return { data: { companyName: POSTING.companyName, jobTitle: POSTING.jobTitle,
+          slots: [{ id: 'B1', latex: 'Prepared documentation for a volunteer program.' }] } };
+      }
+      return { data: await state.answer(contextFrom(prompt)) };
+    },
+  });
+
+  const initialConfig = { resumeRepoDir: workspaceA, dataDir, maxRepairAttempts: 0 };
+  const { server, service, config } = createCompanionServer({ config: initialConfig, registry });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const sessionKey = 'fixture-ws-binding-01';
+  const initialA = await service.runTailorJob(POSTING);
+  const confirmReq = (body) => fetch(baseUrl + '/api/chat/confirm-edit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+
+  const issueConfirmInA = async (msgId, text) => {
+    state.answer = (context) => {
+      const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+      const user = context.sources.find(({ text: s }) => s === text);
+      return {
+        intent: 'edit', baseRevision: context.revision,
+        operations: [{
+          operation: 'append_bullet', targetId: work.id, text: 'Provisioned Kubernetes clusters using Terraform.',
+          derivedMetric: null, riskLevel: 'needs_review', reviewReason: 'Review wording.',
+          facts: [{ sourceId: user.id, quote: text, claim: 'Provisioned Kubernetes clusters using Terraform.' }],
+        }],
+      };
+    };
+    return service.runChatTurn({
+      ...POSTING, editProtocol: 1, sessionKey, folderSlug: initialA.folderSlug,
+      baseVersion: 1, messageId: msgId, message: text,
+    });
+  };
+
+  // Case 1: Switching active workspace before confirm must reject with 409 rather than writing into workspace B.
+  const firstPending = await issueConfirmInA('fixture-ws-001', '在 Juniper Lab 用 Terraform 搭了集群');
+  assert.equal(firstPending.intent, 'confirm');
+  config.resumeRepoDir = workspaceB;
+  const switchedFirst = await confirmReq({ token: firstPending.confirmToken, sessionKey });
+  assert.equal(switchedFirst.status, 409);
+  assert.equal(await fs.readdir(workspaceB).then((files) => files.includes('tailored')), false);
+
+  // Case 2: Confirm succeeds in workspace A; retrying after switching to workspace B still returns workspace A's draft URL.
+  config.resumeRepoDir = workspaceA;
+  const secondPending = await issueConfirmInA('fixture-ws-002', '在 Juniper Lab 用 Terraform 搭了第二个集群');
+  const okFirst = await confirmReq({ token: secondPending.confirmToken, sessionKey });
+  assert.equal(okFirst.status, 200);
+  const firstBody = await okFirst.json();
+  const realA = await fs.realpath(workspaceA);
+  const expectedResumeId = resumeItemId('draft', realA, initialA.folderSlug);
+  assert.equal(firstBody.result.resumeId, expectedResumeId);
+
+  config.resumeRepoDir = workspaceB;
+  const retriedAfterSwitch = await confirmReq({ token: secondPending.confirmToken, sessionKey });
+  assert.equal(retriedAfterSwitch.status, 200);
+  const retryBody = await retriedAfterSwitch.json();
+  assert.equal(retryBody.result.resumeId, expectedResumeId);
+  assert.equal(retryBody.result.downloadUrl, `/api/resumes/${expectedResumeId}/pdf`);
+});
+
+test('needs_confirm edits fit on one page before emitting the confirm card', async (t) => {
+  const master = INFRASTRUCTURE_MASTER.replace('\\begin{document}', '\\setlength{\\textheight}{5.8in}\n\\begin{document}');
+  const { service, initial, state } = await fixture(t, { master, maxRepairAttempts: 1 });
+  const zhPrompt = '在 Juniper Lab 用 Terraform 搭了 k8s 资源';
+  const verbose = `Provisioned ${'also '.repeat(500)}Kubernetes resources using Terraform.`;
+  const concise = 'Provisioned Kubernetes resources using Terraform.';
+  state.answer = (context, prompt) => {
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const user = context.sources.find(({ text }) => text === zhPrompt);
+    const text = /One-page layout retry/.test(prompt) ? concise : verbose;
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'append_bullet', targetId: work.id, text, derivedMetric: null,
+        riskLevel: 'needs_review', reviewReason: '已将中文描述转为英文，请确认。',
+        facts: [{ sourceId: user.id, quote: zhPrompt, claim: text }],
+      }],
+    };
+  };
+
+  const pending = await service.runChatTurn({
+    ...POSTING, editProtocol: 1, sessionKey: 'fixture-confirm-fit-01',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-fit-001', message: zhPrompt,
+  });
+  assert.equal(pending.intent, 'confirm');
+  assert.ok(pending.confirmToken);
+  assert.equal(pending.editOutcomes[0].text, concise);
+  const applied = await service.confirmStructuredEdit({ token: pending.confirmToken, sessionKey: 'fixture-confirm-fit-01' });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.result.pageCount, 1);
+  assert.equal(applied.result.activeVersion, 2);
 });
