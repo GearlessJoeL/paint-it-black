@@ -582,3 +582,79 @@ test('clarification and intervening changes leave the latest archive revision un
   assert.equal(await fs.readFile(initial.texPath, 'utf8'), changed);
   assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
 });
+
+test('casual technical phrasing auto-applies while cross-language or needs_review edits confirm via one-click endpoint without extra LLM calls', async (t) => {
+  const { server, service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const sessionKey = 'fixture-confirm-session-01';
+  const base = { ...POSTING, editProtocol: 1, sessionKey, folderSlug: initial.folderSlug, baseVersion: 1 };
+
+  // 1. Casual fragment with technical "without"/"no" phrasing auto-applies immediately.
+  const casualMsg = 'Juniper Lab: built redis cache without manual intervention, no downtime if pods restart';
+  const casualClaim = 'Built Redis cache with zero manual intervention and no downtime when pods restart.';
+  state.answer = (context) => {
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const user = context.sources.find(({ text }) => text === casualMsg);
+    assert.ok(work && user);
+    assert.equal(user.roleId, work.roleId);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'append_bullet', targetId: work.id, text: casualClaim, derivedMetric: null,
+        riskLevel: 'low', reviewReason: '',
+        facts: [{ sourceId: user.id, quote: casualMsg, claim: casualClaim }],
+      }],
+    };
+  };
+  const v2 = await service.runChatTurn({ ...base, messageId: 'fixture-casual-001', message: casualMsg });
+  assert.equal(v2.activeVersion, 2);
+  assert.equal(v2.editOutcomes[0].status, 'applied');
+
+  // 2. Cross-language Chinese prompt -> English bullet triggers yellow-light confirmToken, confirmed via POST /api/chat/confirm-edit.
+  const zhMsg = '在 Juniper Lab 用 Terraform 搭了 k8s 集群';
+  const enClaim = 'Provisioned Kubernetes clusters using Terraform.';
+  state.answer = (context) => {
+    const work = context.targets.find(({ operation, label }) => operation === 'append_bullet' && label.includes('Juniper Lab'));
+    const user = context.sources.find(({ text }) => text === zhMsg);
+    assert.ok(work && user);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [{
+        operation: 'append_bullet', targetId: work.id, text: enClaim, derivedMetric: null,
+        riskLevel: 'needs_review', reviewReason: '已将中文描述规范化为英文简历句式，请确认后应用。',
+        facts: [{ sourceId: user.id, quote: zhMsg, claim: enClaim }],
+      }],
+    };
+  };
+  const pending = await service.runChatTurn({ ...base, baseVersion: 2, messageId: 'fixture-zh-002', message: zhMsg });
+  assert.equal(pending.intent, 'confirm');
+  assert.ok(pending.confirmToken);
+  assert.equal(pending.editOutcomes[0].status, 'needs_confirm');
+  assert.equal((await service.listRevisions(initial.folderSlug)).length, 2);
+
+  const callsBeforeConfirm = state.calls;
+  const confirmReq = (body) => fetch(baseUrl + '/api/chat/confirm-edit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await confirmReq({ token: pending.confirmToken, sessionKey: 'wrong-session-99' })).status, 409);
+  const confirmedRes = await confirmReq({ token: pending.confirmToken, sessionKey });
+  assert.equal(confirmedRes.status, 200);
+  const confirmed = await confirmedRes.json();
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.result.activeVersion, 3);
+  assert.equal(confirmed.result.editOutcomes[0].status, 'applied');
+  assert.equal(state.calls, callsBeforeConfirm);
+
+  // Idempotent duplicate click does not re-invoke the model or fail.
+  const duplicateRes = await confirmReq({ token: pending.confirmToken, sessionKey });
+  assert.equal(duplicateRes.status, 200);
+  assert.equal((await duplicateRes.json()).result.activeVersion, 3);
+  const latestTex = await fs.readFile(confirmed.result.texPath, 'utf8');
+  assert.ok(latestTex.includes(`\\item ${casualClaim}`));
+  assert.ok(latestTex.includes(`\\item ${enClaim}`));
+});
