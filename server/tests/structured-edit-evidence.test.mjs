@@ -115,6 +115,29 @@ test('combines an existing role bullet and an explicitly volunteered tool fact a
   assert.ok(check('Analyzed logs using Python.', [qualified], [fact(qualified, 'Analyzed logs using Python.')]));
 });
 
+test('recognizes equivalent technology spellings while preserving the action and exact evidence quote', () => {
+  const quote = 'I used terrafrom to initialize new k8s resources (pods/sidecars) and dynamoDB';
+  const evidence = source('tool-use', `At a fictional lab, ${quote}. Add this to the resume.`, 'user', 'lab');
+  const options = { operation: 'append_bullet', targetRoleId: 'lab' };
+  const claim = 'Initialized new Kubernetes resources (pods and sidecars) and Amazon DynamoDB using Terraform.';
+  assert.equal(check(claim, [evidence], [fact(evidence, claim, quote)], options), null);
+  const equivalent = 'Used Terraform to initialize new Kubernetes resources (pods and sidecars) and AWS DynamoDB.';
+  assert.equal(check(equivalent, [evidence], [fact(evidence, equivalent, quote)], options), null);
+  assert.ok(check(claim, [evidence], [fact(evidence, claim, quote.replace('terrafrom', 'Terraform'))], options));
+  for (const changed of [claim.replace('Kubernetes', 'Amazon EKS'), claim.replace('Terraform', 'OpenTofu'),
+    claim.replace('Initialized', 'Deployed'), claim.replace('Amazon DynamoDB', 'Amazon DynamoDB tables'),
+    claim.replace('new Kubernetes', '10 production Kubernetes')]) {
+    assert.ok(check(changed, [evidence], [fact(evidence, changed, quote)], options), changed);
+  }
+  for (const [label, literal] of [['Terraform', 'terrafrom'], ['Kubernetes', 'k8s'], ['AWS DynamoDB', 'dynamoDB']]) {
+    assert.equal(check(label, [evidence], [fact(evidence, label, literal)], { operation: 'add_skills' }), null);
+  }
+  const related = source('related', 'I used k8s.io.', 'user');
+  assert.ok(check('Kubernetes', [related], [fact(related, 'Kubernetes', 'k8s.io')], { operation: 'add_skills' }));
+  const chinese = source('chinese', '我使用K8s维护服务。', 'user');
+  assert.equal(check('Kubernetes', [chinese], [fact(chinese, 'Kubernetes', 'K8s')], { operation: 'add_skills' }), null);
+});
+
 test('prevents recombining distinct evidence or borrowing somebody else’s skills', () => {
   const vision = source('research', 'Tested CNN models.', 'resume', 'research');
   const workflows = source('ops', 'Maintained import workflows for 2 years.', 'resume', 'ops');
@@ -225,6 +248,9 @@ test('uses a prior affirmative fact when a follow-up cites only the categorized 
   const negated = { ...current, text: `I do not know Pulumi. Please ${instruction}.` };
   assert.ok(check('Pulumi', [prior, negated], [fact(negated, 'Pulumi', instruction)], opts));
   assert.ok(check('Expert Pulumi', [prior, current], [fact(current, 'Expert Pulumi', instruction)], opts));
+  const mistaken = source('earlier-typo', 'I used terrafrom to initialize resources.', 'user');
+  const edit = source('next-turn', 'Add Terraform to Infrastructure & DevOps skills.', 'user');
+  assert.equal(check('Terraform', [mistaken, edit], [fact(edit, 'Terraform', edit.text)], opts), null);
 });
 
 test('accepts affirmative Chinese facts and preserves literal quantities and bound', () => {
