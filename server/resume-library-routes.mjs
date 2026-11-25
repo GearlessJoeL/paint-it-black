@@ -7,7 +7,7 @@ import { ResumeLibrary } from './resume-library.mjs';
 import { createResumeEditor, RESUME_EDITOR_ORIGIN } from './resume-editor.mjs';
 import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mjs';
 import { resumeItemId } from './resume-workspaces.mjs';
-import { peekPendingEdit } from './structured-edit-confirm.mjs';
+import { discardPendingEdit, peekPendingEdit } from './structured-edit-confirm.mjs';
 import { TailorService } from './tailor-service.mjs';
 
 const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|delete|pdf|tex)$/;
@@ -382,24 +382,26 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     });
   }
 
-  async function confirmPendingEdit(body, options = {}) {
-    const pending = peekPendingEdit(service.registry, body);
-    return withWorkspaceLock(pending.workspace, async () => {
-      if (!pending.isCached) {
-        if (pending.resumeId) {
-          const item = await library.lookup(pending.resumeId);
-          if (!item?.canLoad || !['draft', 'master'].includes(item.kind) ||
-              item.workspace !== pending.workspace || item.masterFilename !== pending.masterFilename) {
-            fail(409, 'The selected resume source changed or is unavailable. Send your edit request again.');
-          }
-        } else {
-          const activeWorkspace = await fs.realpath(config.resumeRepoDir).catch(() => path.resolve(config.resumeRepoDir));
-          if (activeWorkspace !== pending.workspace ||
-              (config.resumeMasterFilename && config.resumeMasterFilename !== pending.masterFilename)) {
-            fail(409, 'The active resume workspace or master changed. Send your edit request again.');
-          }
-        }
+  async function assertPendingBinding(pending) {
+    if (pending.resumeId) {
+      const item = await library.lookup(pending.resumeId);
+      if (!item?.canLoad || !['draft', 'master'].includes(item.kind) ||
+          item.workspace !== pending.workspace || item.masterFilename !== pending.masterFilename) {
+        fail(409, 'The selected resume source changed or is unavailable. Send your edit request again.');
       }
+      return;
+    }
+    const activeWorkspace = await fs.realpath(config.resumeRepoDir).catch(() => path.resolve(config.resumeRepoDir));
+    if (activeWorkspace !== pending.workspace ||
+        (config.resumeMasterFilename && config.resumeMasterFilename !== pending.masterFilename)) {
+      fail(409, 'The active resume workspace or master changed. Send your edit request again.');
+    }
+  }
+
+  async function confirmPendingEdit(body, options = {}) {
+    const pending = peekPendingEdit(service.registry, body, { mode: 'confirm' });
+    return withWorkspaceLock(pending.workspace, async () => {
+      if (!pending.isCached) await assertPendingBinding(pending);
       const tailor = await scopedService(pending.workspace);
       const response = await tailor.confirmStructuredEdit(body, options);
       if (response?.ok && response.result) {
@@ -415,7 +417,20 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     });
   }
 
-  return { handle, runJob, confirmPendingEdit, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
+  async function previewPendingEdit(body, options = {}) {
+    const pending = peekPendingEdit(service.registry, body, { mode: 'preview' });
+    return withWorkspaceLock(pending.workspace, async () => {
+      await assertPendingBinding(pending);
+      const tailor = await scopedService(pending.workspace);
+      return tailor.previewStructuredEdit(body, options);
+    });
+  }
+
+  function discardPendingEditRoute(body) {
+    return discardPendingEdit(service.registry, body);
+  }
+
+  return { handle, runJob, confirmPendingEdit, previewPendingEdit, discardPendingEdit: discardPendingEditRoute, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
     importResume: (body) => exclusive(() => importResume(body)),
     restoreRevision: (slug, version) => exclusive(() => service.restoreRevision(slug, version)) };
 }

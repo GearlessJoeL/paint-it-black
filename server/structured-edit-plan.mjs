@@ -75,14 +75,44 @@ function matchingRole(text, targets) {
   return roles.size === 1 ? [...roles][0] : null;
 }
 
+function normalizeForDedup(value) {
+  return String(value || '').normalize('NFKC').toLowerCase()
+    .replace(/\s+/g, ' ').replace(/[.!?。！？]+$/u, '').trim();
+}
+
+function summarizeSourceQuotes(facts, privacy) {
+  const quotes = [];
+  const seen = new Set();
+  for (const fact of Array.isArray(facts) ? facts : []) {
+    const q = typeof fact?.quote === 'string' ? fact.quote.trim() : '';
+    if (!q || seen.has(q)) continue;
+    seen.add(q);
+    quotes.push(q);
+  }
+  return privacy.sanitizeText(quotes.join(' ')).slice(0, 400);
+}
+
 export function prepareStructuredEdit({ tex, masterTex, revisionId, userTurns, privacy }) {
   const document = describeStructuredEditDocument(tex, { revisionId });
   // Match aliases locally against complete headings before redacting anything.
-  const sources = userTurns.map((turn) => ({
+  const rawUserSources = userTurns.map((turn) => ({
     ...turn,
     text: privacy.sanitizeText(turn.text),
     roleId: matchingRole(turn.text, document.targets),
   }));
+  // Follow-up turns (e.g. factual corrections like "actually it was 5 tables and 2 clusters")
+  // can inherit the thread's unambiguous role when earlier turns established exactly one role.
+  const explicitRoles = new Set();
+  const sources = rawUserSources.map((source) => {
+    if (source.roleId) {
+      explicitRoles.add(source.roleId);
+      return source;
+    }
+    if (explicitRoles.size === 1) {
+      return { ...source, roleId: [...explicitRoles][0] };
+    }
+    return source;
+  });
   const documents = [document];
   if (masterTex !== tex) documents.push(describeStructuredEditDocument(masterTex, { revisionId: 'master' }));
   for (const [index, source] of documents.entries()) {
@@ -167,25 +197,56 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       outcomes.push(outcome(operation, label, 'rejected', 'This template could not safely apply the proposed change.'));
       continue;
     }
+    if (operation === 'append_bullet') {
+      const candidateKey = normalizeForDedup(appliedText);
+      const duplicate = document.targets.find((existing) =>
+        existing.operation === 'rewrite_bullet' &&
+        (target.roleId ? existing.roleId === target.roleId : !existing.roleId && existing.section === target.section) &&
+        normalizeForDedup(existing.text) === candidateKey);
+      if (duplicate) {
+        const existingText = privacy.sanitizeText(duplicate.text);
+        outcomes.push({
+          ...outcome(operation, label, 'needs_clarification', 'This bullet is already in this role. Rewrite the existing bullet instead?'),
+          kind: 'duplicate',
+          text: existingText,
+          choices: [{
+            label: 'Rewrite existing bullet',
+            text: `Rewrite my existing ${label} bullet ("${existingText}") instead: `,
+          }],
+        });
+        continue;
+      }
+    }
     usedTargets.add(target.id);
     const isPendingReview = !confirmed && verified.status === 'needs_confirm';
     if (isPendingReview) needsConfirm = true;
+    const operationId = `op-${outcomes.length}`;
+    const sourceQuote = summarizeSourceQuotes(verified.facts, privacy);
+    const originalText = operation === 'rewrite_bullet' ? privacy.sanitizeText(target.text) : '';
     approved.push({
+      operationId,
       step: { ...step, text: verified.text, facts: verified.facts },
       target,
       appliedText,
+      sourceQuote,
+      originalText,
       reviewReason: isPendingReview ? verified.reviewReason : '',
       outcomeIndex: outcomes.length,
     });
     outcomes.push({
       ...outcome(operation, label, isPendingReview ? 'needs_confirm' : 'applied',
         isPendingReview ? verified.reviewReason : 'Applied to this version.'),
+      operationId,
+      targetId: target.id,
       text: privacy.sanitizeText(appliedText),
+      ...(sourceQuote && { sourceQuote }),
+      ...(originalText && { originalText }),
+      ...(isPendingReview && { selected: true }),
     });
   }
   if (!approved.length) return { outcomes };
-  const editOperations = approved.map(({ step }) => ({
-    operation: step.operation, targetId: step.targetId, text: step.text,
+  const editOperations = approved.map(({ operationId, step }) => ({
+    operationId, operation: step.operation, targetId: step.targetId, text: step.text,
   }));
   let latex;
   try {
@@ -197,7 +258,7 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
     return { latex, outcomes, approved };
   }
   const pendingOutcomes = outcomes.map((entry) => entry.status === 'applied'
-    ? { ...entry, status: 'needs_confirm', message: 'Ready to apply with your confirmation.' }
+    ? { ...entry, status: 'needs_confirm', message: 'Ready to apply with your confirmation.', selected: true }
     : entry);
   return {
     outcomes: pendingOutcomes,
@@ -291,20 +352,161 @@ export function preserveLayoutEdit(original, retry) {
     const baseOutcome = next.outcomes[idx];
     const message = entry.reviewReason || prevReasonByTarget.get(entry.target.id) || baseOutcome?.message ||
       'Shortened to fit one page. Ready to apply with your confirmation.';
-    return { ...baseOutcome, status: 'needs_confirm', message };
+    return { ...baseOutcome, status: 'needs_confirm', message, selected: true };
   });
   const allOutcomes = [...outcomes, ...rejected];
   return {
     outcomes: allOutcomes,
     pending: {
       latex: next.latex,
-      operations: next.approved.map(({ step }) => ({
-        operation: step.operation, targetId: step.targetId, text: step.text,
+      operations: next.approved.map(({ operationId, step }) => ({
+        operationId, operation: step.operation, targetId: step.targetId, text: step.text,
       })),
       approved: next.approved,
       outcomes: allOutcomes,
     },
   };
+}
+
+const VERBATIM_DIRECTIVE = /\b(?:verbatim|exact(?:ly)?|word[- ]for[- ]word|keep\s+(?:this|the)\s+(?:exact|original)\s+(?:wording|sentence|phrase))\b|保留(?:这句|该句|原话)|原样保留|不要改这句/iu;
+
+const LOCAL_TIGHTEN_RULES = [
+  [/\bin order to\b/gi, 'to'],
+  [/\bas well as\b/gi, 'and'],
+  [/\bapproximately\b/gi, 'about'],
+  [/\butilizing\b/gi, 'using'],
+  [/\butilized\b/gi, 'used'],
+  [/\butilize\b/gi, 'use'],
+  [/\bAmazon DynamoDB\b/g, 'DynamoDB'],
+  [/\bAWS DynamoDB\b/g, 'DynamoDB'],
+  [/\bAmazon Web Services\b/g, 'AWS'],
+  [/\bGoogle Cloud Platform\b/g, 'GCP'],
+  [/\bKubernetes\b/g, 'K8s'],
+  [/\bPostgreSQL\b/g, 'Postgres'],
+  [/\bcontinuous integration(?:\s+and\s+|\/)continuous deployment\b/gi, 'CI/CD'],
+  [/\bapplication programming interfaces?\b/gi, 'APIs'],
+  [/\b(?:various|successfully|effectively)\s+/gi, ''],
+];
+
+export function tightenTextLocally(text) {
+  const original = String(text || '').trim();
+  if (!original) return original;
+  let next = original;
+  for (const [pattern, replacement] of LOCAL_TIGHTEN_RULES) {
+    const candidate = next.replace(pattern, replacement)
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s+([,.;:])/g, '$1')
+      .trim();
+    if (candidate.length < next.length && equivalentEditClaim(original, candidate)) {
+      next = candidate;
+    }
+  }
+  return next;
+}
+
+export function tightenPlanForOnePage({ tex, revisionId, plan, userMessage = '', privacy }) {
+  if (VERBATIM_DIRECTIVE.test(String(userMessage || ''))) return null;
+  const base = plan?.pending || plan;
+  if (!base?.approved?.length) return null;
+  let changed = false;
+  const nextApproved = base.approved.map((entry) => {
+    if (entry.step.operation === 'add_skills') return entry;
+    const tightened = tightenTextLocally(entry.step.text);
+    if (tightened === entry.step.text) return entry;
+    changed = true;
+    return {
+      ...entry,
+      step: { ...entry.step, text: tightened },
+      appliedText: tightened,
+      reviewReason: entry.reviewReason || 'Shortened phrasing locally to fit one page — review and apply.',
+    };
+  });
+  if (!changed) return null;
+  const operations = nextApproved.map(({ operationId, step }) => ({
+    operationId, operation: step.operation, targetId: step.targetId, text: step.text,
+  }));
+  let rendered;
+  try {
+    rendered = applyStructuredEdits(tex, { revisionId, operations });
+  } catch {
+    return null;
+  }
+  const byOpId = new Map(nextApproved.map((entry, idx) => [entry.operationId, { entry, renderedText: rendered.applied[idx]?.text || entry.appliedText }]));
+  const updatedApproved = nextApproved.map((entry, idx) => ({
+    ...entry,
+    appliedText: rendered.applied[idx]?.text || entry.appliedText,
+  }));
+  const updatedOutcomes = (base.outcomes || []).map((item) => {
+    const match = item.operationId ? byOpId.get(item.operationId) : null;
+    if (!match) return item;
+    return {
+      ...item,
+      status: 'needs_confirm',
+      text: privacy.sanitizeText(match.renderedText),
+      message: match.entry.reviewReason || 'Shortened phrasing locally to fit one page — review and apply.',
+      selected: true,
+    };
+  });
+  return {
+    outcomes: updatedOutcomes,
+    pending: {
+      latex: rendered.latex,
+      operations,
+      approved: updatedApproved,
+      outcomes: updatedOutcomes,
+    },
+  };
+}
+
+export function buildShortenTargets(document, usedTargetIds, privacy, limit = 8) {
+  const used = usedTargetIds instanceof Set ? usedTargetIds : new Set(usedTargetIds || []);
+  return (document?.targets || [])
+    .filter((target) => target.operation === 'rewrite_bullet' && !used.has(target.id) && target.text.length >= 40)
+    .sort((a, b) => b.text.length - a.text.length)
+    .slice(0, limit)
+    .map((target) => ({
+      targetId: target.id,
+      section: target.section,
+      roleId: target.roleId || null,
+      label: privacy.sanitizeText([target.section, roleLabel(target.role)].filter(Boolean).join(' · ')),
+      text: privacy.sanitizeText(target.text),
+    }));
+}
+
+export function remapTargetOnDocument(document, oldTarget, originalText = '') {
+  if (!document?.targets?.length || !oldTarget) return null;
+  const exact = document.targets.find((t) => t.id === oldTarget.id && t.operation === oldTarget.operation);
+  if (exact) return exact;
+  const sameOp = document.targets.filter((t) => t.operation === oldTarget.operation && t.section === oldTarget.section);
+  if (oldTarget.operation === 'append_bullet') {
+    if (oldTarget.roleId) {
+      const byRole = sameOp.find((t) => t.roleId === oldTarget.roleId);
+      if (byRole) return byRole;
+    }
+    const org = normalizeLabel(oldTarget.role?.organization || '');
+    if (org) {
+      const byOrg = sameOp.find((t) => normalizeLabel(t.role?.organization || '') === org);
+      if (byOrg) return byOrg;
+    }
+    return !oldTarget.roleId ? sameOp.find((t) => !t.roleId) || null : null;
+  }
+  if (oldTarget.operation === 'add_skills') {
+    const key = normalizeForDedup(originalText || oldTarget.text || '');
+    if (key) {
+      const byText = sameOp.find((t) => normalizeForDedup(t.text) === key);
+      if (byText) return byText;
+    }
+    return sameOp.length === 1 ? sameOp[0] : null;
+  }
+  if (oldTarget.operation === 'rewrite_bullet') {
+    const key = normalizeForDedup(originalText || oldTarget.text || '');
+    const pool = oldTarget.roleId ? sameOp.filter((t) => t.roleId === oldTarget.roleId) : sameOp;
+    const byText = pool.find((t) => normalizeForDedup(t.text) === key);
+    if (byText) return byText;
+    const anyByText = sameOp.find((t) => normalizeForDedup(t.text) === key);
+    if (anyByText) return anyByText;
+  }
+  return null;
 }
 
 export function clarificationOutcome(payload, privacy) {
