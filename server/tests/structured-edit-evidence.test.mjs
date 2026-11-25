@@ -92,6 +92,29 @@ test('recognizes a present-tense labeled statement without accepting dependent c
   assert.ok(check(`${first}; For two years.`, [tooling, fragments], [fact(tooling, first), fact(fragments, 'For two years.')]));
 });
 
+test('combines an existing role bullet and an explicitly volunteered tool fact as independent statements', () => {
+  const original = source('role-bullet', 'Deployed an internal reporting service.', 'resume', 'operations');
+  const usage = 'I use Pulumi to initialize different resources';
+  const user = source('earlier-turn', `At Fictional Studio, ${usage}, add this fact into the resume.`, 'user', 'operations');
+  const options = { targetRoleId: 'operations', operation: 'rewrite_bullet' };
+  for (const wording of ['Used Pulumi to initialize resources', 'Initialized resources using Pulumi',
+    'Initialized various resources with Pulumi']) {
+    const text = `${original.text} ${wording}.`;
+    assert.equal(check(text, [original, user], [fact(original, original.text), fact(user, wording, usage)], options), null);
+    assert.ok(check(text, [original, user], [fact(original, original.text), fact(user, wording, usage)],
+      { ...options, targetRoleId: 'other-role' }));
+  }
+  for (const wording of ['Initialized 10 resources using Pulumi', 'Initialized production resources using Pulumi',
+    'Initialized PostgreSQL databases using Pulumi', 'Initialized resources using Terraform',
+    'Migrated resources using Pulumi', 'Deployed an internal reporting service using Pulumi']) {
+    assert.ok(check(wording, [original, user], [fact(user, wording, usage)], options), wording);
+  }
+  const qualified = source('lab', 'I use Python to analyze logs in a test environment.', 'user');
+  const faithful = 'Analyzed logs in a test environment using Python.';
+  assert.equal(check(faithful, [qualified], [fact(qualified, faithful)]), null);
+  assert.ok(check('Analyzed logs using Python.', [qualified], [fact(qualified, 'Analyzed logs using Python.')]));
+});
+
 test('prevents recombining distinct evidence or borrowing somebody else’s skills', () => {
   const vision = source('research', 'Tested CNN models.', 'resume', 'research');
   const workflows = source('ops', 'Maintained import workflows for 2 years.', 'resume', 'ops');
@@ -184,6 +207,24 @@ test('explicit positive skill lists authorize only the exact named skills', () =
   }
   const wrongSource = source('posting', 'Add OCR to my Technical Skills.', 'posting');
   assert.ok(check('OCR', [wrongSource], [fact(wrongSource, 'OCR', 'OCR')], opts));
+});
+
+test('uses a prior affirmative fact when a follow-up cites only the categorized skill instruction', () => {
+  const prior = source('earlier-turn', 'At Fictional Studio, I use pulumi to initialize resources.', 'user', 'operations');
+  const instruction = 'add Pulumi to Infrastructure & DevOps skills';
+  const current = source('follow-up', `Add Pulumi to my second work bullet and ${instruction}.`, 'user');
+  const opts = { operation: 'add_skills' };
+  assert.equal(check('Pulumi', [prior], [fact(prior, 'Pulumi', 'pulumi')], opts), null);
+  assert.equal(check('Pulumi', [prior, current], [fact(current, 'Pulumi', instruction)], opts), null);
+  assert.ok(check('Pulumi', [current], [fact(current, 'Pulumi', instruction)], opts));
+  for (const statement of ['I want to use Pulumi.', 'I never used Pulumi.', 'My mentor used Pulumi.',
+    'I used PulumiHelper.', 'I used Python to inspect examples from Pulumi documentation.']) {
+    const unsupported = { ...prior, text: statement };
+    assert.ok(check('Pulumi', [unsupported, current], [fact(current, 'Pulumi', instruction)], opts), statement);
+  }
+  const negated = { ...current, text: `I do not know Pulumi. Please ${instruction}.` };
+  assert.ok(check('Pulumi', [prior, negated], [fact(negated, 'Pulumi', instruction)], opts));
+  assert.ok(check('Expert Pulumi', [prior, current], [fact(current, 'Expert Pulumi', instruction)], opts));
 });
 
 test('accepts affirmative Chinese facts and preserves literal quantities and bound', () => {

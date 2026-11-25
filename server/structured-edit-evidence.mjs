@@ -18,6 +18,7 @@ const CLAIM_FRAGMENT = /^(?:[<>+=-]?\d|(?:about|approximately|as|at least|by|for
 const SKILL_LABEL = /^[\p{L}\p{M}\p{N}./+#() -]{1,80}$/u;
 const SKILL_QUALIFIER = /\b(?:all|required|desired|preferred|skills?|tools?|qualifications?|required by|from|advanced|basic|beginner|expert|senior|junior|proficiency|level|years?|months?|weeks?)\b/i;
 const PERSONAL_SKILL_DESTINATION = /^(.+?)\s+(?:to|in|into|under)\s+(?:my|our)\s+(?:technical\s+)?skills(?:\s+section)?[.!]?$/i;
+const NAMED_SKILL_DESTINATION = /^(.+?)\s+(?:to|in|into|under)\s+(?:the\s+)?(?:[\p{L}\p{N}&/+ -]{1,80}\s+)?skills(?:\s+(?:section|list))?[.!]?$/iu;
 const PERSONAL_SKILLS = /^(?:my|our)\s+(?:technical\s+)?skills\s*(?::|\b(?:are|include)\b)\s*/i;
 const SKILL_USAGE = /^(?:used|using|applied|practiced|tested|implemented|developed|deployed|maintained|researched|taught|worked (?:as|with|on|in)|experience (?:with|in|using)|proficiency in|proficient in|trained in|learned)\b/;
 const SKILL_LIST = /^\s*(?:technical skills|skills|languages|programming languages|tools|frameworks|libraries|databases|platforms)\s*:/i;
@@ -30,7 +31,18 @@ const WORD_ALIASES = new Map([
   ['decreased', 'reduced'], ['cut', 'reduced'], ['assisted', 'helped'],
   ['working', 'worked'], ['cnns', 'cnn'], ['apis', 'api'],
   ['about', 'approximately'], ['roughly', 'approximately'],
+  ['use', 'used'], ['uses', 'used'],
 ]);
+const TOOL_ACTIONS = new Map([
+  ['analyze', 'analyzed'], ['automate', 'automated'], ['configure', 'configured'],
+  ['deploy', 'deployed'], ['design', 'designed'], ['develop', 'developed'],
+  ['generate', 'generated'], ['implement', 'implemented'], ['initialize', 'initialized'],
+  ['integrate', 'integrated'], ['maintain', 'maintained'], ['migrate', 'migrated'],
+  ['monitor', 'monitored'], ['process', 'processed'], ['provision', 'provisioned'],
+  ['test', 'tested'], ['validate', 'validated'],
+]);
+const TOOL_ACTION_VERBS = new Set(TOOL_ACTIONS.values());
+const OTHER_ACTION_VERBS = /^(?:audited|collaborated|debugged|diagnosed|inspected|investigated|operated|performed|remediated|resolved|reviewed|secured|supervised|troubleshot)$/;
 const NUMBER_WORDS = new Map([
   ['zero', '0'], ['one', '1'], ['two', '2'], ['three', '3'], ['four', '4'], ['five', '5'],
   ['six', '6'], ['seven', '7'], ['eight', '8'], ['nine', '9'], ['ten', '10'],
@@ -96,10 +108,10 @@ function userEvidenceText(source, span) {
     unscoped.includes(source.slice(span.start, span.end).replace(ENGLISH_ROLE_SCOPE, '')) ? unscoped : '';
 }
 
-function listedSkillClaims(source, span) {
+function listedSkillClaims(source, span, destinationPattern = PERSONAL_SKILL_DESTINATION) {
   const clause = sourceClause(source, span);
   const request = clause.match(REQUEST);
-  const destination = request && PERSONAL_SKILL_DESTINATION.exec(clause.slice(request[0].length));
+  const destination = request && destinationPattern.exec(clause.slice(request[0].length));
   const reported = clause.match(PERSONAL_SKILLS);
   if (destination && OWNED_FACT.test(destination[1])) return null;
   const text = destination?.[1] || (reported && clause.slice(reported[0].length).replace(/[.!]$/, ''));
@@ -199,16 +211,47 @@ function supportsClaim(context, quote, claim) {
       const tokens = words(version);
       // Keep the full statement's subject and relationships. Only the
       // explicitly recognized check/detail adjunct can be pruned from the middle.
-      return claimWords.every((word, index) => tokens[index] === word);
+      return claimWords.every((word, index) => tokens[index] === word) || sameToolAction(tokens, claimWords);
     });
   };
   return fits(quote) && fits(context);
 }
 
+function toolAction(tokens) {
+  let action;
+  let tool;
+  let object;
+  if (tokens[0] === 'used') {
+    const purpose = tokens.indexOf('to', 2);
+    if (purpose < 0) return null;
+    action = TOOL_ACTIONS.get(tokens[purpose + 1]);
+    tool = tokens.slice(1, purpose);
+    object = tokens.slice(purpose + 2);
+  } else {
+    const instrument = tokens.findLastIndex((word) => word === 'using' || word === 'with');
+    if (!TOOL_ACTION_VERBS.has(tokens[0]) || instrument < 2) return null;
+    action = tokens[0];
+    tool = tokens.slice(instrument + 1);
+    object = tokens.slice(1, instrument);
+  }
+  // Omit an unquantified adjective while preserving the action, object, and all concrete details.
+  if (object[0] === 'different' || object[0] === 'various') object.shift();
+  return action && tool.length && object.length ? [action, tool.join(' '), object.join(' ')] : null;
+}
+
+function sameToolAction(source, claim) {
+  if (source[0] !== 'used') return false;
+  const supported = toolAction(source);
+  const proposed = toolAction(claim);
+  return Boolean(supported && proposed && proposed.every((part, index) => part === supported[index]));
+}
+
 function completeClaim(claim) {
   const action = claim.replace(/\\(?:textbf|textit|emph)\s*\{([^{}]+)\}/g, '$1')
     .replace(/^[\p{L}][\p{L}\p{M}\p{N} /&()+-]{0,60}:\s*/u, '');
-  return CLAIM_ACTION.test(words(action).join(' ')) || CHINESE_ACTION.test(action.replace(CHINESE_SUBJECT, ''));
+  const tokens = words(action);
+  return CLAIM_ACTION.test(tokens.join(' ')) || TOOL_ACTION_VERBS.has(tokens[0]) || OTHER_ACTION_VERBS.test(tokens[0]) ||
+    CHINESE_ACTION.test(action.replace(CHINESE_SUBJECT, ''));
 }
 
 function supportsSkill(context, quote, claim) {
@@ -224,6 +267,34 @@ function supportsSkill(context, quote, claim) {
   // A mere mention by a mentor, employer, or job posting is not personal use.
   return !/\b(?:colleagues?|mentors?|coworkers?|everyone else|other people|watched|read about|looking to learn)\b/i.test(context) &&
     (SKILL_USAGE.test(affirmative.join(' ')) || CHINESE_ACTION.test(context.replace(CHINESE_SUBJECT, '')));
+}
+
+function matchesListedSkill(labels, { claim, quote }) {
+  const name = words(claim).join(' ');
+  return SKILL_LABEL.test(claim) && name &&
+    labels.some((label) => words(label).join(' ') === name && exactSpan(quote, label));
+}
+
+function knownUserSkill(sources, directive, claim) {
+  const literal = new RegExp(claim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+  return sources.some((source) => {
+    if (source.kind !== 'user' || source.id === directive.id) return false;
+    const label = literal.exec(source.text)?.[0];
+    const span = exactSpan(source.text, label);
+    if (!span) return false;
+    const stated = listedSkillClaims(source.text, span);
+    if (stated) return matchesListedSkill(stated, { claim, quote: label });
+    const context = userEvidenceText(source.text, span);
+    if (!context || !supportsSkill(context, label, claim)) return false;
+    // Something mentioned in the purpose clause of using a different tool is not itself a tool used.
+    const usage = context.match(/^(?:(?:i|we)\s+|(?:i|we)['’]ve\s+)?(?:use|uses|used)\s+(.+?)\s+to\s+/i);
+    return !usage || Boolean(exactSpan(usage[1], label));
+  });
+}
+
+function supportsSkillRequest(source, span, fact, sources) {
+  const labels = listedSkillClaims(source.text, span, NAMED_SKILL_DESTINATION);
+  return Boolean(labels && matchesListedSkill(labels, fact) && knownUserSkill(sources, source, fact.claim));
 }
 
 function metricRewrite(metric, fact) {
@@ -277,24 +348,27 @@ export function validateEditEvidence({ facts, sources, targetRoleId, operation, 
     const user = source.kind === 'user';
     const listed = operation === 'add_skills' && user ? listedSkillClaims(source.text, quote) : null;
     if (listed) {
-      const name = words(fact.claim).join(' ');
-      if (!SKILL_LABEL.test(fact.claim) || !name ||
-          !listed.some((label) => words(label).join(' ') === name && exactSpan(fact.quote, label))) {
+      if (!matchesListedSkill(listed, fact)) {
         return 'A proposed skill does not match an explicitly stated skill name.';
       }
     } else {
       const context = user ? userEvidenceText(source.text, quote) : sourceClause(source.text, quote);
-      if (!context || UNSUPPORTED_CONTEXT.test(context)) return 'The cited wording does not establish an affirmative candidate fact.';
-      const proof = user ? fact.quote.replace(ENGLISH_ROLE_SCOPE, '') : fact.quote;
-      if (operation === 'add_skills') {
-        if (!supportsSkill(context, proof, fact.claim)) return 'A proposed skill is not supported by the cited candidate fact.';
-      } else if (!supportsClaim(context, proof, fact.claim)) {
-        const verified = metricRewrite(derivedMetric, fact);
-        const rewrite = user ? verified?.replace(ENGLISH_ROLE_SCOPE, '') : verified;
-        if (!rewrite || !supportsClaim(context.replace(proof, rewrite), rewrite, fact.claim)) {
-          return 'A proposed claim changes the cited fact, its scope, or its quantities.';
+      if (!context || UNSUPPORTED_CONTEXT.test(context)) {
+        if (operation !== 'add_skills' || !user || !supportsSkillRequest(source, quote, fact, sources)) {
+          return 'The cited wording does not establish an affirmative candidate fact.';
         }
-        usedDerivation = true;
+      } else {
+        const proof = user ? fact.quote.replace(ENGLISH_ROLE_SCOPE, '') : fact.quote;
+        if (operation === 'add_skills') {
+          if (!supportsSkill(context, proof, fact.claim)) return 'A proposed skill is not supported by the cited candidate fact.';
+        } else if (!supportsClaim(context, proof, fact.claim)) {
+          const verified = metricRewrite(derivedMetric, fact);
+          const rewrite = user ? verified?.replace(ENGLISH_ROLE_SCOPE, '') : verified;
+          if (!rewrite || !supportsClaim(context.replace(proof, rewrite), rewrite, fact.claim)) {
+            return 'A proposed claim changes the cited fact, its scope, or its quantities.';
+          }
+          usedDerivation = true;
+        }
       }
     }
     ranges.push({ ...claim, sourceId: source.id, claim: fact.claim });

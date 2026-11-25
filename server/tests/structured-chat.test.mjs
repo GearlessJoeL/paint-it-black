@@ -171,6 +171,70 @@ test('structured chat uses a prior user fact once, appends a bullet and skills, 
     messageId: 'fixture-msg-006', message: 'Can I use my saved GIS experience for this job?' });
 });
 
+test('a follow-up can add a previously stated role fact to the selected bullet and categorized skills', async (t) => {
+  const existingBullet = 'Reviewed Linux service logs.';
+  const master = MASTER
+    .replace('\\begin{document}', String.raw`\newcommand{\resumeSubheading}[4]{\noindent\textbf{#1}\hfill #2\\#3\hfill #4\par}
+\begin{document}`)
+    .replace('\\section{Work Experience}', String.raw`\section{Work Experience}
+\resumeSubheading{Juniper Lab}{2024}{Infrastructure Intern}{Remote}`)
+    .replace('\\item Organized inventory records for the pantry.', String.raw`\item Documented deployment procedures.
+\item Reviewed Linux service logs.
+\item Maintained Linux build runners.`)
+    .replace('Spreadsheets', String.raw`Languages: Python\\
+Infrastructure \& DevOps: Docker, Linux`);
+  const { service, initial, state } = await fixture(t, { master });
+  const base = { ...POSTING, editProtocol: 1, sessionKey: 'fixture-work-and-skills', folderSlug: initial.folderSlug, baseVersion: 1 };
+  const statement = 'I use Terraform to initialize different resources';
+  state.answer = () => ({ intent: 'clarify', reply: 'Which bullet should include this work?' });
+  const first = await service.runChatTurn({
+    ...base, messageId: 'fixture-work-fact', message: `At Juniper Lab, ${statement}, add this fact into my resume.`,
+  });
+  assert.equal(first.intent, 'clarify');
+
+  const skillRequest = 'add Terraform to Infrastructure & DevOps skills';
+  const followUp = `Add Terraform resource initialization to my second Juniper Lab bullet (Linux service logs) and ${skillRequest}.`;
+  const addedFact = 'Initialized resources using Terraform.';
+  state.answer = (context, prompt) => {
+    const target = context.targets.filter(({ operation, label }) => operation === 'rewrite_bullet' && label.includes('Juniper Lab'))[1];
+    const skills = context.targets.find(({ operation, text }) => operation === 'add_skills' && text.startsWith('Infrastructure & DevOps:'));
+    assert.equal(target?.text, existingBullet);
+    assert.ok(target.roleId);
+    assert.ok(skills);
+    const original = context.sources.find(({ id }) => id === `resume:0:${target.id}`);
+    const prior = context.sources.find(({ id }) => id === 'user:fixture-work-fact');
+    const current = context.sources.find(({ id }) => id === 'user:fixture-work-placement');
+    assert.equal(prior.roleId, target.roleId);
+    assert.equal(original.roleId, target.roleId);
+    assert.match(prompt, /give the new fact its own complete sentence in the same bullet/);
+    return {
+      intent: 'edit', baseRevision: context.revision,
+      operations: [
+        {
+          operation: 'rewrite_bullet', targetId: target.id, text: `${existingBullet} ${addedFact}`, derivedMetric: null,
+          facts: [
+            { sourceId: original.id, quote: existingBullet, claim: existingBullet },
+            { sourceId: prior.id, quote: statement, claim: addedFact },
+          ],
+        },
+        {
+          operation: 'add_skills', targetId: skills.id, text: 'Terraform', derivedMetric: null,
+          facts: [{ sourceId: current.id, quote: skillRequest, claim: 'Terraform' }],
+        },
+      ],
+    };
+  };
+  const edited = await service.runChatTurn({ ...base, messageId: 'fixture-work-placement', message: followUp });
+  assert.equal(edited.activeVersion, 2);
+  assert.deepEqual(edited.editOutcomes.map(({ status }) => status), ['applied', 'applied'], JSON.stringify(edited.editOutcomes));
+  const latex = await fs.readFile(edited.texPath, 'utf8');
+  assert.ok(latex.includes(`\\item ${existingBullet} ${addedFact}`));
+  assert.ok(latex.includes(String.raw`Infrastructure \& DevOps: Docker, Linux, Terraform`));
+  assert.ok(latex.includes(String.raw`Languages: Python\\`));
+  assert.match(latex, /Documented deployment procedures\./);
+  assert.match(latex, /Maintained Linux build runners\./);
+});
+
 test('typed chat edits the underlying draft while saved experience stays local', async (t) => {
   const { service, initial, state } = await fixture(t, { confirmed: SAVED });
   const base = { ...POSTING, editProtocol: 1, sessionKey: 'fixture-local-experience', folderSlug: initial.folderSlug, baseVersion: 1 };
