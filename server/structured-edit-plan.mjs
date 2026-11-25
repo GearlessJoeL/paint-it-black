@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isExperienceEditInstruction } from '../extension/shared/experience-wording.js';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
 import { equivalentEditClaim, evaluateVerifiedEdit, prepareVerifiedEdit } from './structured-edit-evidence.mjs';
 import { issueExperienceToken, structuredExperienceTargets } from './structured-edit-experiences.mjs';
@@ -184,9 +185,49 @@ function outcome(operation, target, status, message) {
   return { operation, target, status, message };
 }
 
+// These cues distinguish conversational text from a resume-ready statement without
+// requiring a particular action verb, language, or set of technical terms.
+const writingClauses = /[.!?;:,，。！？；：\n]\s*|\s+(?:and|then)\s+/iu;
+const personalVoice = /^(?:(?:i|we)(?:\s+|['’](?:m|ve|d|ll|re)\b)|(?:my|our)\s+(?:job|role|work|experience)\b|我(?:们|們)?(?:曾|还|還|在|用|会|會|是|负责|負責|做|帮|幫|设计|設計|维护|維護|参与|參與|通过|通過|主要))/iu;
+const firstPersonRequest = /\b(?:use|using|keep|in)\s+(?:the\s+)?first[- ]person\b|(?:用|保留|保持|使用)第一人[称稱]/iu;
+const rejectFirstPerson = /\b(?:avoid|without|(?:do not|don['’]t|never)\s+(?:use|write in|keep))\s+(?:the\s+)?first[- ]person\b|(?:不用|别用|別用|不要(?:用|使用)?)第一人[称稱]/iu;
+
+function containsEditingDirection(text) {
+  return text.split(writingClauses).some(isExperienceEditInstruction);
+}
+
+function usesPersonalVoice(text, role) {
+  const employerPrefix = role?.organization && 'at ' + role.organization.toLowerCase() + ' ';
+  return text.split(writingClauses).some((clause) => {
+    const trimmed = clause.trimStart();
+    return personalVoice.test(trimmed) || (employerPrefix && trimmed.toLowerCase().startsWith(employerPrefix) &&
+      personalVoice.test(trimmed.slice(employerPrefix.length)));
+  });
+}
+
+function needsResumePolish(text, { target, targets, message, verbatim }) {
+  if (typeof text !== 'string') return false;
+  // A user may deliberately quote an informal sentence. Only exempt those words,
+  // so a trailing "add this to my resume" outside the quote is still repaired.
+  const protectedPhrases = verbatim?.literals.length ? verbatim.literals :
+    verbatim?.sentences.filter((sentence) => !VERBATIM_DIRECTIVE.test(sentence) && !containsEditingDirection(sentence)) || [];
+  for (const phrase of protectedPhrases) {
+    if (phrase) text = text.replaceAll(phrase, '');
+  }
+  if (containsEditingDirection(text)) return true;
+  if (!usesPersonalVoice(text, target.role)) return false;
+  if (rejectFirstPerson.test(message)) return true;
+  if (firstPersonRequest.test(message)) return false;
+  const peers = targets.filter((item) => item.operation === 'rewrite_bullet' &&
+    item.section === target.section && item.roleId === target.roleId && item.textKind === target.textKind &&
+    !containsEditingDirection(item.text));
+  return !peers.length || peers.filter((item) => usesPersonalVoice(item.text, item.role)).length <= peers.length / 2;
+}
+
 export function resolveStructuredEdit({ tex, revisionId, prepared, payload, privacy, confirmed = false, verbatim = null }) {
   const { document, sources } = prepared;
   const planned = payload.operations;
+  const currentMessage = sources.findLast((source) => source.kind === 'user')?.text || '';
   if (payload.baseRevision !== document.revision || !Array.isArray(planned) ||
       planned.length < 1 || planned.length > MAX_OPERATIONS) {
     return { outcomes: [outcome('edit', 'Resume', 'rejected', 'The model did not return a usable plan for this version. Try the edit again.')] };
@@ -225,6 +266,15 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       safeSources.find((source) => source.kind === 'user' && source.id === fact.sourceId && source.text === verbatim.message);
     if (literalSource) {
       step = { ...step, text: literal, facts: [{ ...fact, quote: literal, claim: literal }] };
+    }
+    if (operation !== 'add_skills' && needsResumePolish(step.text, {
+      target, targets: document.targets, message: currentMessage, verbatim,
+    })) {
+      outcomes.push({
+        ...outcome(operation, label, 'rejected', 'The draft still reads like a chat note. Retry to turn the experience into resume wording, or supply the exact sentence you want.'),
+        kind: 'polish_needed', targetId: target.id,
+      });
+      continue;
     }
     const verified = prepareVerifiedEdit({
       operation,
@@ -443,10 +493,24 @@ export function preserveLayoutEdit(original, retry, verbatim = null) {
 
 const VERBATIM_DIRECTIVE = /\b(?:verbatim|word[- ]for[- ]word|exact (?:words?|wording|sentence|phrase|text)|exactly as (?:written|typed|quoted|provided)|(?:use|add|insert|write|quote|copy|keep)(?: this| these| the following)? exactly|keep (?:this|the) (?:original|exact) (?:wording|sentence|phrase))\b|原话|原样(?:保留|添加|写入)|逐字(?:保留|使用|添加)|不要改这句/iu;
 
+const NEGATED_VERBATIM = /\b(?:do not|don't|don’t|never|avoid|rather than|instead of|without|no need to)\s+(?:(?:copy|use|keep|repeat|quote|retain|preserve|write|insert|add|follow|copying|using|keeping|repeating|quoting)\s+)?(?:[\p{L}'’-]+\s+){0,6}(?:verbatim|word[- ]for[- ]word|exact (?:words?|wording|sentence|phrase|text)|exactly as (?:written|typed|quoted|provided))\b|(?:别|別|不要|不用|无需|無需|不要再|不必)(?:照搬|照抄|使用|用|保留|复制|複製|按|照)?(?:我的|原有的)?(?:原话|原話|原[样樣]|逐字)/iu;
+
 export function requestedVerbatimWording(message) {
-  if (!VERBATIM_DIRECTIVE.test(message)) return null;
+  // Check directives outside quoted content. A user can cite a sentence about
+  // transcribing something verbatim or explicitly ask us to avoid their wording.
   const quoted = /"([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」|‘([^’\n]+)’|(?:^|\s)'([^'\n]+)'(?=\s|[.,;!?]|$)/gu;
-  const literals = [...message.matchAll(quoted)].map((match) => match.slice(1).find(Boolean).trim()).filter(Boolean);
+  const quotedTexts = [];
+  const instructions = message.replace(quoted, (...match) => {
+    quotedTexts.push(match.slice(1, 6).find(Boolean).trim());
+    return '\u0000' + (quotedTexts.length - 1) + '\u0000';
+  }).split(/[.;!?。！？；\n]|\bbut\b|但是|但请|但請/iu);
+  const direct = instructions.filter((part) => VERBATIM_DIRECTIVE.test(part) && !NEGATED_VERBATIM.test(part));
+  if (!direct.length) return null;
+  // When a user asks to polish one quotation but to keep another, only the
+  // quotation attached to the exact-wording instruction is protected.
+  const scopedLiterals = direct.flatMap((part) =>
+    [...part.matchAll(/\u0000(\d+)\u0000/gu)].map((match) => quotedTexts[Number(match[1])]));
+  const literals = scopedLiterals.length ? scopedLiterals : quotedTexts;
   const sentences = message.split(/(?<=[.!?])\s+|(?<=[。！？])\s*|[\r\n]+/u).map((text) => text.trim());
   return { message, literals, sentences };
 }

@@ -111,7 +111,9 @@ and job description to the backend you choose.
 Open **Experience library** to review bullets from your resume, including commented-out
 bullets, and confirm which ones to reuse. To capture a new fact from the chat box,
 choose **Save as experience** before sending it. The library is scoped to the
-selected master resume. The companion applies relevant confirmed experiences
+selected master resume. Review **Resume wording** to see the bullet before saving.
+Choose **Use my exact wording** to keep your phrasing, or **Refine in chat** to
+work on a single note with your chosen AI. The companion applies relevant confirmed experiences
 locally and keeps them out of AI prompts. It saves the result when it fits on one
 page. Removing an experience stops future reuse. Older PDF revisions preserve the
 content you saw at the time.

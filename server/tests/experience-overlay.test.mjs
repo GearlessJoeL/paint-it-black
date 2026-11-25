@@ -130,3 +130,21 @@ test('a compiled overview overlay remains local through a later structured chat 
     assert.ok(pdf.includes(line), line);
   }
 });
+
+test('legacy saved notes render as local resume wording, including when replaying an old raw overlay', () => {
+  const role = experienceTargets(MASTER).find((target) => target.organization === 'Harbor Center');
+  const note = 'at harbor center, I used excel to track supplies. add this to the resume';
+  const entry = { id: 'old-chat-note', source: 'chat', targetKey: role.key, text: note };
+  const run = (saved, previous) => overlayExperience({ entries: [saved], masterLatex: MASTER, latex: MASTER,
+    jobDescription: 'Track supplies with Excel.', previous });
+  const old = run({ ...entry, wordingMode: 'exact' });
+  assert.match(old.latex, /add this to the resume/);
+  for (const previous of [undefined, unwrapExperience(old.latex)]) {
+    const next = run(entry, previous);
+    assert.equal(next.usage.text, 'Tracked supplies using Excel.');
+    assert.match(next.latex, /Harbor Center[\s\S]+Tracked supplies using Excel/);
+    assert.doesNotMatch(next.latex, /add this to the resume/);
+    assert.equal(unwrapExperience(next.latex).latex, MASTER);
+  }
+  assert.equal(entry.text, note);
+});

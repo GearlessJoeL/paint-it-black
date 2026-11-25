@@ -87,7 +87,9 @@ test('confirmed experience HTTP tokens are session-bound and idempotent even whe
   assert.equal((await confirm({ token, sessionKey: SESSION })).status, 200);
   const review = await (await fetch(base + '/api/experiences')).json();
   assert.equal(review.entries.length, 1);
-  assert.deepEqual(review.entries[0], { id: (await library.confirmed(masterPath))[0].id, text: offer.text, source: 'chat', targetKey });
+  assert.deepEqual(review.entries[0], {
+    id: (await library.confirmed(masterPath))[0].id, text: offer.text, source: 'chat', targetKey, wordingMode: 'exact',
+  });
   assert.equal((await library.review(masterPath, masterTex)).revision, review.revision);
 });
 

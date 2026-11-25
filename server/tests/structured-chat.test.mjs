@@ -1454,3 +1454,55 @@ test('first draft preview can re-anchor to the same posting created by another e
   assert.match(pdf, /Designed network dashboards/);
   assert.match(pdf, /Documented volunteer shifts/);
 });
+
+test('a model echo is reworded once for the same role, verified, and saved exactly as reviewed', async (t) => {
+  const { service, state, initial } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  const note = 'At Juniper Lab, I used excel to track supplies. add this to the resume';
+  const polished = 'Tracked supplies using Excel.';
+  const request = { ...POSTING, editProtocol: 1, sessionKey: 'prose-repair-session', messageId: 'prose-repair-001',
+    folderSlug: initial.folderSlug, baseVersion: 1, message: note };
+  state.answer = (context, prompt) => {
+    const target = context.targets.find((item) => item.operation === 'append_bullet' && item.label.includes('Juniper Lab'));
+    const source = context.sources.find((item) => item.text === note);
+    const repairing = prompt.includes('Operations to reword:\n');
+    const text = repairing ? polished : note;
+    return { intent: 'edit', baseRevision: context.revision, operations: [{
+      operation: target.operation, targetId: target.id, text, riskLevel: 'low',
+      facts: [{ sourceId: source.id, quote: repairing ? 'I used excel to track supplies.' : note, claim: text }],
+    }] };
+  };
+  const pending = await service.runChatTurn(request);
+  assert.equal(pending.intent, 'confirm', JSON.stringify(pending.editOutcomes));
+  assert.equal(pending.editOutcomes[0].text, polished);
+  assert.match(pending.editOutcomes[0].target, /Juniper Lab/);
+  assert.equal(state.calls, 3); // Generate, propose, polish.
+  const { result: saved } = await service.confirmStructuredEdit({ token: pending.confirmToken, sessionKey: request.sessionKey });
+  const pdf = await extractResumePdfText(await fs.readFile(saved.pdfPath));
+  assert.ok(pdf.includes(polished));
+  assert.doesNotMatch(pdf, /add this to the resume|I used excel/i);
+  assert.equal(saved.pageCount, 1);
+  assert.equal(state.calls, 3);
+});
+
+test('a second echo or a prose retry aimed at another section cannot publish a raw note', async (t) => {
+  const { service, state, initial } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  const note = 'At Juniper Lab, I organized the paperwork. Add this to the resume.';
+  for (const otherTarget of [false, true]) {
+    state.answer = (context, prompt) => {
+      const moved = otherTarget && prompt.includes('Operations to reword:\n');
+      const target = context.targets.find((item) => item.operation === 'append_bullet' && item.label.includes(moved ? 'Highlights' : 'Juniper Lab'));
+      const source = context.sources.find((item) => item.text === note);
+      const text = moved ? 'Organized the paperwork.' : note;
+      return { intent: 'edit', baseRevision: context.revision, operations: [{
+        operation: target.operation, targetId: target.id, text, facts: [{ sourceId: source.id, quote: note, claim: text }],
+      }] };
+    };
+    const calls = state.calls;
+    const result = await service.runChatTurn({ ...POSTING, editProtocol: 1, folderSlug: initial.folderSlug, baseVersion: 1,
+      sessionKey: 'prose-wrong-role', messageId: 'prose-retry-' + otherTarget, message: note });
+    assert.equal(result.intent, 'clarify');
+    assert.equal(result.editOutcomes[0].kind, 'polish_needed');
+    assert.equal(state.calls - calls, 2);
+    assert.equal((await service.listRevisions(initial.folderSlug)).length, 1);
+  }
+});

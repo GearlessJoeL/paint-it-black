@@ -1,3 +1,4 @@
+import { experienceResumeWording, experienceWordingMode } from '../extension/shared/experience-wording.js';
 import { createHash } from 'node:crypto';
 import { experienceTargets, plainExperienceText } from './experience-library.mjs';
 import { applyLatexSlots, extractLatexSlots, hasNewRedactionPlaceholders, isInlineResumeLatex } from './latex-slots.mjs';
@@ -110,10 +111,12 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
   const currentText = new Set(bullets.map(({ content }) => overviewIdentity(plainExperienceText(content))));
   const previousSlot = previous?.usage.slotId && extractLatexSlots(previous.latex).slots.find(({ id }) => id === previous.usage.slotId);
   const candidates = [];
-  for (const entry of entries) {
-    const target = targets.get(entry.targetKey);
-    if (!target || activeText.has(entry.text) ||
-        (previous && (previous.usage.id !== entry.id || previous.usage.targetKey !== entry.targetKey))) continue;
+  for (const saved of entries) {
+    const target = targets.get(saved.targetKey);
+    if (!target || (previous && (previous.usage.id !== saved.id || previous.usage.targetKey !== saved.targetKey))) continue;
+    const text = experienceResumeWording(saved, target);
+    if (!text || activeText.has(text)) continue;
+    const entry = { ...saved, text };
     const score = [...words(entry.text)].filter((word) => jobWords.has(word)).length;
     if (!previous && score < 2) continue;
     if (target.kind === 'overview') {
@@ -147,6 +150,11 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
     if (overlaid) return overlaid;
   }
   return null;
+}
+
+export function matchesSavedExperience(entry, snapshot) {
+  return entry.id === snapshot.id && entry.targetKey === snapshot.targetKey && entry.text === snapshot.text &&
+    experienceWordingMode(entry) === experienceWordingMode(snapshot);
 }
 
 export function experienceProvenance(usage) {

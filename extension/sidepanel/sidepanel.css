@@ -1513,6 +1513,21 @@
     white-space: pre-wrap;
   }
 
+  .experience-exact {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .experience-wording {
+    display: grid;
+    gap: 6px;
+    justify-items: start;
+    padding: 10px;
+    border-inline-start: 2px solid var(--border-input);
+    background: var(--bg-canvas);
+  }
+
   #experiences-scope,
   #experiences-status {
     overflow-wrap: anywhere;

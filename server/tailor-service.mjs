@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
 import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
-import { experienceProvenance, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
+import { experienceProvenance, matchesSavedExperience, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
 import { checkLatexToolchain, compileLatex } from './latex.mjs';
 import {
   extractCompatibleSlotUpdates,
@@ -77,6 +77,39 @@ function localEditResult(edit, intent) {
       changeSummary: edit.changeSummary,
     },
   };
+}
+
+// Only substitute wording for the rejected operations. A writing retry cannot
+// add targets, move a fact, or borrow an unrelated sentence from the same turn.
+function proseRetryTargets(plan, payload, sources) {
+  const requests = [];
+  for (const outcome of plan?.outcomes ?? []) {
+    if (outcome.kind !== 'polish_needed') continue;
+    const matches = payload.operations.filter((op) => op?.targetId === outcome.targetId && op.operation === outcome.operation);
+    if (matches.length !== 1 || !Array.isArray(matches[0].facts)) continue;
+    const facts = matches[0].facts;
+    if (!facts.length || facts.length > 24 || !facts.every((fact) => typeof fact?.quote === 'string' &&
+        fact.quote.trim() && sources.some((source) => source.id === fact.sourceId && source.text.includes(fact.quote)))) continue;
+    requests.push({ targetId: outcome.targetId, operation: outcome.operation, facts: facts.map(({ sourceId, quote }) => ({ sourceId, quote })) });
+  }
+  return requests;
+}
+
+function replaceProseOperations(payload, retry, requests) {
+  if (retry?.intent !== 'edit' || retry.baseRevision !== payload.baseRevision || !Array.isArray(retry.operations)) return payload;
+  const operations = payload.operations.map((original) => {
+    const request = requests.find((r) => r.targetId === original?.targetId && r.operation === original?.operation);
+    if (!request) return original;
+    const matches = retry.operations.filter((op) => op?.targetId === request.targetId && op.operation === request.operation);
+    const next = matches.length === 1 && matches[0];
+    if (!Array.isArray(next?.facts) || !next.facts.length || next.facts.length > 24) return original;
+    const covers = (allowed, fact) => typeof fact?.quote === 'string' && Boolean(fact.quote.trim()) &&
+      allowed.sourceId === fact.sourceId && allowed.quote.includes(fact.quote);
+    if (!next.facts.every((fact) => request.facts.some((allowed) => covers(allowed, fact))) ||
+        !request.facts.every((allowed) => next.facts.some((fact) => covers(allowed, fact)))) return original;
+    return { ...next, riskLevel: 'needs_review', reviewReason: 'Review how your note reads in this section.' };
+  });
+  return { ...payload, operations };
 }
 
 function revisionConflict() {
@@ -726,18 +759,14 @@ export class TailorService {
           await fs.writeFile(candidatePath, overlay.latex + '\n', { encoding: 'utf8', mode: 0o600 });
           const candidate = await compileLatex({ workDir: targetDir, texFilename: candidateFilename, env: this.env, signal: options.signal });
           const latest = await this.#confirmedExperiences(masterPath, options);
-          const stillConfirmed = latest.some(({ id, targetKey, text }) =>
-            id === overlay.usage.id && targetKey === overlay.usage.targetKey && text === overlay.usage.text);
+          const saved = entries.find((entry) => entry.id === overlay.usage.id);
+          const stillConfirmed = latest.some((entry) => matchesSavedExperience(entry, saved));
           if (stillConfirmed && candidate.ok && candidate.logSummary.isOnePage && !candidate.logSummary.hasSevereOverfull) {
             finalTexPath = candidatePath;
             result.tailoredLatex = overlay.latex;
             result.compileResult = candidate;
             result.experience = experienceProvenance(overlay.usage);
-            result.appliedExperience = {
-              id: overlay.usage.id,
-              targetKey: overlay.usage.targetKey,
-              text: overlay.usage.text,
-            };
+            result.appliedExperience = saved;
           }
         }
       }
@@ -1684,7 +1713,7 @@ export class TailorService {
             signal?.throwIfAborted();
             const retryPayload = repair?.data;
             if (retryPayload?.intent === 'edit') {
-              const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy });
+              const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy, verbatim });
               const candidatePlan = preserveLayoutEdit(pendingPlan, retry, verbatim);
               if (candidatePlan?.pending) {
                 try {
@@ -1759,9 +1788,24 @@ export class TailorService {
       );
     };
 
-    const editPlan = prepared && intent === 'edit'
-      ? resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload, privacy, verbatim })
-      : null;
+    const resolvePlan = (candidate) => resolveStructuredEdit({
+      tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: candidate, privacy, verbatim,
+    });
+    let editPlan = prepared && intent === 'edit' ? resolvePlan(payload) : null;
+    if (editPlan) {
+      const proseRetry = proseRetryTargets(editPlan, payload, prepared.sources);
+      if (proseRetry.length) {
+        emit('stage', { jobId, step: 'agent', progress: 45, message: 'Turning your notes into resume wording…' });
+        const repair = await this.#invokeAgent({
+          agent, sessionKey, apiConfig, signal, emit, jobId,
+          model: input.model || '', effort: input.effort || '',
+          fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
+          prompt: buildStructuredChatPrompt({ ...structuredPromptOptions, proseRetry }),
+        }).catch(() => null);
+        signal?.throwIfAborted();
+        editPlan = resolvePlan(replaceProseOperations(payload, repair?.data, proseRetry));
+      }
+    }
     if (editPlan?.pending) {
       return stageAndEmitPendingConfirm(editPlan);
     }
@@ -2082,7 +2126,7 @@ export class TailorService {
       signal?.throwIfAborted();
       const retryPayload = repair?.data;
       if (retryPayload?.intent === 'edit') {
-        const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy });
+        const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy, verbatim });
         const fittingPlan = preserveLayoutEdit(editPlan, retry, verbatim);
         if (fittingPlan?.pending) {
           await checkBase();
@@ -2489,10 +2533,7 @@ export class TailorService {
       }
       if (receipt.appliedExperience && this.experienceLibrary) {
         const latest = await this.experienceLibrary.confirmed(masterPath).catch(() => []);
-        const stillConfirmed = latest.some(({ id, targetKey, text }) =>
-          id === receipt.appliedExperience.id &&
-          targetKey === receipt.appliedExperience.targetKey &&
-          text === receipt.appliedExperience.text);
+        const stillConfirmed = latest.some((entry) => matchesSavedExperience(entry, receipt.appliedExperience));
         if (!stillConfirmed) {
           throw confirmEditUnavailable('The experience used in this preview changed. Send your edit request again.');
         }

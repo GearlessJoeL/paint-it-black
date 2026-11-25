@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ExperienceLibrary, ExperienceLibraryError, experienceTargets } from './experience-library.mjs';
 import { extractLatexSlots, hasNewRedactionPlaceholders, isResumeOverviewSection } from './latex-slots.mjs';
+import { experienceResumeWording } from '../extension/shared/experience-wording.js';
 
 const OFFER_TTL_MS = 15 * 60_000;
 const MAX_OFFERS = 128;
@@ -146,12 +147,14 @@ async function persistOffer(payload) {
     const view = await library.review(approved, tex);
     const scope = new Map(view.targets.map(({ key, overviewKey }) => [key, overviewKey || key]));
     if (!scope.has(targetKey)) throw unavailable();
-    if (view.entries.some((entry) => scope.get(entry.targetKey) === scope.get(targetKey) && normalized(entry.text) === normalized(text))) {
+    const existing = view.entries.find((entry) => scope.get(entry.targetKey) === scope.get(targetKey) && normalized(entry.text) === normalized(text));
+    if (existing && experienceResumeWording(existing, view.targets.find(({ key }) => key === existing.targetKey)) === text) {
       return { ok: true };
     }
     try {
       await library.mutate(approved, tex, {
-        action: 'save', master: view.master, revision: view.revision, source: 'chat', targetKey, text,
+        action: 'save', master: view.master, revision: view.revision, text, wordingMode: 'exact',
+        ...(existing ? { id: existing.id } : { source: 'chat', targetKey }),
       });
       return { ok: true };
     } catch (error) {
