@@ -25,7 +25,7 @@
       id="preview-toolbar"
       role="toolbar"
       focusgroup="toolbar wrap"
-      aria-label="PDF preview controls"
+      aria-label="Resume viewer controls"
       aria-controls="preview-stage"
     >
       <div class="toolbar-group toolbar-segmented" role="group" aria-label="Zoom">
@@ -40,6 +40,7 @@
         <button type="button" id="btn-save-as" class="tb-btn tb-btn-primary">Save PDF As…</button>
         <button type="button" id="btn-open-tab" class="tb-btn">Open Tab</button>
         <button type="button" id="btn-copy-path" class="tb-btn">Copy Path</button>
+        <button type="button" id="btn-toggle-tex" class="tb-btn" aria-controls="tex-pane" aria-expanded="false" hidden>TeX</button>
       </div>
     </div>
   </header>
@@ -59,12 +60,40 @@
     <p class="sidebar-hint" id="sidebar-hint">
       Keep the Chrome side panel open alongside this window to type feedback and regenerate live.
     </p>
+    <div class="viewer-pending" id="viewer-pending" hidden>
+      <p>Another job is open in the side panel. Your TeX edits are still here.</p>
+      <button type="button" id="btn-view-pending-job" class="tb-btn">Switch to new job</button>
+    </div>
   </section>
 
   <main class="preview-main" id="preview-main">
-    <div class="pdf-preview-stage" id="preview-stage">
-      <p class="pdf-placeholder">Generate or select a tailored resume in the Chrome side panel to preview it here.</p>
-    </div>
+    <section id="tex-pane" class="tex-pane" aria-labelledby="tex-title" hidden>
+      <div class="tex-header">
+        <h2 id="tex-title">TeX source</h2>
+        <span id="tex-version" class="pill"></span>
+        <button type="button" id="btn-copy-tex" class="tb-btn" disabled>Copy TeX</button>
+      </div>
+      <div class="tex-input-row" id="tex-input-row" hidden>
+        <pre id="tex-gutter" class="tex-gutter" aria-hidden="true">1</pre>
+        <textarea id="tex-source" aria-labelledby="tex-title" aria-describedby="tex-status" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" readonly></textarea>
+      </div>
+      <div class="tex-footer">
+        <p id="tex-status" class="tex-status" role="status"></p>
+        <ul id="tex-diagnostics" class="tex-diagnostics" aria-label="Compiler diagnostics" hidden></ul>
+        <label class="tex-experience" id="tex-experience" hidden><input type="checkbox" id="tex-disable-experience"> Render without saved experience</label>
+        <div class="tex-actions">
+          <button type="button" id="btn-reload-tex" class="tb-btn" hidden>Reload source</button>
+          <button type="button" id="btn-render-tex" class="tb-btn" disabled>Render PDF</button>
+          <button type="button" id="btn-save-tex" class="tb-btn tb-btn-primary" disabled>Save new revision</button>
+        </div>
+      </div>
+    </section>
+    <section id="pdf-pane" class="pdf-pane" aria-label="PDF preview">
+      <div class="pdf-candidate-status" id="pdf-candidate-status" hidden>Unsaved PDF preview</div>
+      <div class="pdf-preview-stage" id="preview-stage">
+        <p class="pdf-placeholder">Generate or select a tailored resume in the Chrome side panel to preview it here.</p>
+      </div>
+    </section>
   </main>
 
   <footer class="preview-footer">
