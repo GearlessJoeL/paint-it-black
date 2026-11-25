@@ -1473,6 +1473,85 @@ function draftFeedback(text, { preserveDraft = false } = {}) {
 }
 
 const applyButtonSyncers = new WeakMap();
+const reviewFields = new WeakMap();
+const pendingReviewRequests = new WeakSet();
+
+// A panel refresh can tear down a queued Chrome session write before it finishes.
+// Keep the last authoring inputs in this panel's page session for that transition.
+const RELOAD_REVIEW_DRAFTS = 'resumeReviewInputs';
+window.addEventListener('pagehide', () => {
+  const drafts = state.messages.filter((msg) => msg.confirmToken).map((msg) => [
+    msg.confirmToken, {
+      wordingDrafts: msg.wordingDrafts,
+      shortenDrafts: msg.shortenDrafts,
+      unchecked: (msg.editOutcomes || []).filter((item) => item.selected === false).map((item) => item.operationId),
+    },
+  ]);
+  try {
+    sessionStorage.setItem(RELOAD_REVIEW_DRAFTS, JSON.stringify(Object.fromEntries(drafts)));
+  } catch {
+    // The regular Chrome session write also stores these inputs.
+  }
+});
+
+function restoreReviewInputs(messages) {
+  try {
+    const drafts = JSON.parse(sessionStorage.getItem(RELOAD_REVIEW_DRAFTS) || '{}');
+    for (const msg of messages) {
+      const draft = msg.confirmToken && drafts[msg.confirmToken];
+      if (!draft) continue;
+      msg.wordingDrafts = draft.wordingDrafts;
+      msg.shortenDrafts = draft.shortenDrafts;
+      for (const item of msg.editOutcomes || []) {
+        if (item.operationId && item.status === 'needs_confirm') item.selected = !draft.unchecked.includes(item.operationId);
+      }
+      delete drafts[msg.confirmToken];
+    }
+    sessionStorage.setItem(RELOAD_REVIEW_DRAFTS, JSON.stringify(drafts));
+  } catch {
+    // Chrome session storage remains the source for reopened side panels.
+  }
+}
+
+function syncReviewControls(msg) {
+  const controls = reviewFields.get(msg);
+  if (controls) controls.disabled = pendingReviewRequests.has(msg) || Boolean(state.activeAbortController || editorRestriction());
+  applyButtonSyncers.get(msg)?.();
+}
+
+function updateWordingDraft(msg, item, value) {
+  msg.wordingDrafts ||= {};
+  if (value === item.text) delete msg.wordingDrafts[item.operationId];
+  else msg.wordingDrafts[item.operationId] = value;
+  syncReviewControls(msg);
+  void persistActiveSession();
+}
+
+function beginReviewRequest(msg) {
+  if (!msg.confirmToken || state.activeAbortController || editorRestriction() || pendingReviewRequests.has(msg)) return false;
+  pendingReviewRequests.add(msg);
+  syncReviewControls(msg);
+  return true;
+}
+
+function endReviewRequest(msg) {
+  pendingReviewRequests.delete(msg);
+  syncReviewControls(msg);
+}
+
+async function showReviewRequestError(msg, response, data, feedback) {
+  const message = data?.error || `Companion returned HTTP ${response.status}. Try again.`;
+  if (feedback) feedback.textContent = message;
+  if (data?.code === 'RESUME_VERSION_CONFLICT') {
+    msg.versionConflict = true;
+    msg.reviewError = message;
+  } else if (['RESUME_PREVIEW_SUPERSEDED', 'RESUME_TARGET_CHANGED', 'RESUME_CONFIRM_UNAVAILABLE'].includes(data?.code)) {
+    msg.reviewUnavailable = true;
+    msg.reviewError = message;
+  } else return;
+  renderChatThread();
+  await persistActiveSession();
+}
 
 async function applyDraftResult(donePayload, baseUrl, {
   mySessionToken = state.sessionToken,
@@ -1528,6 +1607,10 @@ async function applyDraftResult(donePayload, baseUrl, {
     existingMessage.impactGaps = donePayload.impactGaps || [];
     existingMessage.versionConflict = false;
     delete existingMessage.extraShortens;
+    delete existingMessage.shortenDrafts;
+    delete existingMessage.wordingDrafts;
+    delete existingMessage.reviewError;
+    delete existingMessage.reviewUnavailable;
     if (remainingConfirmToken) {
       existingMessage.confirmToken = remainingConfirmToken;
       existingMessage.overflowEditable = Boolean(remainingOverflowEditable);
@@ -1568,104 +1651,98 @@ async function applyDraftResult(donePayload, baseUrl, {
   }
 }
 
-async function runPreviewConfirm(msg, body, { feedback, controls = [] } = {}) {
+async function runPreviewConfirm(msg, { repreviewOnLatest = false, feedback } = {}) {
+  if (msg.reviewUnavailable || !beginReviewRequest(msg)) return;
   const token = msg.confirmToken;
-  if (!token || state.activeAbortController || editorRestriction()) return false;
   const mySessionToken = state.sessionToken;
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-  for (const btn of controls) {
-    btn.dataset.submitting = '1';
-    btn.disabled = true;
-  }
-  if (feedback) feedback.textContent = 'Checking one-page layout…';
   try {
+    const edits = Object.entries(msg.wordingDrafts || {}).map(([operationId, text]) => ({ operationId, text }));
+    const options = (msg.editOutcomes || []).filter((item) => item.status === 'needs_confirm' && item.operationId);
+    const selected = options.filter((item) => item.selected !== false).map((item) => item.operationId);
+    if (options.length && !selected.length) throw new Error('Select a change before re-previewing.');
+    if (edits.some(({ text }) => !text.trim())) throw new Error('Enter wording before re-previewing.');
+    const body = { token, sessionKey: state.sessionKey, edits, repreviewOnLatest };
+    if (selected.length && selected.length < options.length) body.selectedOperationIds = selected;
+    if (msg.shortenDrafts) {
+      const targets = new Map((msg.shortenTargets || []).map((target) => [target.targetId, target.text]));
+      body.extraShortens = Object.entries(msg.shortenDrafts)
+        .filter(([targetId, text]) => text.trim() !== targets.get(targetId)?.trim())
+        .map(([targetId, text]) => ({ targetId, text }));
+      if (body.extraShortens.some(({ text }) => !text.trim())) throw new Error('Enter wording for the selected bullet or choose Keep original.');
+    }
+    if (feedback) feedback.textContent = 'Checking one-page layout…';
     const response = await fetch(`${baseUrl}/api/chat/preview-confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'omit',
-      redirect: 'error',
-      body: JSON.stringify({ token, sessionKey: state.sessionKey, ...body }),
-      signal: AbortSignal.timeout(45_000),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit', redirect: 'error',
+      body: JSON.stringify(body), signal: AbortSignal.timeout(45_000),
     });
     const data = await response.json().catch(() => null);
-    if (state.sessionToken !== mySessionToken) return false;
-    if (response.status === 409) {
-      if (data?.code === 'WORKSPACE_BUSY') {
-        if (feedback) feedback.textContent = data?.error || 'Another edit is still running in this workspace. Retry when it finishes.';
-        return false;
-      }
-      if (data?.code === 'RESUME_VERSION_CONFLICT') {
-        msg.versionConflict = true;
-        renderChatThread();
-        await persistActiveSession();
-        return false;
-      }
-      if (feedback) feedback.textContent = data?.error || 'This edit preview expired. Send your edit request again.';
-      delete msg.confirmToken;
-      delete msg.overflowEditable;
-      return false;
+    if (state.sessionToken !== mySessionToken || msg.confirmToken !== token) return;
+    if (!response.ok || !data) {
+      await showReviewRequestError(msg, response, data, feedback);
+      return;
     }
-    if (!response.ok || !data) throw new Error(data?.error || 'Preview failed');
+    if (!data.confirmToken || (!data.ok && !data.overflow)) throw new Error('Companion returned an incomplete preview. Try again.');
+    msg.confirmToken = data.confirmToken;
     msg.versionConflict = false;
+    delete msg.reviewError;
+    delete msg.wordingDrafts;
+    delete msg.shortenDrafts;
+    if (Array.isArray(data.editOutcomes)) msg.editOutcomes = data.editOutcomes;
     if (Array.isArray(data.shortenTargets)) msg.shortenTargets = data.shortenTargets;
     if (Array.isArray(data.extraShortens)) msg.extraShortens = data.extraShortens;
-    if (data.ok && !data.overflow) {
+    msg.overflowEditable = Boolean(data.overflow);
+    if (data.overflow) {
+      msg.overflowCandidates = data.overflowCandidates;
+      msg.text = data.message || 'Still over one page. Shorten the wording or trim another bullet below, then re-preview.';
+    } else {
       msg.intent = msg.result ? 'edit' : 'confirm';
-      msg.overflowEditable = false;
       delete msg.overflowCandidates;
-      if (Array.isArray(data.editOutcomes)) msg.editOutcomes = data.editOutcomes;
       msg.text = 'Preview fits on one page. Review the wording below and click Apply to update your resume.';
-      renderChatThread();
-      await persistActiveSession();
-      return true;
     }
-    msg.overflowEditable = true;
-    if (Array.isArray(data.overflowCandidates)) msg.overflowCandidates = data.overflowCandidates;
-    msg.text = data.message || 'Still over one page. Shorten the wording or trim another bullet below, then re-preview.';
     renderChatThread();
     await persistActiveSession();
-    return false;
   } catch (error) {
     if (feedback) feedback.textContent = error?.message || 'Could not re-preview the edit. Try again.';
-    return false;
   } finally {
-    const disabled = Boolean(state.activeAbortController || editorRestriction());
-    for (const btn of controls) {
-      delete btn.dataset.submitting;
-      btn.disabled = disabled;
-    }
+    endReviewRequest(msg);
   }
 }
 
-async function runDiscardConfirm(msg, { feedback, controls = [] } = {}) {
+async function runDiscardConfirm(msg, feedback) {
+  if (!beginReviewRequest(msg)) return;
   const token = msg.confirmToken;
-  if (!token) return;
   const mySessionToken = state.sessionToken;
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-  for (const btn of controls) {
-    btn.dataset.submitting = '1';
-    btn.disabled = true;
-  }
   try {
-    await fetch(`${baseUrl}/api/chat/discard-confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'omit',
-      redirect: 'error',
-      body: JSON.stringify({ token, sessionKey: state.sessionKey }),
-      signal: AbortSignal.timeout(15_000),
-    }).catch(() => {});
-    if (state.sessionToken !== mySessionToken) return;
+    if (!msg.reviewUnavailable) {
+      const response = await fetch(`${baseUrl}/api/chat/discard-confirm`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit', redirect: 'error',
+        body: JSON.stringify({ token, sessionKey: state.sessionKey }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        if (!['RESUME_PREVIEW_SUPERSEDED', 'RESUME_CONFIRM_UNAVAILABLE'].includes(data?.code)) {
+          if (feedback) feedback.textContent = data?.error || 'Could not discard this preview. Try again.';
+          return;
+        }
+      }
+    }
+    if (state.sessionToken !== mySessionToken || msg.confirmToken !== token) return;
     delete msg.confirmToken;
     delete msg.overflowEditable;
     delete msg.overflowCandidates;
     delete msg.shortenTargets;
     delete msg.extraShortens;
+    delete msg.wordingDrafts;
+    delete msg.shortenDrafts;
+    delete msg.reviewUnavailable;
+    delete msg.reviewError;
     msg.versionConflict = false;
     if (Array.isArray(msg.editOutcomes)) {
       msg.editOutcomes = msg.editOutcomes.map((item) => item?.status === 'needs_confirm'
-        ? { ...item, status: 'discarded', message: 'Discarded without saving.' }
-        : item);
+        ? { ...item, status: 'discarded', message: 'Discarded without saving.' } : item);
     }
     if (!msg.result) {
       msg.intent = 'discarded';
@@ -1676,12 +1753,29 @@ async function runDiscardConfirm(msg, { feedback, controls = [] } = {}) {
   } catch (error) {
     if (feedback) feedback.textContent = error?.message || 'Could not discard the preview.';
   } finally {
-    const disabled = Boolean(state.activeAbortController || editorRestriction());
-    for (const btn of controls) {
-      delete btn.dataset.submitting;
-      btn.disabled = disabled;
-    }
+    endReviewRequest(msg);
   }
+}
+
+function appendReviewRecovery(actions, msg) {
+  if (!msg.reviewUnavailable) return;
+  const reuse = document.createElement('button');
+  reuse.type = 'button';
+  reuse.className = 'btn btn-secondary btn-xs';
+  reuse.textContent = 'Continue in chat';
+  reuse.addEventListener('click', () => {
+    const candidates = msg.overflowCandidates || (msg.editOutcomes || []).filter((item) => item.status === 'needs_confirm' && item.operationId);
+    const unchecked = new Set((msg.editOutcomes || []).filter((item) => item.selected === false).map((item) => item.operationId));
+    const lines = candidates.filter((item) => !unchecked.has(item.operationId))
+      .map((item) => `${item.target || 'Resume'}: ${msg.wordingDrafts?.[item.operationId] ?? item.text}`);
+    const shortens = msg.shortenDrafts ?? Object.fromEntries((msg.extraShortens || []).map((item) => [item.targetId, item.text]));
+    for (const item of msg.shortenTargets || []) {
+      const wording = shortens[item.targetId];
+      if (wording && wording !== item.text) lines.push(`Shorten “${item.text}” to “${wording}”.`);
+    }
+    if (lines.length) draftFeedback(lines.join('\n'));
+  });
+  actions.append(reuse);
 }
 
 function appendOverflowEditor(container, msg) {
@@ -1696,7 +1790,7 @@ function appendOverflowEditor(container, msg) {
       ? msg.editOutcomes.filter((o) => o && o.status === 'needs_confirm' && o.operationId)
       : []);
 
-  const editAreas = new Map();
+
   for (const item of candidates) {
     const box = document.createElement('div');
     box.className = 'msg-edit-overflow-item';
@@ -1704,16 +1798,15 @@ function appendOverflowEditor(container, msg) {
     label.textContent = `Edit wording (${item.target || 'Resume'})`;
     const textarea = document.createElement('textarea');
     textarea.className = 'msg-edit-textarea';
-    textarea.value = item.text || '';
-    editAreas.set(item.operationId, textarea);
+    textarea.value = msg.wordingDrafts?.[item.operationId] ?? item.text ?? '';
+    textarea.setAttribute('aria-label', label.textContent);
+    textarea.addEventListener('input', () => updateWordingDraft(msg, item, textarea.value));
     box.append(label, textarea);
     panel.append(box);
   }
 
   const shortenAreas = new Map();
-  const activeShortens = new Map(
-    (Array.isArray(msg.extraShortens) ? msg.extraShortens : []).map((s) => [s.targetId, s.text]),
-  );
+  msg.shortenDrafts ||= Object.fromEntries((msg.extraShortens || []).map((s) => [s.targetId, s.text]));
   const shortenTargets = Array.isArray(msg.shortenTargets) ? msg.shortenTargets : [];
   if (shortenTargets.length) {
     const shortenWrap = document.createElement('div');
@@ -1735,12 +1828,19 @@ function appendOverflowEditor(container, msg) {
       const textarea = document.createElement('textarea');
       textarea.className = 'msg-edit-textarea';
       textarea.value = initialText ?? target.text;
+      textarea.setAttribute('aria-label', label.textContent);
+      textarea.addEventListener('input', () => {
+        msg.shortenDrafts[target.targetId] = textarea.value;
+        void persistActiveSession();
+      });
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'btn btn-ghost btn-xs';
       removeBtn.textContent = 'Keep original';
       removeBtn.addEventListener('click', () => {
         shortenAreas.delete(target.targetId);
+        delete msg.shortenDrafts[target.targetId];
+        void persistActiveSession();
         box.remove();
       });
       shortenAreas.set(target.targetId, textarea);
@@ -1749,16 +1849,20 @@ function appendOverflowEditor(container, msg) {
     };
 
     for (const target of shortenTargets) {
-      if (activeShortens.has(target.targetId)) {
-        mountShortenEditor(target, activeShortens.get(target.targetId));
+      if (Object.hasOwn(msg.shortenDrafts, target.targetId)) {
+        mountShortenEditor(target, msg.shortenDrafts[target.targetId]);
       }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-secondary btn-xs';
-      btn.disabled = Boolean(state.activeAbortController || editorRestriction());
       const snippet = target.text.length > 52 ? `${target.text.slice(0, 52)}…` : target.text;
       btn.textContent = `${target.label}: ${snippet}`;
-      btn.addEventListener('click', () => mountShortenEditor(target, target.text));
+      btn.addEventListener('click', () => {
+        if (shortenAreas.has(target.targetId)) return;
+        msg.shortenDrafts[target.targetId] = target.text;
+        mountShortenEditor(target, target.text);
+        void persistActiveSession();
+      });
       choices.append(btn);
     }
     shortenWrap.append(title, choices, editorsHost);
@@ -1770,39 +1874,21 @@ function appendOverflowEditor(container, msg) {
   const repreviewBtn = document.createElement('button');
   repreviewBtn.type = 'button';
   repreviewBtn.className = 'btn btn-primary btn-xs';
-  repreviewBtn.textContent = 'Re-preview (1-page check)';
-  repreviewBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
+  repreviewBtn.textContent = msg.versionConflict ? 'Re-preview on latest' : 'Re-preview (1-page check)';
+  repreviewBtn.disabled = Boolean(msg.reviewUnavailable);
   const discardBtn = document.createElement('button');
   discardBtn.type = 'button';
   discardBtn.className = 'btn btn-ghost btn-xs';
   discardBtn.textContent = 'Discard';
-  discardBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
   const feedback = document.createElement('p');
   feedback.setAttribute('role', 'status');
 
-  repreviewBtn.addEventListener('click', async () => {
-    const edits = [];
-    for (const [operationId, textarea] of editAreas) {
-      const value = textarea.value.trim();
-      if (!value) {
-        feedback.textContent = 'Enter wording before re-previewing.';
-        return;
-      }
-      edits.push({ operationId, text: value });
-    }
-    const extraShortens = [];
-    for (const [targetId, textarea] of shortenAreas) {
-      const value = textarea.value.trim();
-      if (value) extraShortens.push({ targetId, text: value });
-    }
-    await runPreviewConfirm(msg, { edits, extraShortens }, { feedback, controls: [repreviewBtn, discardBtn] });
-  });
-
-  discardBtn.addEventListener('click', async () => {
-    await runDiscardConfirm(msg, { feedback, controls: [repreviewBtn, discardBtn] });
-  });
-
-  actions.append(repreviewBtn, discardBtn, feedback);
+  feedback.textContent = msg.reviewError || '';
+  repreviewBtn.addEventListener('click', () => runPreviewConfirm(msg, { repreviewOnLatest: msg.versionConflict, feedback }));
+  discardBtn.addEventListener('click', () => runDiscardConfirm(msg, feedback));
+  actions.append(repreviewBtn);
+  appendReviewRecovery(actions, msg);
+  actions.append(discardBtn, feedback);
   panel.append(actions);
   container.append(panel);
 }
@@ -1824,14 +1910,19 @@ function appendConfirmEditAction(container, msg) {
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.className = 'btn btn-primary btn-xs';
+  const dirtyHint = document.createElement('p');
+  dirtyHint.setAttribute('role', 'status');
+  dirtyHint.textContent = 'Re-preview your wording before applying.';
   const selectedIds = () => confirmable.filter((o) => o.selected !== false).map((o) => o.operationId);
   const syncApplyButton = () => {
     const chosen = selectedIds();
+    const dirty = Object.keys(msg.wordingDrafts || {}).length > 0;
+    dirtyHint.hidden = !dirty || msg.reviewUnavailable;
     applyBtn.textContent = confirmable.length >= 2
       ? `Apply selected (${chosen.length})`
       : 'Apply to resume';
     applyBtn.disabled = Boolean(
-      state.activeAbortController || editorRestriction() || msg.versionConflict ||
+      msg.reviewUnavailable || msg.versionConflict || dirty ||
       (confirmable.length >= 2 && chosen.length === 0),
     );
   };
@@ -1842,24 +1933,20 @@ function appendConfirmEditAction(container, msg) {
   discardBtn.type = 'button';
   discardBtn.className = 'btn btn-ghost btn-xs';
   discardBtn.textContent = 'Discard';
-  discardBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
 
   const feedback = document.createElement('p');
   feedback.setAttribute('role', 'status');
 
   applyBtn.addEventListener('click', async () => {
-    if (applyBtn.disabled || state.activeAbortController || editorRestriction()) return;
+    if (applyBtn.disabled || !beginReviewRequest(msg)) return;
     const chosen = selectedIds();
     if (confirmable.length >= 2 && !chosen.length) {
       feedback.textContent = 'Select at least one item to apply.';
+      endReviewRequest(msg);
       return;
     }
     const mySessionToken = state.sessionToken;
     const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-    applyBtn.dataset.submitting = '1';
-    discardBtn.dataset.submitting = '1';
-    applyBtn.disabled = true;
-    discardBtn.disabled = true;
     feedback.textContent = 'Saving verified resume…';
     const requestPayload = {
       token,
@@ -1877,25 +1964,10 @@ function appendConfirmEditAction(container, msg) {
       });
       const data = await response.json().catch(() => null);
       if (state.sessionToken !== mySessionToken) return;
-      if (response.status === 409) {
-        if (data?.code === 'WORKSPACE_BUSY') {
-          feedback.textContent = data?.error || 'Another edit is still running in this workspace. Retry when it finishes.';
-          applyBtn.textContent = 'Retry apply';
-          applyBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
-          discardBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
-          return;
-        }
-        if (data?.code === 'RESUME_VERSION_CONFLICT') {
-          msg.versionConflict = true;
-          renderChatThread();
-          await persistActiveSession();
-          return;
-        }
-        feedback.textContent = data?.error || 'This edit preview expired or the resume changed. Send your edit request again.';
-        delete msg.confirmToken;
+      if (!response.ok || !data) {
+        await showReviewRequestError(msg, response, data, feedback);
         return;
       }
-      if (!response.ok || !data) throw new Error(data?.error || 'Apply failed');
       if (data.clarify) {
         msg.intent = 'clarify';
         msg.text = data.clarify.reply || '';
@@ -1916,31 +1988,29 @@ function appendConfirmEditAction(container, msg) {
       });
     } catch (error) {
       feedback.textContent = error?.message || 'Could not apply the edit. Try again.';
-      syncApplyButton();
-      discardBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
     } finally {
-      delete applyBtn.dataset.submitting;
-      delete discardBtn.dataset.submitting;
+      endReviewRequest(msg);
     }
   });
 
   discardBtn.addEventListener('click', async () => {
-    await runDiscardConfirm(msg, { feedback, controls: [applyBtn, discardBtn] });
+    await runDiscardConfirm(msg, feedback);
   });
 
-  actions.append(applyBtn);
-  if (msg.versionConflict) {
+  actions.append(applyBtn, dirtyHint);
+  appendReviewRecovery(actions, msg);
+  if (msg.versionConflict && !msg.reviewUnavailable) {
     const latestBtn = document.createElement('button');
     latestBtn.type = 'button';
     latestBtn.className = 'btn btn-secondary btn-xs';
     latestBtn.textContent = 'Re-preview on latest';
-    latestBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
     latestBtn.addEventListener('click', async () => {
-      await runPreviewConfirm(msg, { repreviewOnLatest: true }, { feedback, controls: [latestBtn, discardBtn] });
+      await runPreviewConfirm(msg, { repreviewOnLatest: true, feedback });
     });
     feedback.textContent = 'The resume changed since this preview. Your candidate wording is kept — re-preview on the latest version.';
     actions.append(latestBtn);
   }
+  if (msg.reviewError) feedback.textContent = msg.reviewError;
   actions.append(discardBtn, feedback);
   container.append(actions);
 }
@@ -1976,6 +2046,7 @@ function appendEditOutcomes(container, msg, outcomes) {
       checkbox.setAttribute('aria-label', `Select change for ${outcome.target || 'Resume'}`);
       checkbox.addEventListener('change', () => {
         outcome.selected = checkbox.checked;
+        void persistActiveSession();
         applyButtonSyncers.get(msg)?.();
       });
       checkWrap.append(checkbox);
@@ -1997,7 +2068,6 @@ function appendEditOutcomes(container, msg, outcomes) {
       editBtn.type = 'button';
       editBtn.className = 'btn btn-ghost btn-xs msg-edit-inline-btn';
       editBtn.textContent = 'Edit';
-      editBtn.disabled = Boolean(state.activeAbortController || editorRestriction());
       editBtn.addEventListener('click', () => {
         if (!inlineEditorHost) return;
         inlineEditorHost.hidden = !inlineEditorHost.hidden;
@@ -2032,16 +2102,19 @@ function appendEditOutcomes(container, msg, outcomes) {
     if (msg.confirmToken && !msg.overflowEditable && outcome.status === 'needs_confirm' && outcome.operationId) {
       inlineEditorHost = document.createElement('div');
       inlineEditorHost.className = 'msg-edit-inline-editor';
-      inlineEditorHost.hidden = true;
+      inlineEditorHost.hidden = !Object.hasOwn(msg.wordingDrafts || {}, outcome.operationId);
       const textarea = document.createElement('textarea');
       textarea.className = 'msg-edit-textarea';
-      textarea.value = outcome.text || '';
+      textarea.value = msg.wordingDrafts?.[outcome.operationId] ?? outcome.text ?? '';
+      textarea.setAttribute('aria-label', `Edit wording for ${outcome.target || 'Resume'}`);
+      textarea.addEventListener('input', () => updateWordingDraft(msg, outcome, textarea.value));
       const inlineActions = document.createElement('div');
       inlineActions.className = 'msg-edit-inline-actions';
       const repreviewBtn = document.createElement('button');
       repreviewBtn.type = 'button';
       repreviewBtn.className = 'btn btn-secondary btn-xs';
       repreviewBtn.textContent = 'Re-preview';
+      repreviewBtn.disabled = Boolean(msg.reviewUnavailable || msg.versionConflict);
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'btn btn-ghost btn-xs';
@@ -2055,14 +2128,11 @@ function appendEditOutcomes(container, msg, outcomes) {
           inlineStatus.textContent = 'Enter wording before re-previewing.';
           return;
         }
-        await runPreviewConfirm(
-          msg,
-          { edits: [{ operationId: outcome.operationId, text: nextText }] },
-          { feedback: inlineStatus, controls: [repreviewBtn, cancelBtn] },
-        );
+        await runPreviewConfirm(msg, { feedback: inlineStatus });
       });
       cancelBtn.addEventListener('click', () => {
         textarea.value = outcome.text || '';
+        updateWordingDraft(msg, outcome, textarea.value);
         inlineStatus.textContent = '';
         inlineEditorHost.hidden = true;
       });
@@ -2147,7 +2217,16 @@ function createMessageElement(msg) {
     renderFormattedText(body, msg.text);
     wrap.append(body);
   }
-  appendEditOutcomes(wrap, msg, legacyOverflow ? [...outcomes, { kind: 'layout', status: 'needs_clarification' }] : outcomes);
+  let outcomeContainer = wrap;
+  if (msg.confirmToken) {
+    outcomeContainer = document.createElement('fieldset');
+    outcomeContainer.className = 'msg-review-controls';
+    outcomeContainer.setAttribute('aria-label', 'Review proposed changes');
+    reviewFields.set(msg, outcomeContainer);
+    wrap.append(outcomeContainer);
+  }
+  appendEditOutcomes(outcomeContainer, msg, legacyOverflow ? [...outcomes, { kind: 'layout', status: 'needs_clarification' }] : outcomes);
+  if (msg.confirmToken) syncReviewControls(msg);
 
   if (Array.isArray(msg.missingKeywords) && msg.missingKeywords.length > 0) {
     const gaps = document.createElement('p');
@@ -2292,8 +2371,9 @@ function setBusy(busy) {
   els.btnRestoreRevision.disabled = busy;
   els.btnClearChat.disabled = busy;
   for (const button of els.revisionBar.querySelectorAll('button')) button.disabled = busy;
-  for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button, .msg-edit-confirm button, .msg-edit-inline-btn, .msg-edit-overflow-panel button')) {
-    button.disabled = busy || Boolean(restriction) || button.dataset.submitting === '1';
+  for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button')) button.disabled = busy || Boolean(restriction);
+  for (const msg of state.messages) {
+    if (msg.confirmToken) syncReviewControls(msg);
   }
   els.editorContextNote.textContent = restriction;
   els.editorContextNote.hidden = !restriction;
@@ -3411,6 +3491,7 @@ function restoreSavedSessionIntoState(savedSession) {
   els.jdTextarea.value =
     savedSession.jobDescription ?? savedSession.lastResult?.jobDescription ?? '';
   state.messages = Array.isArray(savedSession.messages) ? savedSession.messages : [];
+  restoreReviewInputs(state.messages);
   els.chatInput.value = savedSession.composerText || '';
   state.companyManual = savedSession.companyManual === true;
   state.jobTitleManual = savedSession.jobTitleManual === true;

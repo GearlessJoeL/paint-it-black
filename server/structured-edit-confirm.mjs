@@ -15,6 +15,13 @@ export function confirmEditUnavailable(message = 'This edit preview expired or t
   });
 }
 
+function supersededPreview() {
+  return Object.assign(new Error('This preview was replaced. Use the latest card for this edit.'), {
+    code: 'RESUME_PREVIEW_SUPERSEDED',
+    statusCode: 409,
+  });
+}
+
 function prunePending(entries, now) {
   for (const [token, entry] of entries) {
     if (entry.expiresAt <= now && !entry.pending) entries.delete(token);
@@ -131,6 +138,10 @@ function validateTokenAndSession(body, allowedKeys) {
   return { token, sessionKey };
 }
 
+export function invalidEditPreview(message) {
+  return Object.assign(new Error(message), { code: 'INVALID_EDIT_PREVIEW', statusCode: 422 });
+}
+
 function validateSelectedIds(raw) {
   if (raw === undefined) return null;
   if (!Array.isArray(raw) || raw.length > 12 ||
@@ -155,13 +166,13 @@ function validatePreviewBody(body) {
   const edits = [];
   if (body.edits !== undefined) {
     if (!Array.isArray(body.edits) || body.edits.length > 12) {
-      throw confirmEditUnavailable('Invalid inline edit payload.');
+      throw invalidEditPreview('Select up to 12 changes to edit.');
     }
     for (const item of body.edits) {
       if (!item || typeof item !== 'object' || Array.isArray(item) ||
           typeof item.operationId !== 'string' || !item.operationId.trim() || item.operationId.length > 64 ||
           typeof item.text !== 'string' || !item.text.trim() || item.text.length > 1200) {
-        throw confirmEditUnavailable('Enter valid wording for each edited bullet.');
+        throw invalidEditPreview('Enter 1 to 1200 characters for each edited bullet.');
       }
       edits.push({ operationId: item.operationId.trim(), text: item.text.trim() });
     }
@@ -169,13 +180,13 @@ function validatePreviewBody(body) {
   const extraShortens = [];
   if (body.extraShortens !== undefined) {
     if (!Array.isArray(body.extraShortens) || body.extraShortens.length > 8) {
-      throw confirmEditUnavailable('Invalid shortened bullet payload.');
+      throw invalidEditPreview('Select up to 8 other bullets to shorten.');
     }
     for (const item of body.extraShortens) {
       if (!item || typeof item !== 'object' || Array.isArray(item) ||
           typeof item.targetId !== 'string' || !item.targetId.trim() || item.targetId.length > 80 ||
           typeof item.text !== 'string' || !item.text.trim() || item.text.length > 1200) {
-        throw confirmEditUnavailable('Enter valid wording for each shortened bullet.');
+        throw invalidEditPreview('Enter 1 to 1200 characters for each shortened bullet.');
       }
       extraShortens.push({ targetId: item.targetId.trim(), text: item.text.trim() });
     }
@@ -184,12 +195,20 @@ function validatePreviewBody(body) {
   return { token, sessionKey, edits, extraShortens, selectedOperationIds, repreviewOnLatest };
 }
 
+function replayedPreview(entries, entry, request) {
+  if (entry.previewRequestHash !== hashSnapshot(JSON.stringify(request))) return null;
+  const next = entries.get(entry.successor);
+  if (!next || next.expiresAt <= Date.now()) return null;
+  return next.previewResponse || null;
+}
+
 export function peekPendingEdit(registry, body, { mode = 'confirm' } = {}) {
-  const { token, sessionKey } = mode === 'preview'
+  const validated = mode === 'preview'
     ? validatePreviewBody(body)
     : mode === 'discard'
       ? validateTokenAndSession(body, new Set(['token', 'sessionKey']))
       : validateConfirmBody(body);
+  const { token, sessionKey } = validated;
   const entries = pendingByRegistry.get(registry);
   if (!entries) throw confirmEditUnavailable();
   const now = Date.now();
@@ -198,6 +217,7 @@ export function peekPendingEdit(registry, body, { mode = 'confirm' } = {}) {
   if (!entry || entry.sessionKey !== sessionKey || entry.expiresAt <= now) {
     throw confirmEditUnavailable();
   }
+  if (entry.superseded && (mode !== 'preview' || !replayedPreview(entries, entry, validated))) throw supersededPreview();
   return {
     resumeId: entry.resumeId || '',
     workspace: entry.workspace,
@@ -213,7 +233,7 @@ export function discardPendingEdit(registry, body) {
   const entries = pendingByRegistry.get(registry);
   if (!entries) return { ok: true, discarded: false };
   const entry = entries.get(token);
-  if (!entry || entry.sessionKey !== sessionKey) return { ok: true, discarded: false };
+  if (!entry || entry.sessionKey !== sessionKey || entry.superseded) return { ok: true, discarded: false };
   if (entry.pending) {
     throw Object.assign(new Error('An apply operation is already running for this edit.'), {
       code: 'WORKSPACE_BUSY',
@@ -232,6 +252,11 @@ export async function runPendingEditPreview(registry, body, executor) {
   const now = Date.now();
   prunePending(entries, now);
   const entry = entries.get(token);
+  if (entry?.sessionKey === sessionKey && entry.superseded) {
+    const replay = replayedPreview(entries, entry, validated);
+    if (replay) return replay;
+    throw supersededPreview();
+  }
   if (!entry || entry.sessionKey !== sessionKey || entry.expiresAt <= now || entry.result || !entry.payload) {
     throw confirmEditUnavailable();
   }
@@ -244,29 +269,24 @@ export async function runPendingEditPreview(registry, body, executor) {
   entry.pending = Promise.resolve().then(() => executor(entry.payload, validated));
   try {
     const outcome = await entry.pending;
-    if (outcome?.updatedPayload) {
-      const nextPayload = outcome.updatedPayload;
-      let newSize = 0;
-      if (!nextPayload.overflowOnly) {
-        const r = nextPayload.receipt;
-        if (!r || typeof r.compiledTex !== 'string' || !Buffer.isBuffer(r.compiledPdf) ||
-            !r.compiledPdf.length || r.compiledPdf.length > MAX_PDF_BYTES ||
-            r.compiledPdf.subarray(0, 5).toString() !== '%PDF-') {
-          throw confirmEditUnavailable('Could not cache the updated edit preview.');
-        }
-        newSize = r.compiledPdf.length + Buffer.byteLength(r.compiledTex, 'utf8');
-      }
-      while (cacheBytes(entries) - (entry.size || 0) + newSize > MAX_CACHE_BYTES) {
-        const evictable = [...entries].find(([k, e]) => k !== token && !e.pending);
-        if (!evictable) throw confirmEditUnavailable('Preview cache is full. Try again.');
-        entries.delete(evictable[0]);
-      }
-      entry.payload = nextPayload;
-      entry.overflowOnly = Boolean(nextPayload.overflowOnly);
-      entry.size = newSize;
-      entry.expiresAt = Date.now() + CONFIRM_TTL_MS;
+    if (!outcome?.updatedPayload) return outcome?.response;
+    // Replace the receipt atomically. A window displaying the previous wording
+    // must not be able to publish bytes compiled for the new preview.
+    const previousSize = entry.size;
+    entry.size = 0;
+    const successor = issuePendingEditToken(registry, { ...outcome.updatedPayload, sessionKey });
+    if (!successor) {
+      entry.size = previousSize;
+      throw confirmEditUnavailable('Could not cache the updated preview. Try again.');
     }
-    return outcome?.response;
+    const response = { ...outcome.response, confirmToken: successor };
+    entries.get(successor).previewResponse = response;
+    entry.superseded = true;
+    entry.successor = successor;
+    entry.previewRequestHash = hashSnapshot(JSON.stringify(validated));
+    delete entry.previewResponse;
+    delete entry.payload;
+    return response;
   } finally {
     delete entry.pending;
   }
@@ -283,18 +303,26 @@ export async function runPendingEditConfirmation(registry, body, executor) {
   if (!entry || entry.sessionKey !== sessionKey || entry.expiresAt <= now) {
     throw confirmEditUnavailable();
   }
-  if (entry.pending) return entry.pending;
-  if (entry.result) return entry.result;
+  if (entry.superseded) throw supersededPreview();
+  const allIds = entry.allIds || entry.payload?.approved.map((item) => item.operationId) || [];
+  const selection = [...(validated.selectedOperationIds || allIds)].sort().join(',');
+  if (entry.pending || entry.result) {
+    if (selection !== entry.selection) throw supersededPreview();
+    return entry.pending || entry.result;
+  }
   if (!entry.payload) throw confirmEditUnavailable();
   if (entry.payload.overflowOnly) {
     throw confirmEditUnavailable('This edit still overflows one page. Shorten the wording and re-preview before applying.');
   }
 
+  entry.selection = selection;
+  entry.allIds = allIds;
   entry.pending = Promise.resolve().then(() => executor(entry.payload, validated));
   try {
     const result = await entry.pending;
     if (result?.ok) {
       entry.result = result;
+      delete entry.previewResponse;
       entry.size = 0;
       delete entry.payload;
     } else if (result?.clarify) {

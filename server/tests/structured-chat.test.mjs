@@ -746,6 +746,10 @@ test('confirm tokens bind strictly to their workspace on both first apply and ca
   // Case 3: Restore v1 in workspace A; retrying the v2 confirm still returns the pinned v2 PDF URL (not active v1).
   config.resumeRepoDir = workspaceA;
   await service.restoreRevision(initialA.folderSlug, 1);
+  assert.equal(retryBody.result.texUrl, `/api/resumes/${expectedResumeId}/tex?version=2`);
+  const v2TexRes = await fetch(baseUrl + retryBody.result.texUrl);
+  assert.equal(v2TexRes.status, 200);
+  assert.match(await v2TexRes.text(), /Provisioned Kubernetes clusters using Terraform/);
   const v2PdfRes = await fetch(baseUrl + retryBody.result.downloadUrl);
   assert.equal(v2PdfRes.status, 200);
   const v2PdfText = await extractResumePdfText(Buffer.from(await v2PdfRes.arrayBuffer()));
@@ -1060,7 +1064,15 @@ test('inline preview-confirm edit, discard-confirm, and repreviewOnLatest work w
   assert.equal(previewBody.editOutcomes[0].text, customWording);
   assert.equal(state.calls, callsAfterTurn1);
 
-  const confirmRes = await postJson('/api/chat/confirm-edit', { token: pending1.confirmToken, sessionKey });
+  assert.notEqual(previewBody.confirmToken, pending1.confirmToken);
+  const previewRetry = await postJson('/api/chat/preview-confirm', {
+    token: pending1.confirmToken, sessionKey, edits: [{ operationId: opId, text: customWording }],
+  });
+  assert.deepEqual(await previewRetry.json(), previewBody);
+  const staleCard = await postJson('/api/chat/confirm-edit', { token: pending1.confirmToken, sessionKey });
+  assert.equal(staleCard.status, 409);
+  assert.equal((await staleCard.json()).code, 'RESUME_PREVIEW_SUPERSEDED');
+  const confirmRes = await postJson('/api/chat/confirm-edit', { token: previewBody.confirmToken, sessionKey });
   assert.equal(confirmRes.status, 200);
   const confirmBody = await confirmRes.json();
   assert.equal(confirmBody.result.activeVersion, 2);
@@ -1114,8 +1126,9 @@ test('inline preview-confirm edit, discard-confirm, and repreviewOnLatest work w
     token: pending3.confirmToken, sessionKey, repreviewOnLatest: true,
   });
   assert.equal(repreviewLatest.status, 200);
-  assert.equal((await repreviewLatest.json()).ok, true);
-  const appliedLatest = await postJson('/api/chat/confirm-edit', { token: pending3.confirmToken, sessionKey });
+  const latestPreview = await repreviewLatest.json();
+  assert.equal(latestPreview.ok, true);
+  const appliedLatest = await postJson('/api/chat/confirm-edit', { token: latestPreview.confirmToken, sessionKey });
   assert.equal(appliedLatest.status, 200);
   const latestBody = await appliedLatest.json();
   assert.equal(latestBody.result.activeVersion, 4);
@@ -1172,9 +1185,23 @@ test('partial multi-item apply saves selected item, preserves remaining and reje
   const callsBeforeApply = state.calls;
 
   // Apply only the work bullet first.
+  const firstSelection = { token: pending.confirmToken, sessionKey, selectedOperationIds: [opWork] };
+  const disconnect = new AbortController();
+  const metadataPath = path.join(path.dirname(initial.texPath), 'metadata.json');
+  const rename = fs.rename.bind(fs);
+  const publish = t.mock.method(fs, 'rename', async (from, to) => {
+    const result = await rename(from, to);
+    if (to === metadataPath) disconnect.abort();
+    return result;
+  });
+  // Disconnect at the commit boundary. A retry must recover the successful
+  // selection and the remaining card without writing a second revision.
+  const applied = await service.confirmStructuredEdit(firstSelection, { signal: disconnect.signal });
+  publish.mock.restore();
+  assert.equal(disconnect.signal.aborted, true);
   const firstRes = await fetch(baseUrl + '/api/chat/confirm-edit', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: pending.confirmToken, sessionKey, selectedOperationIds: [opWork] }),
+    body: JSON.stringify(firstSelection),
   });
   assert.equal(firstRes.status, 200);
   const firstBody = await firstRes.json();
@@ -1182,6 +1209,12 @@ test('partial multi-item apply saves selected item, preserves remaining and reje
   assert.equal(firstBody.result.activeVersion, 2);
   assert.deepEqual(firstBody.result.editOutcomes.map(({ status }) => status), ['applied', 'needs_confirm', 'rejected']);
   assert.ok(firstBody.remainingConfirmToken);
+  assert.equal(firstBody.remainingConfirmToken, applied.remainingConfirmToken);
+  const changedSelection = await fetch(baseUrl + '/api/chat/confirm-edit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...firstSelection, selectedOperationIds: [opSkill] }),
+  });
+  assert.equal(changedSelection.status, 409);
   const v2Tex = await fs.readFile(firstBody.result.texPath, 'utf8');
   assert.ok(v2Tex.includes('Provisioned clusters using Terraform.'));
   assert.ok(!v2Tex.includes('Rust'));
@@ -1240,10 +1273,25 @@ test('overflow card lets user shorten wording or trim another bullet in place an
   const shortenTarget = overflowRes.shortenTargets[0];
   const shortAddition = 'Prepared inventory records for volunteer shifts.';
   const shorterExisting = 'Prepared documentation for volunteers.';
+  const opId = overflowRes.overflowCandidates[0].operationId;
+  const invalidPreview = await fetch(baseUrl + '/api/chat/preview-confirm', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: overflowRes.confirmToken, sessionKey,
+      edits: [{ operationId: opId, text: 'Prepared records.\nVerified supplies.' }] }),
+  });
+  assert.equal(invalidPreview.status, 422);
+  assert.equal((await invalidPreview.json()).code, 'INVALID_EDIT_PREVIEW');
+  const unchanged = await service.previewStructuredEdit({
+    token: overflowRes.confirmToken, sessionKey,
+    edits: [{ operationId: opId, text: shortAddition }],
+    extraShortens: [{ targetId: shortenTarget.targetId, text: shortenTarget.text }],
+  });
+  assert.equal(unchanged.ok, true);
+  assert.deepEqual(unchanged.extraShortens, []);
   const previewRes = await fetch(baseUrl + '/api/chat/preview-confirm', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      token: overflowRes.confirmToken,
+      token: unchanged.confirmToken,
       sessionKey,
       edits: [{ operationId: overflowRes.overflowCandidates[0].operationId, text: shortAddition }],
       extraShortens: [{ targetId: shortenTarget.targetId, text: shorterExisting }],
@@ -1254,10 +1302,15 @@ test('overflow card lets user shorten wording or trim another bullet in place an
   assert.equal(previewBody.ok, true);
   assert.equal(previewBody.overflow, false);
   assert.equal(previewBody.pageCount, 1);
+  const previewShorten = previewBody.editOutcomes.find(({ kind }) => kind === 'layout_shorten');
+  assert.equal(previewShorten.originalText, shortenTarget.text);
+  assert.equal(previewShorten.text, shorterExisting);
+  assert.equal(previewShorten.status, 'needs_confirm');
+  assert.equal(previewShorten.operationId, undefined);
 
   const applyRes = await fetch(baseUrl + '/api/chat/confirm-edit', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: overflowRes.confirmToken, sessionKey }),
+    body: JSON.stringify({ token: previewBody.confirmToken, sessionKey }),
   });
   assert.equal(applyRes.status, 200);
   const applyBody = await applyRes.json();
@@ -1268,6 +1321,53 @@ test('overflow card lets user shorten wording or trim another bullet in place an
   const pdfText = await extractResumePdfText(await fs.readFile(applyBody.result.pdfPath));
   assert.ok(pdfText.includes(shortAddition), pdfText);
   assert.ok(pdfText.includes(shorterExisting), pdfText);
+  const metadata = JSON.parse(await fs.readFile(path.join(path.dirname(applyBody.result.texPath), 'metadata.json')));
+  assert.ok(metadata.editOutcomes.some((item) =>
+    item.kind === 'layout_shorten' && item.status === 'applied' && item.text === shorterExisting));
+});
+
+test('a model paraphrase of a specifically quoted sentence uses the exact wording in the saved PDF', async (t) => {
+  const { service, initial, state } = await fixture(t);
+  const original = 'I reviewed pantry inventory records.';
+  const message = `Add this verbatim to Highlights: "${original}"`;
+  const paraphrase = 'Reviewed pantry inventory records.';
+  state.answer = (context) => {
+    const user = context.sources.find(({ text }) => text === message);
+    const step = operation(context, 'append_bullet', paraphrase, user);
+    step.facts[0].quote = original;
+    return { intent: 'edit', baseRevision: context.revision, operations: [step] };
+  };
+  const sessionKey = 'fixture-exact-quote';
+  let result = await service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey,
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-original-001', message });
+  if (result.intent === 'confirm') {
+    assert.equal(result.editOutcomes[0].text, original);
+    result = (await service.confirmStructuredEdit({ token: result.confirmToken, sessionKey })).result;
+  }
+  assert.equal(result.pageCount, 1);
+  assert.ok((await extractResumePdfText(await fs.readFile(result.pdfPath))).includes(original));
+});
+
+test('a one-page model retry cannot rewrite explicitly locked wording', async (t) => {
+  const { service, initial, state } = await fixture(t, { maxRepairAttempts: 1 });
+  const original = `Reviewed ${'also '.repeat(500)}pantry inventory records.`;
+  const short = 'Reviewed pantry inventory records.';
+  const message = `I reviewed pantry inventory records. Keep this wording verbatim: "${original}"`;
+  const before = await fs.readFile(initial.pdfPath);
+  state.answer = (context, prompt) => {
+    const user = context.sources.find(({ text }) => text === message);
+    const retry = prompt.includes('One-page layout retry');
+    if (retry) assert.match(prompt, /Keep those words unchanged/);
+    const step = operation(context, 'append_bullet', retry ? short : original, user);
+    step.facts[0].quote = original;
+    return { intent: 'edit', baseRevision: context.revision, operations: [step] };
+  };
+  const result = await service.runChatTurn({ ...POSTING, editProtocol: 1, sessionKey: 'fixture-locked-layout',
+    folderSlug: initial.folderSlug, baseVersion: 1, messageId: 'fixture-locked-001', message });
+  assert.equal(result.intent, 'clarify');
+  assert.equal(result.overflowEditable, true);
+  assert.equal(result.overflowCandidates[0].text, original);
+  assert.deepEqual(await fs.readFile(initial.pdfPath), before);
 });
 
 test('tightenTextLocally abbreviates connectors and aliases without losing factual equivalence', () => {
@@ -1278,4 +1378,79 @@ test('tightenTextLocally abbreviates connectors and aliases without losing factu
   assert.ok(tightened.includes('DynamoDB'));
   assert.ok(tightened.includes('500'));
   assert.doesNotMatch(tightened, /\bin order to\b/i);
+});
+
+
+test('stale review never moves a rewritten bullet to a different employer with identical wording', async (t) => {
+  const master = INFRASTRUCTURE_MASTER.replace('\\section{Technical Skills}', String.raw`\resumeSubheading{Pine Works}{2023}{Platform Engineer}{Remote}
+\begin{itemize}
+\item Documented deployment procedures.
+\end{itemize}
+\section{Technical Skills}`);
+  const { service, initial, state } = await fixture(t, { master });
+  const sessionKey = 'fixture-rebase-same-bullets';
+  const setup = { ...POSTING, sessionKey, folderSlug: initial.folderSlug, editProtocol: 1, baseVersion: 1 };
+  const ask = (messageId, text) => {
+    const message = 'At Juniper Lab, I ' + text;
+    state.answer = (context) => {
+      const target = context.targets.find((item) => item.operation === 'rewrite_bullet' &&
+        item.label.includes('Juniper Lab') && item.text === 'Documented deployment procedures.');
+      const source = context.sources.find((item) => item.text === message);
+      return { intent: 'edit', baseRevision: context.revision, operations: [{
+        operation: 'rewrite_bullet', targetId: target.id, text, riskLevel: 'needs_review',
+        reviewReason: 'Confirm wording.', facts: [{ sourceId: source.id, quote: message, claim: text }],
+      }] };
+    };
+    return service.runChatTurn({ ...setup, message, messageId });
+  };
+  const pending = await ask('fixture-same-role-old', 'Provisioned Kubernetes clusters.');
+  const intervening = await ask('fixture-same-role-new', 'Maintained release dashboards.');
+  const saved = await service.confirmStructuredEdit({ sessionKey, token: intervening.confirmToken });
+  assert.equal(saved.result.activeVersion, 2);
+  await assert.rejects(service.previewStructuredEdit({
+    sessionKey, token: pending.confirmToken, repreviewOnLatest: true,
+  }), { code: 'RESUME_TARGET_CHANGED' });
+  assert.equal((await service.listRevisions(initial.folderSlug)).length, 2);
+  const pdf = await extractResumePdfText(await fs.readFile(saved.result.pdfPath));
+  assert.match(pdf, /Documented deployment procedures/);
+  assert.doesNotMatch(pdf, /Provisioned Kubernetes clusters/);
+});
+
+test('first draft preview can re-anchor to the same posting created by another edit', async (t) => {
+  const { service, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+  const sessionKey = 'fixture-first-draft-rebase';
+  const posting = { ...POSTING, jobTitle: 'Platform Analyst', editProtocol: 1, sessionKey };
+  const ask = (messageId, claim) => {
+    const message = 'At Juniper Lab, I ' + claim;
+    state.answer = (context) => {
+      const target = context.targets.find((item) => item.operation === 'append_bullet' && item.label.includes('Juniper Lab'));
+      const source = context.sources.find((item) => item.text === message);
+      return { intent: 'edit', baseRevision: context.revision, operations: [{
+        operation: 'append_bullet', targetId: target.id, text: claim, riskLevel: 'needs_review',
+        reviewReason: 'Confirm wording.', facts: [{ sourceId: source.id, quote: message, claim }],
+      }] };
+    };
+    return service.runChatTurn({ ...posting, message, messageId });
+  };
+  const waiting = await ask('fixture-prior-draft-a', 'Maintained payroll systems.');
+  const duplicate = await ask('fixture-prior-draft-duplicate', 'Designed network dashboards.');
+  const first = await ask('fixture-prior-draft-b', 'Designed network dashboards.');
+  const v1 = await service.confirmStructuredEdit({ sessionKey, token: first.confirmToken });
+  assert.equal(v1.result.activeVersion, 1);
+  await assert.rejects(service.previewStructuredEdit({ sessionKey, token: duplicate.confirmToken, repreviewOnLatest: true }),
+    { code: 'INVALID_EDIT_PREVIEW', message: /already in this role/ });
+  await assert.rejects(service.confirmStructuredEdit({ sessionKey, token: waiting.confirmToken }), { code: 'RESUME_VERSION_CONFLICT' });
+  const previousBullet = waiting.shortenTargets.find((target) => target.text.includes('volunteer program'));
+  const preview = await service.previewStructuredEdit({
+    sessionKey, token: waiting.confirmToken, repreviewOnLatest: true,
+    extraShortens: [{ targetId: previousBullet.targetId, text: 'Documented volunteer shifts.' }],
+  });
+  assert.notEqual(previousBullet.targetId, preview.extraShortens[0].targetId);
+  assert.equal(preview.ok, true);
+  const v2 = await service.confirmStructuredEdit({ sessionKey, token: preview.confirmToken });
+  assert.equal(v2.result.activeVersion, 2);
+  const pdf = await extractResumePdfText(await fs.readFile(v2.result.pdfPath));
+  assert.match(pdf, /Maintained payroll systems/);
+  assert.match(pdf, /Designed network dashboards/);
+  assert.match(pdf, /Documented volunteer shifts/);
 });

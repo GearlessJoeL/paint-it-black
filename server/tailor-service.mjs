@@ -36,12 +36,14 @@ import {
   carryChatEvidence,
   chatEvidenceScope,
   clarificationOutcome,
+  findExistingBullet,
   offerSavedExperiences,
   prepareStructuredEdit,
   preserveLayoutEdit,
   rejectUncommittedEdits,
   remapTargetOnDocument,
   rememberChatMessage,
+  requestedVerbatimWording,
   resolveStructuredEdit,
   tightenPlanForOnePage,
 } from './structured-edit-plan.mjs';
@@ -49,6 +51,7 @@ import {
   confirmEditUnavailable,
   discardPendingEdit,
   hashSnapshot,
+  invalidEditPreview,
   issuePendingEditToken,
   runPendingEditConfirmation,
   runPendingEditPreview,
@@ -1479,6 +1482,7 @@ export class TailorService {
       context: prepared.context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription,
       companyName: companyHint, jobTitle: jobTitleHint, history: input.history,
     };
+    const verbatim = prepared && requestedVerbatimWording(privacy.sanitizeText(userMessage));
     const prompt = prepared ? buildStructuredChatPrompt(structuredPromptOptions) : buildChatPrompt({
       privacy,
       skillDoc,
@@ -1674,14 +1678,14 @@ export class TailorService {
               fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
               prompt: buildStructuredChatPrompt({
                 ...structuredPromptOptions,
-                layoutRetry: { ...overflow, approved: pendingPlan.pending.approved.map(({ step }) => step) },
+                layoutRetry: { ...overflow, keepRequestedWording: Boolean(verbatim), approved: pendingPlan.pending.approved.map(({ step }) => step) },
               }),
             }).catch(() => null);
             signal?.throwIfAborted();
             const retryPayload = repair?.data;
             if (retryPayload?.intent === 'edit') {
               const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy });
-              const candidatePlan = preserveLayoutEdit(pendingPlan, retry);
+              const candidatePlan = preserveLayoutEdit(pendingPlan, retry, verbatim);
               if (candidatePlan?.pending) {
                 try {
                   receipt = await capturePendingReceipt(candidatePlan.pending.latex, true);
@@ -1756,7 +1760,7 @@ export class TailorService {
     };
 
     const editPlan = prepared && intent === 'edit'
-      ? resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload, privacy })
+      ? resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload, privacy, verbatim })
       : null;
     if (editPlan?.pending) {
       return stageAndEmitPendingConfirm(editPlan);
@@ -2072,14 +2076,14 @@ export class TailorService {
         model: input.model || '', effort: input.effort || '',
         fallbackSchema: STRUCTURED_CHAT_OUTPUT_SCHEMA, schemaOverride: STRUCTURED_CHAT_OUTPUT_SCHEMA,
         prompt: buildStructuredChatPrompt({ ...structuredPromptOptions,
-          layoutRetry: { ...overflow, approved: editPlan.approved.map(({ step }) => step) },
+          layoutRetry: { ...overflow, keepRequestedWording: Boolean(verbatim), approved: editPlan.approved.map(({ step }) => step) },
         }),
       }).catch(() => null);
       signal?.throwIfAborted();
       const retryPayload = repair?.data;
       if (retryPayload?.intent === 'edit') {
         const retry = resolveStructuredEdit({ tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: retryPayload, privacy });
-        const fittingPlan = preserveLayoutEdit(editPlan, retry);
+        const fittingPlan = preserveLayoutEdit(editPlan, retry, verbatim);
         if (fittingPlan?.pending) {
           await checkBase();
           return stageAndEmitPendingConfirm(fittingPlan, { alreadyRepaired: true });
@@ -2183,11 +2187,17 @@ export class TailorService {
       let hasDraft = false;
       let currentDraft = '';
       let baseVersion = 0;
-      if (entry.folderSlug) {
-        const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, entry.folderSlug);
+      const folderSlug = entry.folderSlug || buildOutputNames(entry.companyName, entry.jobTitle).folderSlug;
+      const targetDir = await resolveLocalDraftDirectory(resumeRepoDir, folderSlug);
+      if (entry.folderSlug || await localPathStat(path.join(targetDir, 'resume.tex'))) {
         currentDraft = await readArchiveFile(path.join(targetDir, 'resume.tex'), 'utf8').catch(() => '');
         const existingMeta = await readArchiveMetadata(path.join(targetDir, 'metadata.json')) || {};
-        const activeVersion = existingMeta.activeVersion || (await this.listRevisions(entry.folderSlug)).at(-1)?.version || 1;
+        if (!entry.folderSlug && (existingMeta.masterUsed !== entry.masterFilename ||
+            existingMeta.companyName !== entry.companyName || existingMeta.jobTitle !== entry.jobTitle ||
+            (existingMeta.sourceUrl || '') !== (entry.sourceUrl || ''))) {
+          throw revisionConflict();
+        }
+        const activeVersion = existingMeta.activeVersion || (await this.listRevisions(folderSlug)).at(-1)?.version || 1;
         if (!currentDraft.trim()) throw revisionConflict();
         if (!validated.repreviewOnLatest &&
             (hashSnapshot(currentDraft) !== entry.draftHash || activeVersion !== entry.baseVersion)) {
@@ -2204,13 +2214,20 @@ export class TailorService {
 
       const editsByOp = new Map(validated.edits.map((item) => [item.operationId, item.text]));
       const remappedApproved = [];
+      const alreadyPresent = new Set();
       for (const item of entry.approved || []) {
         const target = remapTargetOnDocument(doc, item.target, item.originalText || item.target?.text);
         if (!target) {
-          throw confirmEditUnavailable('The target section or bullet changed on the latest resume. Send your edit request again.');
+          throw Object.assign(new Error('The original bullet or role changed. Choose the intended target in the latest resume.'), {
+            code: 'RESUME_TARGET_CHANGED', statusCode: 409,
+          });
         }
         const edited = editsByOp.has(item.operationId);
         const nextText = edited ? editsByOp.get(item.operationId) : item.step.text;
+        if (target.operation === 'append_bullet' && findExistingBullet(doc, target, nextText)) {
+          alreadyPresent.add(item.operationId);
+          continue;
+        }
         remappedApproved.push({
           ...item,
           target,
@@ -2223,7 +2240,11 @@ export class TailorService {
       const selectedSet = validated.selectedOperationIds
         ? new Set(validated.selectedOperationIds.filter((id) => allOpIds.includes(id)))
         : new Set(allOpIds);
-      if (!selectedSet.size) throw confirmEditUnavailable('Select at least one change to preview.');
+      if (!selectedSet.size) {
+        throw invalidEditPreview(alreadyPresent.size
+          ? 'This bullet is already in this role. Edit its wording or discard the duplicate.'
+          : 'Select at least one change to preview.');
+      }
 
       const usedTargetIds = new Set(remappedApproved.map(({ target }) => target.id));
       const activeExtraShortens = body.extraShortens !== undefined
@@ -2231,11 +2252,13 @@ export class TailorService {
         : (entry.extraShortens || []);
       const resolvedShortens = [];
       for (const item of activeExtraShortens) {
-        const target = doc.targets.find((t) => t.id === item.targetId && t.operation === 'rewrite_bullet');
+        const old = entry.shortenTargets?.find((target) => target.targetId === item.targetId);
+        const descriptor = old && { ...old, id: old.targetId, operation: 'rewrite_bullet' };
+        const target = remapTargetOnDocument(doc, descriptor);
         if (!target || usedTargetIds.has(target.id)) {
-          throw confirmEditUnavailable('One of the bullets selected to shorten is no longer available on this draft.');
+          throw invalidEditPreview('The bullet selected to shorten changed. Choose Keep original or select it again on the latest draft.');
         }
-        resolvedShortens.push({ targetId: target.id, text: item.text, target });
+        if (item.text !== target.text) resolvedShortens.push({ targetId: target.id, text: item.text, target });
       }
 
       const compileOps = [
@@ -2247,8 +2270,8 @@ export class TailorService {
       let rendered;
       try {
         rendered = applyStructuredEdits(baseTexForSlots, { revisionId: baseVersion, operations: compileOps });
-      } catch {
-        throw confirmEditUnavailable('Could not apply the edited wording to this template. Check for unsupported characters and try again.');
+      } catch (error) {
+        throw invalidEditPreview(error.message || 'Check the wording and re-preview this edit.');
       }
 
       const renderedByTarget = new Map(rendered.applied.map((a) => [a.targetId, a.text]));
@@ -2257,7 +2280,12 @@ export class TailorService {
         appliedText: renderedByTarget.get(item.target.id) || item.appliedText,
       }));
       const approvedByOp = new Map(finalizedApproved.map((item) => [item.operationId, item]));
-      const updatedOutcomes = (entry.outcomes || []).map((item) => {
+      const updatedOutcomes = (entry.outcomes || []).filter((item) =>
+        item.kind !== 'layout_shorten' || item.status === 'applied').map((item) => {
+        if (alreadyPresent.has(item.operationId)) {
+          return { ...item, status: 'needs_clarification', kind: 'duplicate', selected: false,
+            message: 'This bullet is already in this role.' };
+        }
         const match = item.operationId ? approvedByOp.get(item.operationId) : null;
         if (!match) return item;
         return {
@@ -2269,7 +2297,17 @@ export class TailorService {
           ...(editsByOp.has(match.operationId) ? { message: 'Updated wording — ready to apply.' } : {}),
         };
       });
-      const shortenTargets = buildShortenTargets(doc, usedTargetIds, privacy, 8);
+      for (const { target, targetId } of resolvedShortens) {
+        updatedOutcomes.push({
+          kind: 'layout_shorten', operation: 'rewrite_bullet', targetId, status: 'needs_confirm',
+          target: privacy.sanitizeText([target.section, target.role?.organization, target.role?.title, target.role?.dates].filter(Boolean).join(' · ')),
+          originalText: privacy.sanitizeText(target.text),
+          text: privacy.sanitizeText(renderedByTarget.get(targetId)),
+          message: 'This bullet will also be shortened to fit the selected changes on one page.',
+        });
+      }
+      const shortenedIds = new Set(resolvedShortens.map(({ targetId }) => targetId));
+      const shortenTargets = buildShortenTargets(doc, usedTargetIds, privacy, 8, shortenedIds);
       const updatedOperations = finalizedApproved.map(({ operationId, step }) => ({
         operationId, operation: step.operation, targetId: step.targetId, text: step.text,
       }));
@@ -2287,7 +2325,7 @@ export class TailorService {
         const receipt = await this.#captureStagingReceipt({
           jobId,
           resumeRepoDir,
-          folderSlug: entry.folderSlug,
+          folderSlug: hasDraft ? folderSlug : '',
           hasDraft,
           baseTexForSlots,
           candidateLatex: rendered.latex,
@@ -2303,6 +2341,7 @@ export class TailorService {
         const receiptWithSelection = { ...receipt, operationIds: [...selectedSet] };
         const updatedPayload = {
           ...entry,
+          folderSlug: hasDraft ? folderSlug : '',
           baseVersion,
           masterHash,
           draftHash,
@@ -2319,7 +2358,6 @@ export class TailorService {
           response: {
             ok: true,
             overflow: false,
-            confirmToken: validated.token,
             pageCount: receipt.logSummary.pageCount,
             editOutcomes: updatedOutcomes,
             shortenTargets,
@@ -2330,6 +2368,7 @@ export class TailorService {
         if (error.code !== 'RESUME_PAGE_OVERFLOW') throw error;
         const updatedPayload = {
           ...entry,
+          folderSlug: hasDraft ? folderSlug : '',
           baseVersion,
           masterHash,
           draftHash,
@@ -2346,7 +2385,6 @@ export class TailorService {
           response: {
             ok: false,
             overflow: true,
-            confirmToken: validated.token,
             pageCount: error.layout?.pageCount || 2,
             maxOverfullHboxPt: error.layout?.maxOverfullHboxPt || 0,
             message: 'Still over one page. Shorten the wording or trim another bullet below, then re-preview.',
@@ -2535,6 +2573,7 @@ export class TailorService {
       let baseline;
       let snapshot;
       let published = false;
+      let remainingConfirmToken = '';
       try {
         baseline = await captureBaseline();
         const completedAt = new Date().toISOString();
@@ -2615,6 +2654,78 @@ export class TailorService {
           [path.join(targetDir, 'metadata.json'), { text: JSON.stringify(resultRecord, null, 2) + '\n' }],
         ]);
         if (jobMd !== null) files.set(jobMdPath, { text: jobMd });
+        let remainingOverflowEditable = false;
+        let remainingShortenTargets = [];
+        if (remainingApproved.length) {
+          const nextUnwrapped = unwrapExperience(texContent);
+          const nextDoc = describeStructuredEditDocument(nextUnwrapped.latex, { revisionId: snapshot.version });
+          const nextPrivacy = createResumePrivacy(masterLatex, nextUnwrapped.latex);
+          const remapped = [];
+          for (const item of remainingApproved) {
+            const target = remapTargetOnDocument(nextDoc, item.target, item.originalText || item.target?.text);
+            if (!target) throw revisionConflict();
+            remapped.push({
+              ...item,
+              target,
+              step: { ...item.step, targetId: target.id },
+            });
+          }
+          const remOps = remapped.map(({ operationId, step }) => ({
+            operationId, operation: step.operation, targetId: step.targetId, text: step.text,
+          }));
+          const usedIds = new Set(remapped.map(({ target }) => target.id));
+          remainingShortenTargets = buildShortenTargets(nextDoc, usedIds, nextPrivacy, 8);
+          const remRendered = applyStructuredEdits(nextUnwrapped.latex, { revisionId: snapshot.version, operations: remOps });
+          let remReceipt = null;
+          try {
+            remReceipt = await this.#captureStagingReceipt({
+              jobId: crypto.randomUUID(),
+              resumeRepoDir,
+              folderSlug: resolvedSlug,
+              hasDraft: true,
+              baseTexForSlots: nextUnwrapped.latex,
+              candidateLatex: remRendered.latex,
+              masterPath,
+              masterLatex,
+              previousExperience: nextUnwrapped,
+              jobDescription: entry.jobDescription,
+              userMessage: entry.userMessage,
+              privacy: nextPrivacy,
+              signal,
+            });
+          } catch (remErr) {
+            if (remErr.code !== 'RESUME_PAGE_OVERFLOW') throw remErr;
+            remainingOverflowEditable = true;
+          }
+          remainingConfirmToken = issuePendingEditToken(this.registry, {
+            sessionKey: body.sessionKey,
+            resumeId: entry.resumeId,
+            workspace: entry.workspace,
+            folderSlug: resolvedSlug,
+            baseVersion: snapshot.version,
+            masterFilename: entry.masterFilename,
+            masterHash: entry.masterHash,
+            draftHash: hashSnapshot(texContent),
+            operations: remOps,
+            approved: remapped,
+            outcomes: resultRecord.editOutcomes,
+            userMessage: entry.userMessage,
+            companyName: entry.companyName,
+            jobTitle: entry.jobTitle,
+            sourceUrl: entry.sourceUrl,
+            jobDescription: entry.jobDescription,
+            prepared: entry.prepared,
+            payload: entry.payload,
+            evidenceScope: entry.evidenceScope,
+            scopeFields: entry.scopeFields,
+            receipt: remReceipt,
+            overflowOnly: remainingOverflowEditable,
+            shortenTargets: remainingShortenTargets,
+            agentMeta: entry.agentMeta,
+          });
+          if (!remainingConfirmToken) throw confirmEditUnavailable('Could not prepare the remaining changes. Retry this selection.');
+        }
+
         await publishArchiveFiles(files, checkBase);
         published = true;
         resultRecord.editOutcomes = offerSavedExperiences({
@@ -2632,80 +2743,6 @@ export class TailorService {
           carryChatEvidence(this.registry, entry.evidenceScope, chatEvidenceScope({ ...entry.scopeFields, folderSlug: resolvedSlug }));
         }
 
-        let remainingConfirmToken = '';
-        let remainingOverflowEditable = false;
-        let remainingShortenTargets = [];
-        if (remainingApproved.length) {
-          const nextUnwrapped = unwrapExperience(texContent);
-          const nextDoc = describeStructuredEditDocument(nextUnwrapped.latex, { revisionId: snapshot.version });
-          const nextPrivacy = createResumePrivacy(masterLatex, nextUnwrapped.latex);
-          const remapped = [];
-          for (const item of remainingApproved) {
-            const target = remapTargetOnDocument(nextDoc, item.target, item.originalText || item.target?.text);
-            if (!target) break;
-            remapped.push({
-              ...item,
-              target,
-              step: { ...item.step, targetId: target.id },
-            });
-          }
-          if (remapped.length === remainingApproved.length) {
-            const remOps = remapped.map(({ operationId, step }) => ({
-              operationId, operation: step.operation, targetId: step.targetId, text: step.text,
-            }));
-            const usedIds = new Set(remapped.map(({ target }) => target.id));
-            remainingShortenTargets = buildShortenTargets(nextDoc, usedIds, nextPrivacy, 8);
-            const remRendered = applyStructuredEdits(nextUnwrapped.latex, { revisionId: snapshot.version, operations: remOps });
-            let remReceipt = null;
-            try {
-              remReceipt = await this.#captureStagingReceipt({
-                jobId: crypto.randomUUID(),
-                resumeRepoDir,
-                folderSlug: resolvedSlug,
-                hasDraft: true,
-                baseTexForSlots: nextUnwrapped.latex,
-                candidateLatex: remRendered.latex,
-                masterPath,
-                masterLatex,
-                previousExperience: nextUnwrapped,
-                jobDescription: entry.jobDescription,
-                userMessage: entry.userMessage,
-                privacy: nextPrivacy,
-                signal,
-              });
-            } catch (remErr) {
-              if (remErr.code !== 'RESUME_PAGE_OVERFLOW') throw remErr;
-              remainingOverflowEditable = true;
-            }
-            remainingConfirmToken = issuePendingEditToken(this.registry, {
-              sessionKey: body.sessionKey,
-              resumeId: entry.resumeId,
-              workspace: entry.workspace,
-              folderSlug: resolvedSlug,
-              baseVersion: snapshot.version,
-              masterFilename: entry.masterFilename,
-              masterHash: entry.masterHash,
-              draftHash: hashSnapshot(texContent),
-              operations: remOps,
-              approved: remapped,
-              outcomes: resultRecord.editOutcomes,
-              userMessage: entry.userMessage,
-              companyName: entry.companyName,
-              jobTitle: entry.jobTitle,
-              sourceUrl: entry.sourceUrl,
-              jobDescription: entry.jobDescription,
-              prepared: entry.prepared,
-              payload: entry.payload,
-              evidenceScope: entry.evidenceScope,
-              scopeFields: entry.scopeFields,
-              receipt: remReceipt,
-              overflowOnly: remainingOverflowEditable,
-              shortenTargets: remainingShortenTargets,
-              agentMeta: entry.agentMeta,
-            });
-          }
-        }
-
         return {
           ok: true,
           result: resultRecord,
@@ -2717,6 +2754,7 @@ export class TailorService {
         };
       } catch (error) {
         if (!published) {
+          if (remainingConfirmToken) discardPendingEdit(this.registry, { token: remainingConfirmToken, sessionKey: body.sessionKey });
           await snapshot?.rollback();
           await baseline?.rollback();
         }

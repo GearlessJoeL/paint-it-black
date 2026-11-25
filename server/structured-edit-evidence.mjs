@@ -769,6 +769,7 @@ export function equivalentEditClaim(original, revised) {
 
 function checkEditEvidence({
   facts, sources, targetRoleId, operation, text, derivedMetric, riskLevel = 'low', reviewReason = '',
+  exactUserSourceId,
 } = {}, repairs) {
   const fail = (reason) => ({ status: 'rejected', reason, reviewReason: '' });
 
@@ -797,7 +798,10 @@ function checkEditEvidence({
     const source = byId.get(fact?.sourceId);
     if (!source) return fail('A proposed claim has no confirmed evidence source.');
     if (targetRoleId && source.roleId !== targetRoleId) {
-      return fail('The cited fact belongs to a different or unspecified role.');
+      const passages = source.rolePassages?.filter((part) => findSourceSpans(part.text, fact.quote).length);
+      if (!passages?.length || passages.some((part) => part.roleId !== targetRoleId)) {
+        return fail('The cited fact belongs to a different or unspecified role. Which employer or role should receive this experience?');
+      }
     }
     const sourceSpans = findSourceSpans(source.text, fact.quote);
     const claim = exactSpan(text, fact.claim);
@@ -817,6 +821,13 @@ function checkEditEvidence({
         ? sourceSpans.flatMap((span) => userEvidencePassages(source.text, span))
         : sourceSpans.map((span) => ({ context: sourceClause(source.text, span), quote: fact.quote }))
             .filter(({ context }) => context && !hasUnsupportedContext(context));
+      // A directly requested quotation is usable as the user's own wording.
+      // Keep the source/role and surrounding negative or third-party context checks.
+      if (!passages.length && user && source.id === exactUserSourceId && fact.quote === text &&
+          !hasUnsupportedContext(source.text) && !/[?？]/u.test(source.text) &&
+          /^(?:(?:please|请|請)\s*)?(?:add|include|insert|use|write|copy|keep|把|将|將|添加|加入|保留|原样|原樣)/iu.test(source.text.trim())) {
+        passages.push({ quote: fact.quote, context: fact.quote });
+      }
 
       if (!passages.length) {
         if (operation !== 'add_skills' || !user || !supportsSkillRequest(source, primarySpan, fact, sources)) {

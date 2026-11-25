@@ -411,6 +411,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
           presented.downloadUrl = pinned.pdfUrl;
           presented.tailoredDownloadUrl = pinned.pdfUrl;
         }
+        if (pinned?.texUrl) presented.texUrl = pinned.texUrl;
         return { ...response, result: presented };
       }
       return response;

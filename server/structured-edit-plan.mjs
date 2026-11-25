@@ -61,23 +61,83 @@ function stripLegalSuffix(value) {
   return value.replace(/\b(?:inc|llc|ltd|corp|corporation|co|company)\b$/g, '').trim();
 }
 
-function matchingRole(text, targets) {
-  const words = ' ' + normalizeLabel(text) + ' ';
-  const roles = new Set(targets.filter(({ role, roleId }) => {
+const employerLocation = /(?:\bat\s+|\bjoined\s+|\b(?:work(?:ed|ing)?|employed)\s+(?:for|by)\s+|(?:我)?(?:在|入职|就职于|供职于))([^,，;；:：]+)/iu;
+
+function matchingRoles(text, targets) {
+  // "At A, I built tools for B" identifies A as the employer even when B also has a heading.
+  const location = text.match(employerLocation);
+  const words = ' ' + normalizeLabel(location?.[1] || text)
+    .replace(/(\p{Script=Han})(?=[\p{Script=Latin}\d])|([\p{Script=Latin}\d])(?=\p{Script=Han})/gu, '$1$2 ') + ' ';
+  return new Set(targets.filter(({ role, roleId }) => {
     if (!roleId) return false;
     return [role?.organization, role?.title].some((raw) => {
       const name = normalizeLabel(raw);
       const short = stripLegalSuffix(name);
-      return (name.length > 2 && words.includes(' ' + name + ' ')) ||
-        (short.length > 2 && words.includes(' ' + short + ' '));
+      return [name, short].some((alias) => alias.length > 2 &&
+        (location ? words.startsWith(' ' + alias + ' ') : words.includes(' ' + alias + ' ')));
     });
   }).map(({ roleId }) => roleId));
-  return roles.size === 1 ? [...roles][0] : null;
+}
+
+const sentenceSegments = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+const continuation = /\b(?:correction|correcting|misspoke|meant to say|actually|earlier (?:number|figure)|same (?:role|job|company)|in that role)\b|^(?:(?:i|we)\s+also\b|in addition[,，])|(?:上次|刚才|刚刚|之前)(?:说错|那句|那条)|(?:更正|纠正)一下|同一(?:岗位|公司)|^我还/iu;
+const employerCue = /(?:^|[,;.!?，。；]\s*)(?:at\s+|(?:我)?在)|\b(?:joined|left|work(?:ed|ing)? (?:at|for)|employed (?:at|by)|(?:new|other|previous) employer)\b|(?:入职|就职于|供职于|任职于|离开|在.{1,35}(?:公司|任职|工作))/iu;
+
+function namesEmployer(text) {
+  return employerCue.test(text) || /\b[Aa]t\s+\p{Lu}[\p{L}-]+/u.test(text);
+}
+
+function scopedUserEvidence(userTurns, targets, privacy) {
+  let previousRole = null;
+  const sources = [];
+  for (const turn of userTurns) {
+    const segments = [...sentenceSegments.segment(turn.text)].flatMap(({ segment }) =>
+      segment.split(/[;；\n]|(?:\band|\bbut|\bthen|[,，])\s*(?=(?:while\s+)?at\s+|在)|(?=\bjoined\s|入职|就职于|供职于)/iu))
+      .map((part) => part.trim()).filter(Boolean);
+    // Across messages only carry an explicit continuation. A new fact may belong to an
+    // employer the resume hasn't listed yet. Within a message, fragments can continue a role.
+    let roleId = continuation.test(turn.text) && !namesEmployer(turn.text) ? previousRole : null;
+    let unresolvedEmployer = false;
+    const passages = segments.map((part) => {
+      const matches = matchingRoles(part, targets);
+      if (matches.size || namesEmployer(part)) {
+        roleId = matches.size === 1 ? [...matches][0] : null;
+        if (!roleId) unresolvedEmployer = true;
+      }
+      return { roleId, text: privacy.sanitizeText(part) };
+    });
+    const roles = new Set(passages.map((part) => part.roleId));
+    // Also support "I did X. Add that under <company>" when the message has a single destination.
+    if (!unresolvedEmployer) roles.delete(null);
+    previousRole = roleId;
+    const source = {
+      ...turn, text: privacy.sanitizeText(turn.text),
+      roleId: roles.size === 1 ? roleId : null,
+      ...(roles.size > 1 && { rolePassages: passages }),
+    };
+    const previous = sources.at(-1);
+    if (previous && !previous.roleId && !previous.rolePassages && source.roleId && !/[?？]/u.test(turn.text)) {
+      const answer = normalizeLabel(turn.text);
+      const namesRole = targets.some(({ roleId, role }) => roleId === source.roleId &&
+        [role.organization, role.title].some((name) => normalizeLabel(name) === answer));
+      if (namesRole || /^(?:put|place|add|use)\s+(?:that|this|it)\s+(?:under|at|in|for)\b|^(?:把)?(?:这条|这段|刚才那条)(?:经历)?(?:放|加|写)(?:在|到)/iu.test(turn.text)) {
+        previous.roleId = source.roleId;
+      }
+    }
+    sources.push(source);
+  }
+  return sources;
 }
 
 function normalizeForDedup(value) {
   return String(value || '').normalize('NFKC').toLowerCase()
     .replace(/\s+/g, ' ').replace(/[.!?。！？]+$/u, '').trim();
+}
+
+export function findExistingBullet(document, target, text) {
+  const key = normalizeForDedup(text);
+  return document.targets.find((item) => item.operation === 'rewrite_bullet' &&
+    item.section === target.section && item.roleId === target.roleId && normalizeForDedup(item.text) === key);
 }
 
 function summarizeSourceQuotes(facts, privacy) {
@@ -95,24 +155,7 @@ function summarizeSourceQuotes(facts, privacy) {
 export function prepareStructuredEdit({ tex, masterTex, revisionId, userTurns, privacy }) {
   const document = describeStructuredEditDocument(tex, { revisionId });
   // Match aliases locally against complete headings before redacting anything.
-  const rawUserSources = userTurns.map((turn) => ({
-    ...turn,
-    text: privacy.sanitizeText(turn.text),
-    roleId: matchingRole(turn.text, document.targets),
-  }));
-  // Follow-up turns (e.g. factual corrections like "actually it was 5 tables and 2 clusters")
-  // can inherit the thread's unambiguous role when earlier turns established exactly one role.
-  const explicitRoles = new Set();
-  const sources = rawUserSources.map((source) => {
-    if (source.roleId) {
-      explicitRoles.add(source.roleId);
-      return source;
-    }
-    if (explicitRoles.size === 1) {
-      return { ...source, roleId: [...explicitRoles][0] };
-    }
-    return source;
-  });
+  const sources = scopedUserEvidence(userTurns, document.targets, privacy);
   const documents = [document];
   if (masterTex !== tex) documents.push(describeStructuredEditDocument(masterTex, { revisionId: 'master' }));
   for (const [index, source] of documents.entries()) {
@@ -141,7 +184,7 @@ function outcome(operation, target, status, message) {
   return { operation, target, status, message };
 }
 
-export function resolveStructuredEdit({ tex, revisionId, prepared, payload, privacy, confirmed = false }) {
+export function resolveStructuredEdit({ tex, revisionId, prepared, payload, privacy, confirmed = false, verbatim = null }) {
   const { document, sources } = prepared;
   const planned = payload.operations;
   if (payload.baseRevision !== document.revision || !Array.isArray(planned) ||
@@ -154,7 +197,8 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
   const usedTargets = new Set();
   let needsConfirm = false;
 
-  for (const step of planned) {
+  for (const proposedStep of planned) {
+    let step = proposedStep;
     const target = targets.get(step?.targetId);
     const operation = target?.operation || 'edit';
     const label = target ? privacy.sanitizeText([target.section, roleLabel(target.role)].filter(Boolean).join(' · ')) : 'Resume';
@@ -171,6 +215,17 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
     const safeSources = operation === 'rewrite_bullet' && !target.roleId && !isResumeOverviewSection(target.section)
       ? sources.filter(({ id }) => id === `resume:0:${target.id}`)
       : sources;
+    // When the operation is a single quoted sentence, use the user's literal
+    // text and keep its original citation through the normal evidence check.
+    const fact = Array.isArray(step.facts) && step.facts.length === 1 ? step.facts[0] : null;
+    const literal = typeof fact?.quote === 'string' && fact.quote.trim() && verbatim?.literals.find((text) =>
+      fact.quote === text || (planned.length === 1 && verbatim.literals.length === 1 &&
+        (fact.quote.includes(text) || text.includes(fact.quote))));
+    const literalSource = literal && fact.claim === step.text && operation !== 'add_skills' &&
+      safeSources.find((source) => source.kind === 'user' && source.id === fact.sourceId && source.text === verbatim.message);
+    if (literalSource) {
+      step = { ...step, text: literal, facts: [{ ...fact, quote: literal, claim: literal }] };
+    }
     const verified = prepareVerifiedEdit({
       operation,
       facts: step.facts,
@@ -180,6 +235,7 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       derivedMetric: step.derivedMetric,
       riskLevel: step.riskLevel,
       reviewReason: step.reviewReason,
+      exactUserSourceId: literalSource?.id,
     });
     if (verified.status === 'rejected') {
       outcomes.push(outcome(operation, label, 'rejected', verified.reason));
@@ -198,11 +254,7 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       continue;
     }
     if (operation === 'append_bullet') {
-      const candidateKey = normalizeForDedup(appliedText);
-      const duplicate = document.targets.find((existing) =>
-        existing.operation === 'rewrite_bullet' &&
-        (target.roleId ? existing.roleId === target.roleId : !existing.roleId && existing.section === target.section) &&
-        normalizeForDedup(existing.text) === candidateKey);
+      const duplicate = findExistingBullet(document, target, appliedText);
       if (duplicate) {
         const existingText = privacy.sanitizeText(duplicate.text);
         outcomes.push({
@@ -217,8 +269,21 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
         continue;
       }
     }
+    if (operation === 'rewrite_bullet' && verbatim?.literals.some((text) =>
+      target.text.includes(text) && !appliedText.includes(text))) {
+      outcomes.push(outcome(operation, label, 'rejected', 'Kept the original wording that you asked to preserve.'));
+      continue;
+    }
     usedTargets.add(target.id);
-    const isPendingReview = !confirmed && verified.status === 'needs_confirm';
+    const checkWording = verbatim && operation !== 'add_skills' &&
+      step.facts.some(({ sourceId }) => safeSources.some((source) => source.id === sourceId && source.kind === 'user')) &&
+      (verbatim.literals.length
+        ? !verbatim.literals.some((text) => appliedText.includes(text))
+        : !verbatim.sentences.includes(appliedText));
+    const reviewReason = checkWording
+      ? 'Check your requested exact wording against this candidate. You can edit it before applying.'
+      : verified.reviewReason;
+    const isPendingReview = !confirmed && (checkWording || verified.status === 'needs_confirm');
     if (isPendingReview) needsConfirm = true;
     const operationId = `op-${outcomes.length}`;
     const sourceQuote = summarizeSourceQuotes(verified.facts, privacy);
@@ -230,12 +295,12 @@ export function resolveStructuredEdit({ tex, revisionId, prepared, payload, priv
       appliedText,
       sourceQuote,
       originalText,
-      reviewReason: isPendingReview ? verified.reviewReason : '',
+      reviewReason: isPendingReview ? reviewReason : '',
       outcomeIndex: outcomes.length,
     });
     outcomes.push({
       ...outcome(operation, label, isPendingReview ? 'needs_confirm' : 'applied',
-        isPendingReview ? verified.reviewReason : 'Applied to this version.'),
+        isPendingReview ? reviewReason : 'Applied to this version.'),
       operationId,
       targetId: target.id,
       text: privacy.sanitizeText(appliedText),
@@ -312,7 +377,7 @@ export function rejectUncommittedEdits(outcomes, message) {
     ? { ...entry, status: 'rejected', message } : entry);
 }
 
-export function preserveLayoutEdit(original, retry) {
+export function preserveLayoutEdit(original, retry, verbatim = null) {
   const base = original?.pending || original;
   const next = retry?.pending || retry;
   if (!base?.latex || !next?.latex || next.latex === base.latex ||
@@ -322,6 +387,14 @@ export function preserveLayoutEdit(original, retry) {
   const previous = new Map(base.approved.map((entry) => [entry.target.id, entry]));
   for (const { step, target, appliedText } of next.approved) {
     const initialEntry = previous.get(target.id);
+    if (verbatim) {
+      // An unquoted request to keep "these sentences" protects every original
+      // operation. Other existing bullets can still be shortened separately.
+      const before = initialEntry?.appliedText || target.text;
+      if (initialEntry && !verbatim.literals.length && before !== appliedText) return null;
+      if (verbatim.literals.some((literal) => before.includes(literal) && !appliedText.includes(literal))) return null;
+      if (initialEntry?.reviewReason && before !== appliedText) return null;
+    }
     if (!initialEntry) {
       const ownSource = `resume:0:${target.id}`;
       if (step.operation !== 'rewrite_bullet' || appliedText.length >= target.text.length ||
@@ -368,7 +441,15 @@ export function preserveLayoutEdit(original, retry) {
   };
 }
 
-const VERBATIM_DIRECTIVE = /\b(?:verbatim|exact(?:ly)?|word[- ]for[- ]word|keep\s+(?:this|the)\s+(?:exact|original)\s+(?:wording|sentence|phrase))\b|保留(?:这句|该句|原话)|原样保留|不要改这句/iu;
+const VERBATIM_DIRECTIVE = /\b(?:verbatim|word[- ]for[- ]word|exact (?:words?|wording|sentence|phrase|text)|exactly as (?:written|typed|quoted|provided)|(?:use|add|insert|write|quote|copy|keep)(?: this| these| the following)? exactly|keep (?:this|the) (?:original|exact) (?:wording|sentence|phrase))\b|原话|原样(?:保留|添加|写入)|逐字(?:保留|使用|添加)|不要改这句/iu;
+
+export function requestedVerbatimWording(message) {
+  if (!VERBATIM_DIRECTIVE.test(message)) return null;
+  const quoted = /"([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」|‘([^’\n]+)’|(?:^|\s)'([^'\n]+)'(?=\s|[.,;!?]|$)/gu;
+  const literals = [...message.matchAll(quoted)].map((match) => match.slice(1).find(Boolean).trim()).filter(Boolean);
+  const sentences = message.split(/(?<=[.!?])\s+|(?<=[。！？])\s*|[\r\n]+/u).map((text) => text.trim());
+  return { message, literals, sentences };
+}
 
 const LOCAL_TIGHTEN_RULES = [
   [/\bin order to\b/gi, 'to'],
@@ -405,7 +486,7 @@ export function tightenTextLocally(text) {
 }
 
 export function tightenPlanForOnePage({ tex, revisionId, plan, userMessage = '', privacy }) {
-  if (VERBATIM_DIRECTIVE.test(String(userMessage || ''))) return null;
+  if (requestedVerbatimWording(userMessage)) return null;
   const base = plan?.pending || plan;
   if (!base?.approved?.length) return null;
   let changed = false;
@@ -458,11 +539,11 @@ export function tightenPlanForOnePage({ tex, revisionId, plan, userMessage = '',
   };
 }
 
-export function buildShortenTargets(document, usedTargetIds, privacy, limit = 8) {
+export function buildShortenTargets(document, usedTargetIds, privacy, limit = 8, selected = new Set()) {
   const used = usedTargetIds instanceof Set ? usedTargetIds : new Set(usedTargetIds || []);
   return (document?.targets || [])
     .filter((target) => target.operation === 'rewrite_bullet' && !used.has(target.id) && target.text.length >= 40)
-    .sort((a, b) => b.text.length - a.text.length)
+    .sort((a, b) => Number(selected.has(b.id)) - Number(selected.has(a.id)) || b.text.length - a.text.length)
     .slice(0, limit)
     .map((target) => ({
       targetId: target.id,
@@ -477,34 +558,21 @@ export function remapTargetOnDocument(document, oldTarget, originalText = '') {
   if (!document?.targets?.length || !oldTarget) return null;
   const exact = document.targets.find((t) => t.id === oldTarget.id && t.operation === oldTarget.operation);
   if (exact) return exact;
-  const sameOp = document.targets.filter((t) => t.operation === oldTarget.operation && t.section === oldTarget.section);
-  if (oldTarget.operation === 'append_bullet') {
-    if (oldTarget.roleId) {
-      const byRole = sameOp.find((t) => t.roleId === oldTarget.roleId);
-      if (byRole) return byRole;
-    }
-    const org = normalizeLabel(oldTarget.role?.organization || '');
-    if (org) {
-      const byOrg = sameOp.find((t) => normalizeLabel(t.role?.organization || '') === org);
-      if (byOrg) return byOrg;
-    }
-    return !oldTarget.roleId ? sameOp.find((t) => !t.roleId) || null : null;
-  }
+  const candidates = document.targets.filter((item) =>
+    item.operation === oldTarget.operation && item.section === oldTarget.section && item.roleId === oldTarget.roleId);
+  if (oldTarget.operation === 'append_bullet') return candidates.length === 1 ? candidates[0] : null;
+  const key = normalizeForDedup(oldTarget.text || originalText);
+  const matching = candidates.filter((item) => normalizeForDedup(item.text) === key);
+  if (matching.length === 1) return matching[0];
+  // New skills can still be added if the same labeled field has gained other skills.
   if (oldTarget.operation === 'add_skills') {
-    const key = normalizeForDedup(originalText || oldTarget.text || '');
-    if (key) {
-      const byText = sameOp.find((t) => normalizeForDedup(t.text) === key);
-      if (byText) return byText;
+    const field = oldTarget.text?.match(/^([^:]+):/)?.[1];
+    if (field) {
+      const fields = candidates.filter((item) => item.text.match(/^([^:]+):/)?.[1] === field);
+      if (fields.length === 1) return fields[0];
+    } else if (candidates.length === 1 && !candidates[0].text.includes(':')) {
+      return candidates[0];
     }
-    return sameOp.length === 1 ? sameOp[0] : null;
-  }
-  if (oldTarget.operation === 'rewrite_bullet') {
-    const key = normalizeForDedup(originalText || oldTarget.text || '');
-    const pool = oldTarget.roleId ? sameOp.filter((t) => t.roleId === oldTarget.roleId) : sameOp;
-    const byText = pool.find((t) => normalizeForDedup(t.text) === key);
-    if (byText) return byText;
-    const anyByText = sameOp.find((t) => normalizeForDedup(t.text) === key);
-    if (anyByText) return anyByText;
   }
   return null;
 }
