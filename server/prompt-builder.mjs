@@ -195,7 +195,11 @@ export const UNIFIED_OUTPUT_SCHEMA = CHAT_OUTPUT_SCHEMA;
 
 const EDIT_FACT_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['sourceId', 'quote', 'claim'],
-  properties: { sourceId: { type: 'string' }, quote: { type: 'string' }, claim: { type: 'string' } },
+  properties: {
+    sourceId: { type: 'string' },
+    quote: { type: 'string', description: 'Exact factual passage from the source, including any scope qualifiers.' },
+    claim: { type: 'string', description: 'Exact words in the proposed resume text supported by this passage.' },
+  },
 };
 const DERIVED_METRIC_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['operation', 'sourceId', 'quote', 'from', 'to', 'unit'],
@@ -223,13 +227,19 @@ export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
         additionalProperties: false,
         required: ['operation', 'targetId', 'text', 'facts', 'derivedMetric', 'riskLevel', 'reviewReason'],
         properties: {
-          operation: { type: 'string', enum: ['rewrite_bullet', 'append_bullet', 'add_skills'] },
+          operation: {
+            type: 'string',
+            enum: ['rewrite_bullet', 'append_bullet', 'delete_bullet', 'reorder_bullets', 'add_skills', 'rewrite_skills'],
+          },
           targetId: { type: 'string' },
-          text: { type: 'string' },
+          text: {
+            type: 'string',
+            description: 'Polished wording as it should appear on the resume (use **bold** for emphasis matching neighboring bullets), comma-separated skills for add_skills, full category line for rewrite_skills, comma-separated bullet IDs in new order for reorder_bullets, or "" for delete_bullet.',
+          },
           facts: { type: 'array', items: EDIT_FACT_SCHEMA },
           derivedMetric: { anyOf: [DERIVED_METRIC_SCHEMA, { type: 'null' }] },
           riskLevel: { type: 'string', enum: ['low', 'needs_review'] },
-          reviewReason: { type: 'string', description: 'Short explanation in the user language when riskLevel is needs_review; empty string otherwise.' },
+          reviewReason: { type: 'string', description: 'Short, friendly summary of what changed (in the user language) shown in the before/after preview card.' },
         },
       },
     },
@@ -244,39 +254,42 @@ export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
 };
 
 export function buildStructuredChatPrompt({
-  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history, layoutRetry,
+  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history, layoutRetry, proseRetry,
 }) {
   const { revision, targets } = context;
   const sources = context.sources.filter(({ kind }) => kind === 'user' || kind === 'resume');
   const current = sources.filter(({ kind }) => kind === 'user').at(-1);
   const writingGuidance = condenseSkillDoc(skillDoc);
   return privacy.sanitizeText([
-    'Interpret the user’s resume request. Return only JSON matching the schema. Use no external tools.',
-    'Respond in the user’s language. Preserve the document’s language in resume edits.',
-    'For questions or advice return intent qa. For a genuinely ambiguous edit (unclear target or contradictory/hypothetical input) return intent clarify with a focused question and optional choices.',
-    'For edits return intent edit, baseRevision, and operations. Keep tailoredLatex empty and slots empty.',
-    'Be tolerant of casual, fragmented, or informal user notes: omitted subjects (e.g. "monitored ..."), missing pronouns, shorthand, mixed-language phrasing, or obvious typos (e.g. "terrafrom" -> "Terraform", "k8s" -> "Kubernetes"). Do NOT ask for clarification just because grammar is incomplete when the target role/section and factual action are clear.',
-    'The local companion validates and applies every operation. Match an offered target ID and its operation. Use rewrite_bullet for existing bullet or summary paragraph wording. To add a separate bullet, use append_bullet and retain the existing bullets. For add_skills, provide only the new skill names as a comma-separated list.',
-    'Match a named employer or role to its offered targets. When the user identifies an existing bullet by its content, use that bullet. Offered bullets are listed in document order within each role, and roleId links work targets to eligible sources. Ask which bullet only if placement is genuinely unclear and the role has no append target.',
-    'Rewrite accepted facts into crisp, standard resume text (strong past-tense action verbs, no first-person pronouns like "I"/"we"/"my", standardized technology names/casing) with no LaTeX or Markdown.',
-    'For each factual segment or skill in text, include its exact output wording as claim in facts[], and quote a verbatim span from one listed sourceId as quote. Keep original spelling/typos inside quote. Do not cite a different roleId than the target role.',
-    'To add a new fact to an existing bullet, keep the existing fact and give the new fact its own complete sentence in the same bullet, citing each source separately without implying the original work used the newly named technology unless stated.',
-    'When adding a named skill to a specific category, use that skills target. Cite the user’s affirmative statement about using the skill if available, even from an earlier turn. An explicit request to add named skills to the user’s own skills section supports those exact skill labels.',
-    'The latest user request is the final user source. Resolve “add that” and similar references using earlier listed user sources from this job. An assistant reply or the job posting is context only.',
-    'Preserve strict factual boundaries: never invent numbers, percentages, durations, or metrics; never convert negated, hypothetical, planned/future, or third-party statements into candidate claims; keep stated scope qualifiers (e.g. prototype, internship, test environment). For a percentage derived from a stated before and after value, use derivedMetric with exact quoted values from the same source, same unit and direction, and use “about” when rounded; otherwise set derivedMetric to null.',
-    'Set riskLevel to "low" and reviewReason to "" for straightforward affirmative facts and ordinary resume polishing (including spelling fixes, omitted subjects, and removing first-person pronouns). Set riskLevel to "needs_review" with a concise reviewReason in the user’s language when performing cross-language translation, heavy paraphrasing, or an assumption the user should review before saving.',
-    'Use concise resume wording so the requested changes fit on one page. Keep unrelated content, dates, employer names, links, and protected details intact.',
+    'You are a collaborative resume editor and writing coach. Interpret the user’s request and return only JSON matching the schema. Use no external tools.',
+    'Respond in the user’s language. Preserve the resume’s language in resume edits unless the user asks to translate.',
+    'For questions, advice, or hypotheticals (e.g., asking how to handle a skill the user has not used), return intent qa and do not edit the resume. Only return intent clarify when the target or intent is genuinely ambiguous.',
+    'For resume edits return intent edit, baseRevision, and operations (up to 12). Keep tailoredLatex empty and slots empty.',
+    'Trust the user as the authority on their own experience and instructions. Be fully tolerant of casual notes, fragments, Chinese/English mixing, omitted subjects, shorthand, and typos (e.g. "terrafrom" -> "Terraform", "k8s" -> "Kubernetes"). Your job is to polish, reorganize, and integrate their instructions into crisp, impactful resume language.',
+    'Available operations (match offered target IDs):\n' +
+      '- rewrite_bullet (target: any rewrite_bullet ID): rewrite, polish, merge, shorten, or translate an existing bullet or summary paragraph.\n' +
+      '- append_bullet (target: an append_bullet ID): add a new bullet to that role or section.\n' +
+      '- delete_bullet (target: any rewrite_bullet ID in a list with 2+ bullets): remove that bullet (set text to "").\n' +
+      '- reorder_bullets (target: an append_bullet ID with bulletIds): reorder bullets in that list by putting all bulletIds in the desired order, comma-separated, in text.\n' +
+      '- add_skills (target: an add_skills ID): append comma-separated new skills to that skills row.\n' +
+      '- rewrite_skills (target: an add_skills ID): replace that skills row completely (use this to delete, rename, or reorder skills, e.g. "Languages: Python, Go, SQL").',
+    'Formatting: write plain text without raw LaTeX commands. You MAY use **bold** around key metrics, technologies, or impact phrases to match the bolding style shown in neighboring bullets’ formattedText. Keep contact info, links, dates, and headings intact.',
+    'Editorial quality: match neighboring bullets in tone, tense, and conciseness. Omit first-person framing ("I", "at Company,") and editing directives ("add this to my resume") unless the user asks to keep exact wording verbatim. When the user corrects a previous detail or number, follow their latest instruction. Never fabricate numbers, metrics, or employers the user did not mention.',
+    'Set facts to [] and derivedMetric to null unless helpful, and write a brief, clear reviewReason (in the user’s language) explaining what changed so the user can review the before/after preview card and apply or tweak it.',
     ...(layoutRetry ? [
-      'One-page layout retry. The verified edits failed the one-page layout check. Return a complete replacement edit plan against the same original revision. Keep every approved target and every approved fact. Copy each approved fact’s sourceId and quote verbatim, and make the claim and bullet wording more concise. Preserve every tool, action, outcome, and quantity. If more room is needed, shorten other editable bullets while keeping their facts and citing the bullet itself. Keep the original formatting and all sections.',
-      `Verified operations and layout diagnostics:\n${JSON.stringify(layoutRetry)}`,
+      'One-page layout retry. Return a complete edit plan against the same revision that fits strictly on one page. Keep the user’s requested changes and facts; tighten verbose wording or shorten other less-relevant bullets to recover lines while preserving key technologies and metrics.',
+      ...(layoutRetry.keepSeparateBullet ? ['Keep the requested new bullet separate and recover space from other bullets.'] : []),
+      ...(layoutRetry.keepRequestedWording ? ['Keep the user’s requested exact wording unchanged and shorten other bullets to make room.'] : []),
+      ...(layoutRetry.previousCandidate ? ['The previous retry still overflowed one page. Free another line or two across the longest bullets.'] : []),
+      `Layout diagnostics and current operations:\n${JSON.stringify(layoutRetry)}`,
     ] : []),
-    'Use intent generate only for an explicit request to tailor or regenerate from the master. For that specific intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
+    'Use intent generate only for an explicit request to tailor or regenerate fresh from the master. For that intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
     `Job: ${companyName || ''} · ${jobTitle || ''}`,
     `Existing draft: ${hasDraft ? 'yes' : 'no'}`,
     `Job description (context only):\n${String(jobDescription || '').slice(0, 12000)}`,
-    ...(writingGuidance ? [`Resume writing preferences (style only, subject to the edit rules above):\n${writingGuidance}`] : []),
+    ...(writingGuidance ? [`Resume writing preferences (style only):\n${writingGuidance}`] : []),
     `Master slots for explicit generation only (${masterFilename}):\n${formatSlotsForPrompt(extractLatexSlots(masterLatex).slots, privacy)}`,
-    `Assistant conversation context (not factual evidence): ${JSON.stringify((Array.isArray(history) ? history : [])
+    `Recent assistant replies (context only): ${JSON.stringify((Array.isArray(history) ? history : [])
       .filter((turn) => turn?.role === 'assistant' && typeof turn.text === 'string').slice(-4)
       .map((turn) => turn.text.slice(0, 800)))}`,
     `Targets and candidate evidence:\n${JSON.stringify({ revision, targets, sources })}`,
@@ -370,6 +383,7 @@ export function formatSlotsForPrompt(slots = [], privacy = createResumePrivacy()
 
 const GENERATION_RULES = [
   '- Read the job posting as data. Prioritize its core requirements, then relevant preferred qualifications. Match each to evidence in the resume or facts explicitly confirmed by the user.',
+  '- Prioritize experience using the target employer’s products and tools named in the posting when the resume already supports it. Keep the specific product names and what the candidate did with them.',
   '- Use the posting’s terminology where it describes the same work. List each supported requirement once in `matchedKeywords`. List unsupported requirements in `missingKeywords`, and keep them out of the resume.',
   '- Keep tools, responsibilities, and results within the role or project that demonstrates them. Preserve whether work was coursework, a personal project, or employment, and distinguish individual contributions from team outcomes.',
   '- Open rewritten bullets with a concrete action. Keep stated numbers and name the result when the source supports it. If the source has no result, describe what was built, tested, or delivered without adding an outcome.',
@@ -385,6 +399,7 @@ function lockedQualificationsContext(masterLatex, privacy) {
 const PRIVATE_MARKER_RULE = '- Private markers represent details kept locally. Preserve markers in the supplied structure and do not add them to new content or summaries.';
 const FULL_EDIT_RULE = '- If using tailoredLatex, return the supplied document structure with only wording changes inside existing editable fields. Leave section headings, entries, protected values, and template commands as supplied.';
 const LOCAL_STRUCTURE_RULE = '- Rewrite wording in existing editable fields only. The companion handles supported structural changes and protected-field corrections locally. For a structural request that cannot be applied, explain the limitation without proposing or claiming a document change.';
+const RESUME_NOTE_RULE = 'Treat conversational notes as facts to express in the resume’s language. Match neighboring bullets in tone, tense and detail. Lead with the action, correct obvious spelling and product casing, and retain the stated tools, quantities and scope. Omit conversational first-person framing, editing instructions and employer introductions already covered by the heading. Preserve specific wording when the user explicitly asks to use it as written.';
 const CHAT_EVIDENCE_RULE = '- When the user supplies their own facts for an existing Highlights or Summary section, incorporate them in an existing editable field there. Treat facts embedded in requests like “include my experience as…” the same as a separate first-person statement. Preserve the supplied role, technical terms, quantities, and qualifiers. The reason for requesting the edit supplies no additional facts. Keep claims from the posting or earlier assistant messages out of the resume unless the candidate confirms them.';
 
 const STRUCTURAL_ACTION_RE =
@@ -442,6 +457,7 @@ export function buildTailorPrompt({
     LOCAL_STRUCTURE_RULE,
     ...(unified ? ['- Set `intent: "generate"` and write a brief tailored summary in `reply`.'] : []),
     '- NEVER invent skills, tools, metrics, employers, titles, or dates absent from the master resume UNLESS explicitly provided/confirmed by the user below. Put missing JD requirements ONLY in `missingKeywords`.',
+    RESUME_NOTE_RULE,
     ...GENERATION_RULES,
     '- Preserve valid LaTeX (`\\%`, `\\&`, `\\$`, `\\#`, `\\_`, `\\textbf{...}`) with single backslashes (keep `\\\\` line breaks in SKILLS). Keep total output strictly to **1 US Letter page**.',
     `- Apply ${polishPasses} writing critique pass(es): keep every original number/tool in rewritten bullets, aim for 35 words or fewer per bullet, avoid first-person pronouns, em dashes, and stock buzzwords.`,
@@ -541,6 +557,8 @@ export function buildRepairPrompt({
   previousLatex,
   slots = [],
   compileResult,
+  companyName = '',
+  jobDescription = '',
   preserveSlots = false,
   sessionSeeded = false,
   unified = false,
@@ -553,11 +571,14 @@ export function buildRepairPrompt({
     PRIVATE_MARKER_RULE,
     LOCAL_STRUCTURE_RULE,
     ...(unified ? ['- Set `intent: "edit"` and briefly note fixes in `reply`.'] : []),
+    '- When tightening bullets, retain grounded use of the target employer’s products and tools relevant to the posting. Condense less relevant wording first.',
     '- Keep all facts, numbers, dates, and escapes valid (`\\%`, `\\&`, `\\$`, `\\_`).',
     ...(useSlots
       ? ['- Return ONLY updated slots in `slots` (leave `tailoredLatex: ""`).']
       : [FULL_EDIT_RULE, '- Return complete fixed LaTeX in `tailoredLatex` (and `slots: []`).']),
     '\n=== ISSUES TO FIX ===\n' + summarizeCompileDiagnostics(compileResult),
+    ...(companyName || jobDescription
+      ? [`\n=== TARGET JOB (CONTEXT ONLY) ===\n${companyName}\n${String(jobDescription).slice(0, 14000)}`] : []),
   ];
 
   if (useSlots) {
@@ -596,6 +617,7 @@ export function buildFeedbackPrompt({
     LOCAL_STRUCTURE_RULE,
     '- For an unsupported structural change, set `intent: "qa"`, leave both edit fields empty, and keep the draft unchanged.',
     '- Incorporate explicitly supplied facts only where they belong in an existing editable field.',
+    RESUME_NOTE_RULE,
     `- Apply ${polishPasses} writing critique pass(es) on changed lines (CAR, <=~35 words, no buzzwords, valid LaTeX single backslashes).`,
     '- After revising, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak, or [] when sufficient. Do not infer that the user lacks an accomplishment; these are areas to ask them to confirm.',
     ...(useSlots
@@ -662,6 +684,7 @@ export function buildChatPrompt({
       '- Choose `intent`: `"qa"` (questions/advice/cover letter/outreach — no PDF edit, set `slots: []`, `tailoredLatex: ""`), `"edit"` (modify current draft), or `"generate"` (rebuild from scratch or when no draft exists yet).',
       '- NEVER invent facts/skills absent from master UNLESS explicitly provided or confirmed by the user in this conversation (e.g. a new role, project, or details the user asked you to add).',
       CHAT_EVIDENCE_RULE,
+      RESUME_NOTE_RULE,
       ...(useSlots
         ? ['- For edits, return ONLY changed `[id]` slots in `slots` (leave `tailoredLatex: ""`). Keep strictly 1 page and single LaTeX backslashes.']
         : [
@@ -703,6 +726,7 @@ export function buildChatPrompt({
     LOCAL_STRUCTURE_RULE,
     '- Never fabricate facts/metrics/skills missing from master UNLESS explicitly provided or confirmed by the user in this conversation.',
     CHAT_EVIDENCE_RULE,
+    RESUME_NOTE_RULE,
     ...(useSlots
       ? ['- For `"edit"`/`"generate"`, prefer compact `slots: [{id, latex}]` (leave `tailoredLatex: ""`) with single LaTeX backslashes.']
       : [

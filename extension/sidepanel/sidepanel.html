@@ -254,14 +254,19 @@
     </div>
     <form id="experience-editor" class="experiences-view" hidden>
       <h3 id="experience-editor-title"></h3>
-      <p class="field-hint">Confirm the details are accurate before saving them for future tailoring.</p>
       <div class="field">
-        <label for="experience-text">Experience</label>
+        <label for="experience-text">Your note</label>
         <textarea id="experience-text" rows="4" maxlength="1200" required></textarea>
       </div>
       <div class="field">
         <label for="experience-target">Resume target</label>
         <select id="experience-target" required></select>
+      </div>
+      <label class="experience-exact"><input type="checkbox" id="experience-exact"> Use my exact wording</label>
+      <div class="experience-wording" id="experience-wording" hidden>
+        <h4>Resume wording</h4>
+        <p id="experience-preview" class="experience-item-text"></p>
+        <button type="button" id="btn-refine-experience" class="btn btn-secondary btn-xs" hidden>Refine in chat</button>
       </div>
       <div class="dialog-footer">
         <button type="button" id="btn-cancel-experience" class="btn btn-ghost btn-sm">Cancel</button>

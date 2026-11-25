@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { equivalentEditClaim, evaluateVerifiedEdit, prepareVerifiedEdit, validateEditEvidence } from '../structured-edit-evidence.mjs';
+import { equivalentEditClaim, equivalentRoutineEditClaim, evaluateVerifiedEdit, prepareVerifiedEdit, validateEditEvidence } from '../structured-edit-evidence.mjs';
 
 function source(id, text, kind = 'resume', roleId) {
   return { id, text, kind, roleId };
@@ -56,6 +56,15 @@ test('one-page shortening keeps qualifiers, quantities, and distinct actions', (
   assert.ok(!equivalentEditClaim(original, 'Initialized 10 Kubernetes resources with Terraform.'));
   assert.ok(!equivalentEditClaim(original, 'Used Terraform primarily to initialize Kubernetes resources.'));
   assert.ok(!equivalentEditClaim(original, 'Monitored Kubernetes resources with Terraform.'));
+});
+
+test('routine shortening keeps the object of linked actions', () => {
+  const initial = 'Built an MCP to retrieve Confluence documents and analyze them alongside deployment data.';
+  const concise = 'Built an MCP to retrieve Confluence documents and analyze them with deployment data.';
+  const different = 'Built an MCP to retrieve Confluence documents and analyze deployment data.';
+  assert.equal(equivalentRoutineEditClaim(initial, concise), true);
+  assert.equal(equivalentRoutineEditClaim(initial, different), false);
+  assert.equal(equivalentRoutineEditClaim(different, initial), false);
 });
 
 test('preserves scope qualifiers while allowing concise ordinary rewrites', () => {

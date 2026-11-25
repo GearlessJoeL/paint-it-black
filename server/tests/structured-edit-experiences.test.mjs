@@ -87,7 +87,9 @@ test('confirmed experience HTTP tokens are session-bound and idempotent even whe
   assert.equal((await confirm({ token, sessionKey: SESSION })).status, 200);
   const review = await (await fetch(base + '/api/experiences')).json();
   assert.equal(review.entries.length, 1);
-  assert.deepEqual(review.entries[0], { id: (await library.confirmed(masterPath))[0].id, text: offer.text, source: 'chat', targetKey });
+  assert.deepEqual(review.entries[0], {
+    id: (await library.confirmed(masterPath))[0].id, text: offer.text, source: 'chat', targetKey, wordingMode: 'exact',
+  });
   assert.equal((await library.review(masterPath, masterTex)).revision, review.revision);
 });
 
@@ -175,13 +177,12 @@ test('a mixed edit offers only the grounded user claim, retaining its evidence s
   };
   const plan = resolveStructuredEdit({ tex: masterTex, revisionId, prepared, privacy,
     payload: { baseRevision: prepared.document.revision, operations: [step] } });
-  assert.deepEqual(plan.outcomes.map(({ status }) => status), ['applied']);
+  assert.deepEqual(plan.outcomes.map(({ status }) => status), ['needs_confirm']);
   const registry = {};
-  const offers = offerSavedExperiences({ ...fixtureData, masterTex, registry, prepared, plan, revision: revisionId });
+  const offers = offerSavedExperiences({ ...fixtureData, masterTex, registry, prepared, plan: plan.pending, revision: revisionId });
   assert.ok(offers[0].saveExperience);
-  assert.equal(offers[0].saveExperienceText, candidateClaim);
   await saveChatExperience(registry, { token: offers[0].saveExperience, sessionKey: SESSION });
   const entries = await library.confirmed(masterPath);
-  assert.deepEqual(entries.map(({ text, source }) => [text, source]), [[candidateClaim, 'chat']]);
+  assert.deepEqual(entries.map(({ text, source }) => [text, source]), [[`${oldClaim} ${candidateClaim}`, 'chat']]);
   assert.equal(entries[0].targetKey, experienceTargets(masterTex).find(({ kind }) => kind === 'overview').key);
 });

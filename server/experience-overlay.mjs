@@ -1,11 +1,23 @@
+import { experienceResumeWording, experienceWordingMode } from '../extension/shared/experience-wording.js';
 import { createHash } from 'node:crypto';
 import { experienceTargets, plainExperienceText } from './experience-library.mjs';
 import { applyLatexSlots, extractLatexSlots, hasNewRedactionPlaceholders, isInlineResumeLatex } from './latex-slots.mjs';
+import { protectedJobEvidence, preservesJobEvidence } from './resume-edits.mjs';
 import { applyStructuredEdits, describeStructuredEditDocument } from './structured-edit-document.mjs';
 
 const TRAILER = '\n% paint-it-black-experience ';
 const segmenter = new Intl.Segmenter('und', { granularity: 'word' });
-const COMMON_WORDS = new Set('and are can for from has have help job our role the their this was were will with work your une des les est pour dans avec qui que los las del para con por una sus'.split(' '));
+const COMMON_WORDS = new Set((
+  'and are can for from has have help job our role the their this was were will with work your ' +
+  'new using used use resources resource also into onto over under within across through while where when what which that these those there here ' +
+  'more most some such only other each every both all any well able make made take give keep good best real time full part high low long ' +
+  'based related including include includes provide provides support supports ensure ensures enable enables deliver delivers ' +
+  'create created build built develop developed working worked strong modern experience skills ability knowledge understanding exposure familiarity proficiency proven ' +
+  'world global millions users user people company companies organization products product solutions solution features feature projects project ' +
+  'systems system services service tools tool code software technical various multiple different several per via custom production scalable reliable end own ' +
+  'teams team platform platforms applications application maintain maintained manage managed improve improved reduce reduced design designed ' +
+  'une des les est pour dans avec qui que los las del para con por una sus'
+).split(' '));
 
 function words(text) {
   return new Set([...segmenter.segment(text.normalize('NFKC').toLowerCase())]
@@ -98,7 +110,7 @@ export function unwrapExperience(latex) {
   }
 }
 
-export function overlayExperience({ entries, masterLatex, latex, jobDescription, previous, protectedSlotIds = null }) {
+export function overlayExperience({ entries, masterLatex, latex, companyName, jobDescription = '', previous, protectedSlotIds = null }) {
   if (!entries.length || (previous && !previous.usage)) return null;
   const targets = new Map(experienceTargets(masterLatex).map((target) => [target.key, target]));
   const original = extractLatexSlots(masterLatex).slots.filter(({ kind }) => kind === 'bullet');
@@ -109,11 +121,14 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
   const activeText = new Set(original.map(({ content }) => plainExperienceText(content)));
   const currentText = new Set(bullets.map(({ content }) => overviewIdentity(plainExperienceText(content))));
   const previousSlot = previous?.usage.slotId && extractLatexSlots(previous.latex).slots.find(({ id }) => id === previous.usage.slotId);
+  const relevantEvidence = protectedJobEvidence(latex, { companyName, jobDescription });
   const candidates = [];
-  for (const entry of entries) {
-    const target = targets.get(entry.targetKey);
-    if (!target || activeText.has(entry.text) ||
-        (previous && (previous.usage.id !== entry.id || previous.usage.targetKey !== entry.targetKey))) continue;
+  for (const saved of entries) {
+    const target = targets.get(saved.targetKey);
+    if (!target || (previous && (previous.usage.id !== saved.id || previous.usage.targetKey !== saved.targetKey))) continue;
+    const text = experienceResumeWording(saved, target);
+    if (!text || activeText.has(text)) continue;
+    const entry = { ...saved, text };
     const score = [...words(entry.text)].filter((word) => jobWords.has(word)).length;
     if (!previous && score < 2) continue;
     if (target.kind === 'overview') {
@@ -124,7 +139,11 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
       label === previousSlot.label && content === previousSlot.content) : [];
     const slot = previous ? (replaySlots.length === 1 ? replaySlots[0] : null) :
       (slotsMatch && bullets.find(({ id }) => id === target.slotId));
-    if (!slot || protectedSlotIds?.has(slot.id)) continue;
+    if (!slot || protectedSlotIds?.has(slot.id) || !preservesJobEvidence(entry.text, relevantEvidence.get(slot.id))) continue;
+    if (!previous) {
+      const slotScore = [...words(plainExperienceText(slot.content))].filter((word) => jobWords.has(word)).length;
+      if (score < slotScore) continue;
+    }
     candidates.push({ entry, slot, score });
   }
   candidates.sort((a, b) => b.score - a.score);
@@ -147,6 +166,11 @@ export function overlayExperience({ entries, masterLatex, latex, jobDescription,
     if (overlaid) return overlaid;
   }
   return null;
+}
+
+export function matchesSavedExperience(entry, snapshot) {
+  return entry.id === snapshot.id && entry.targetKey === snapshot.targetKey && entry.text === snapshot.text &&
+    experienceWordingMode(entry) === experienceWordingMode(snapshot);
 }
 
 export function experienceProvenance(usage) {

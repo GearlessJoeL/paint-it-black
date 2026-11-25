@@ -555,6 +555,29 @@ function isProvablyEquivalentClaim(context, quote, claim, sourceKind = 'user') {
   return true;
 }
 
+function normalizeRoutineWording(text) {
+  return text
+    .replace(/\b(?:which|that)\s+can\s+(?=[a-z]+\b)/giu, 'to ')
+    .replace(/\b(?:do|perform|conduct)\s+(?:further\s+)?(?:[Aa]nalysis)\b/gu, 'analyze')
+    .replace(/\b(?:analy[sz]e)\s+(?:it|them)\b/giu, 'analyze')
+    .replace(/\b(?:alongside|together with)\b/giu, 'with')
+    .replace(/\bMCP\s+(?:server|integration)\b/giu, 'MCP');
+}
+
+export function equivalentRoutineEditClaim(before, after) {
+  // The pronoun is the object here. Dropping it can turn supporting data
+  // into the object of the action even when the remaining words all match.
+  const linkedActions = (text) => [...String(text ?? '').toLowerCase()
+    .matchAll(/\b(\p{L}{3,})\s+(it|them)\s+(?:with|alongside|together with)\b/gu)]
+    .map(([, verb, object]) => `${verb} ${object}`).sort();
+  const originalLinks = linkedActions(before);
+  const revisedLinks = linkedActions(after);
+  if (originalLinks.length !== revisedLinks.length ||
+      originalLinks.some((link, index) => link !== revisedLinks[index])) return false;
+  return equivalentEditClaim(before, after) ||
+    equivalentEditClaim(normalizeRoutineWording(before), normalizeRoutineWording(after));
+}
+
 function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
   const combinedSource = `${context} ${quote}`;
   const crossLanguage = HAN.test(quote) !== HAN.test(claim);
@@ -769,6 +792,7 @@ export function equivalentEditClaim(original, revised) {
 
 function checkEditEvidence({
   facts, sources, targetRoleId, operation, text, derivedMetric, riskLevel = 'low', reviewReason = '',
+  exactUserSourceId, allowRoutineRewrite = false,
 } = {}, repairs) {
   const fail = (reason) => ({ status: 'rejected', reason, reviewReason: '' });
 
@@ -797,12 +821,18 @@ function checkEditEvidence({
     const source = byId.get(fact?.sourceId);
     if (!source) return fail('A proposed claim has no confirmed evidence source.');
     if (targetRoleId && source.roleId !== targetRoleId) {
-      return fail('The cited fact belongs to a different or unspecified role.');
+      const passages = source.rolePassages?.filter((part) => findSourceSpans(part.text, fact.quote).length);
+      if (!passages?.length || passages.some((part) => part.roleId !== targetRoleId)) {
+        return fail('The cited fact belongs to a different or unspecified role. Which employer or role should receive this experience?');
+      }
     }
     const sourceSpans = findSourceSpans(source.text, fact.quote);
     const claim = exactSpan(text, fact.claim);
     if (!sourceSpans.length || !claim || fact.quote.length > 4096 || fact.claim.length > 4096) {
-      return fail('A proposed claim could not be matched to its source or to the requested wording.');
+      return {
+        ...fail('A proposed claim could not be matched to its source or to the requested wording.'),
+        ...(!sourceSpans.length && claim && typeof fact.quote === 'string' && fact.quote.length <= 4096 && { retryCitation: true }),
+      };
     }
 
     const user = source.kind === 'user';
@@ -817,6 +847,13 @@ function checkEditEvidence({
         ? sourceSpans.flatMap((span) => userEvidencePassages(source.text, span))
         : sourceSpans.map((span) => ({ context: sourceClause(source.text, span), quote: fact.quote }))
             .filter(({ context }) => context && !hasUnsupportedContext(context));
+      // A directly requested quotation is usable as the user's own wording.
+      // Keep the source/role and surrounding negative or third-party context checks.
+      if (!passages.length && user && source.id === exactUserSourceId && fact.quote === text &&
+          !hasUnsupportedContext(source.text) && !/[?？]/u.test(source.text) &&
+          /^(?:(?:please|请|請)\s*)?(?:add|include|insert|use|write|copy|keep|把|将|將|添加|加入|保留|原样|原樣)/iu.test(source.text.trim())) {
+        passages.push({ quote: fact.quote, context: fact.quote });
+      }
 
       if (!passages.length) {
         if (operation !== 'add_skills' || !user || !supportsSkillRequest(source, primarySpan, fact, sources)) {
@@ -847,7 +884,9 @@ function checkEditEvidence({
           const unseen = unseenHighSignalTerms(`${effectiveContext} ${effectiveQuote}`, fact.claim);
           if (unseen.length) {
             reviewReasons.push(`Introduced standardized or inferred terms (${unseen.slice(0, 3).join(', ')}) — review before applying.`);
-          } else if (!isProvablyEquivalentClaim(effectiveContext, effectiveQuote, fact.claim, source.kind)) {
+          } else if (!isProvablyEquivalentClaim(effectiveContext, effectiveQuote, fact.claim, source.kind) &&
+                     !(allowRoutineRewrite && isProvablyEquivalentClaim(normalizeRoutineWording(effectiveContext),
+                       normalizeRoutineWording(effectiveQuote), normalizeRoutineWording(fact.claim), source.kind))) {
             reviewReasons.push('Reworded or condensed phrasing — review wording before applying.');
           }
         }

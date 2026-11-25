@@ -1,3 +1,5 @@
+import { experienceResumeWording, experienceWordingMode } from '../shared/experience-wording.js';
+
 const SOURCE_LABELS = {
   'active-resume': 'Active resume',
   'commented-resume': 'Resume comment',
@@ -24,6 +26,9 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   const removal = byId('experience-removal');
   const text = byId('experience-text');
   const target = byId('experience-target');
+  const exact = byId('experience-exact');
+  const preview = byId('experience-preview');
+  const refine = byId('btn-refine-experience');
   const add = byId('btn-add-experience');
   const save = byId('btn-confirm-experience');
   const remove = byId('btn-confirm-experience-removal');
@@ -38,6 +43,8 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   let pending;
   let draft;
   let removing;
+  let composerPrefill;
+  let originalResumeWording = null;
 
   function announce(message = '', error = false) {
     status.textContent = message;
@@ -53,8 +60,18 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     list.inert = Boolean(pending);
     text.disabled = Boolean(pending);
     target.disabled = Boolean(pending);
+    exact.disabled = Boolean(pending);
     add.disabled = !library?.targets.length;
     save.disabled = Boolean(pending) || !text.value.trim() || !target.value;
+    const owner = library?.targets.find(({ key }) => key === target.value);
+    const wording = experienceResumeWording({
+      text: text.value.replace(/\s+/g, ' ').trim(), wordingMode: exact.checked ? 'exact' : 'polish',
+    }, owner);
+    byId('experience-wording').hidden = !text.value.trim();
+    preview.textContent = !owner ? 'Choose a resume target to preview the wording.'
+      : wording || 'This will be saved as a note. Edit it here or refine it in chat to create a resume bullet.';
+    refine.hidden = !owner || exact.checked;
+    refine.disabled = Boolean(pending);
     remove.disabled = Boolean(pending);
     retry.disabled = Boolean(pending);
     dialog.setAttribute('aria-busy', String(Boolean(pending)));
@@ -66,9 +83,12 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   }
 
   function edit(entry = {}, candidate = false, source = 'manual') {
+    composerPrefill = source === 'chat' ? entry.text : '';
     draft = entry.id ? { [candidate ? 'candidateId' : 'id']: entry.id } : { source };
     editorTitle.textContent = candidate ? 'Review suggested experience' : entry.id ? 'Edit experience' : 'Add experience';
     text.value = entry.text || '';
+    exact.checked = experienceWordingMode(entry) === 'exact';
+    originalResumeWording = exact.checked && !entry.wordingMode ? text.value : null;
     populateTargets(entry.targetKey);
     announce();
     show(editor);
@@ -85,19 +105,22 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   }
 
   function displayEntries(entries, suggested = false) {
-    const labels = new Map(library.targets.map(({ key, label }) => [key, label]));
+    const targets = new Map(library.targets.map((target) => [target.key, target]));
     return entries.map((entry) => {
       const item = document.createElement('li');
       item.className = 'experience-item';
       const description = document.createElement('p');
       description.className = 'experience-item-text';
-      description.textContent = entry.text;
+      const target = targets.get(entry.targetKey);
+      const wording = experienceResumeWording(entry, target);
+      description.textContent = wording || entry.text;
       const provenance = document.createElement('p');
       provenance.className = 'field-hint';
-      const label = labels.get(entry.targetKey);
+      const label = target?.label;
       const repeatedText = ` · ${entry.text}`;
       const attribution = label?.endsWith(repeatedText) ? label.slice(0, -repeatedText.length) : label;
-      provenance.textContent = `${SOURCE_LABELS[entry.source] || 'Saved experience'} · ${attribution || 'Resume target needs review'}`;
+      provenance.textContent = [SOURCE_LABELS[entry.source] || 'Saved experience', attribution || 'Resume target needs review',
+        ...(!wording ? ['Note only'] : [])].join(' · ');
       const actions = document.createElement('div');
       actions.className = 'experience-item-actions';
       if (suggested) {
@@ -231,6 +254,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     scope.textContent = '';
     retry.hidden = true;
     show(null);
+    dialog.returnValue = '';
     dialog.showModal();
     try {
       const url = new URL(`${getServerUrl()}/api/experiences`);
@@ -254,14 +278,37 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     pending = null;
     library = draft = null;
     removing = null;
+    composerPrefill = '';
+    originalResumeWording = null;
     text.value = '';
+    preview.textContent = '';
     removalText.textContent = '';
-    onClose();
+    if (dialog.returnValue !== 'refine') onClose();
   });
   retry.addEventListener('click', load);
   add.addEventListener('click', () => edit());
-  text.addEventListener('input', updateControls);
+  text.addEventListener('input', () => {
+    if (originalResumeWording !== null) exact.checked = text.value === originalResumeWording;
+    updateControls();
+  });
   target.addEventListener('change', updateControls);
+  exact.addEventListener('change', () => {
+    originalResumeWording = null;
+    updateControls();
+  });
+  refine.addEventListener('click', () => {
+    const owner = library?.targets.find(({ key }) => key === target.value);
+    const note = text.value.trim();
+    if (!owner || !note || pending) return;
+    const message = `Polish this note into a resume bullet for ${owner.label}, matching the surrounding bullets:\n\n${note}`;
+    const previous = composer.value.trim();
+    const keepPrevious = previous && previous !== note && previous !== composerPrefill;
+    dialog.close('refine');
+    if (!byId('resumes-view').hidden) byId('btn-resumes-back').click();
+    composer.value = keepPrevious ? `${previous}\n\n${message}` : message;
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    composer.focus();
+  });
   for (const id of ['btn-cancel-experience', 'btn-cancel-experience-removal']) {
     byId(id).addEventListener('click', () => {
       if (pending) return;
@@ -273,7 +320,11 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   editor.addEventListener('submit', (event) => {
     event.preventDefault();
     if (save.disabled) return;
-    void applyChange({ action: 'save', ...draft, text: text.value.trim(), targetKey: target.value });
+    const keepOriginal = originalResumeWording !== null && exact.checked;
+    void applyChange({
+      action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
+      ...(!keepOriginal && { wordingMode: exact.checked ? 'exact' : 'polish' }),
+    });
   });
   removal.addEventListener('submit', (event) => {
     event.preventDefault();

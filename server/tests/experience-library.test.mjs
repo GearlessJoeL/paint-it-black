@@ -143,6 +143,28 @@ test('serializes concurrent writes from separate instances and rejects stale or 
   assert.deepEqual(await fs.readdir(dataDir), ['experience-library.json']);
 });
 
+test('preserves the original note and its chosen wording mode when reopened or retargeted', async (t) => {
+  const { library, masterPath } = await fixture(t);
+  const view = await library.review(masterPath, MASTER);
+  const [role, project] = view.targets;
+  assert.equal(role.organization, 'Example Cafe');
+  assert.equal(role.sampleText, 'Recorded inventory counts.');
+  const text = 'at example cafe I counted orders daily. add that to my resume';
+  const saved = await library.mutate(masterPath, MASTER, mutation(view, 'save', {
+    text, targetKey: role.key, source: 'chat', wordingMode: 'polish',
+  }));
+  const { id } = saved.entries[0];
+  assert.equal(saved.entries[0].text, text);
+  assert.equal(saved.entries[0].wordingMode, 'polish');
+  await assert.rejects(library.mutate(masterPath, MASTER, mutation(saved, 'save', {
+    id, wordingMode: 'invalid',
+  })), { statusCode: 400 });
+  const exact = await library.mutate(masterPath, MASTER, mutation(saved, 'save', { id, wordingMode: 'exact' }));
+  const moved = await library.mutate(masterPath, MASTER, mutation(exact, 'save', { id, targetKey: project.key }));
+  assert.deepEqual(moved.entries[0], { id, text, source: 'chat', targetKey: project.key, wordingMode: 'exact' });
+  assert.deepEqual(await library.confirmed(masterPath), moved.entries);
+});
+
 test('lists and updates the selected master through the local JSON API', async (t) => {
   const { dataDir, masterPath } = await fixture(t);
   const resumeRepoDir = path.dirname(masterPath);

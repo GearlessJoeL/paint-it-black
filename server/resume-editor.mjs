@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { experienceProvenance, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
+import { experienceProvenance, matchesSavedExperience, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
 import { describeStructuredEditDocument } from './structured-edit-document.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
@@ -31,10 +31,6 @@ function activeVersion(item) {
   return item.activeVersion ?? item.versions.at(-1)?.version ?? 1;
 }
 
-function matchesEntry(entry, expected) {
-  return entry.id === expected.id && entry.targetKey === expected.targetKey && entry.text === expected.text;
-}
-
 function printablePdf(compiled) {
   return compiled?.ok && Buffer.isBuffer(compiled.pdf) && compiled.pdf.length > 0 &&
     compiled.pdf.length <= MAX_PDF_BYTES && compiled.pdf.subarray(0, 5).toString() === '%PDF-';
@@ -45,7 +41,7 @@ function compileError(diagnostics = []) {
   throw Object.assign(error, { statusCode: 422, diagnostics });
 }
 
-export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster, publish }) {
+export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster, readJobDescription = async () => '', publish }) {
   const receipts = new Map();
   let active;
   let pending;
@@ -172,7 +168,8 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
             try {
               overlay = overlayExperience({
                 entries: [entry], masterLatex: unwrapExperience(context.masterTex).latex,
-                latex, previous, jobDescription: '',
+                latex, previous, companyName: base.item.companyName,
+                jobDescription: await readJobDescription(base.item),
               });
             } catch {
               experienceStatus = 'unavailable';
@@ -232,7 +229,7 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
         const context = await readExperienceMaster(resumeId, receipt.applied.masterFilename).catch(() => null);
         const confirmed = context ? await experienceLibrary.confirmed(context.masterPath).catch(() => []) : [];
         if (!context || hash(context.masterTex) !== receipt.applied.masterFingerprint ||
-            !confirmed.some((entry) => matchesEntry(entry, receipt.applied))) {
+            !confirmed.some((entry) => matchesSavedExperience(entry, receipt.applied))) {
           fail(409, 'The experience used in this preview changed. Render the TeX again before saving.', 'RENDER_STALE');
         }
       }

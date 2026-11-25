@@ -9,6 +9,7 @@ const MAX_ENTRIES = 300;
 const MAX_CANDIDATES = 300;
 const VERSION = 1;
 const SOURCES = new Set(['chat', 'manual', 'active-resume', 'commented-resume']);
+const WORDING_MODES = new Set(['polish', 'exact']);
 const pendingWrites = new Map();
 const COMMENT_LINE = /^[ \t]*%[^\r\n]*/gm;
 
@@ -116,14 +117,20 @@ function layout(masterTex) {
     if (!section || overviewCounts.get(normalize(section.title)) !== 1) continue;
     const key = digest('overview', normalize(section.title));
     overviews.set(section, key);
-    targets.set(key, { key, label: section.title, kind: 'overview' });
+    const example = bullets.find((bullet) => bullet.section === section)?.text
+      || plainExperienceText(slots.find((slot) => slot.kind === 'intro' && locate(slot.start) === section)?.content || '');
+    targets.set(key, { key, label: section.title, kind: 'overview', sampleText: example.slice(0, 240) });
   }
   for (const { section, heading, text, key, id } of bullets) {
     const matches = heading ? roleCounts.get(key) : plainCounts.get(key);
     if (!text || !key || matches !== 1 || targets.has(key)) continue;
     const label = [section.title, ...(heading?.args || [text])].filter(Boolean).join(' · ');
     const overviewKey = !heading && overviews.get(section);
-    targets.set(key, { key, label: label.slice(0, MAX_TEXT), slotId: id, ...(overviewKey ? { overviewKey } : {}) });
+    targets.set(key, {
+      key, label: label.slice(0, MAX_TEXT), slotId: id, sampleText: text.slice(0, 240),
+      ...(heading?.args[0] ? { organization: heading.args[0] } : {}),
+      ...(overviewKey ? { overviewKey } : {}),
+    });
   }
   return { locate, headingAt, bullets, targets, overviews };
 }
@@ -201,8 +208,8 @@ export class ExperienceLibraryError extends Error {
   }
 }
 
-function entryView({ id, text, targetKey, source }) {
-  return { id, text, targetKey, source };
+function entryView({ id, text, targetKey, source, wordingMode }) {
+  return { id, text, targetKey, source, ...(wordingMode ? { wordingMode } : {}) };
 }
 
 function effectiveTarget(targets, key) {
@@ -240,7 +247,8 @@ export class ExperienceLibrary {
     const profile = data.masters[scope] ?? { version: 0, entries: [] };
     if (!Number.isSafeInteger(profile.version) || profile.version < 0 || !Array.isArray(profile.entries) ||
         profile.entries.some((entry) => !entry || typeof entry.id !== 'string' ||
-          typeof entry.text !== 'string' || typeof entry.targetKey !== 'string' || !SOURCES.has(entry.source))) {
+          typeof entry.text !== 'string' || typeof entry.targetKey !== 'string' || !SOURCES.has(entry.source) ||
+          (entry.wordingMode !== undefined && !WORDING_MODES.has(entry.wordingMode)))) {
       throw new ExperienceLibraryError('Could not read the saved experiences for this resume.', 500);
     }
     return profile;
@@ -293,6 +301,9 @@ export class ExperienceLibrary {
       input[field] !== undefined && typeof input[field] !== 'string')) {
       throw new ExperienceLibraryError('Provide valid experience edit fields.');
     }
+    if (input.wordingMode !== undefined && !WORDING_MODES.has(input.wordingMode)) {
+      throw new ExperienceLibraryError('Choose polished or exact resume wording.');
+    }
     const queued = pendingWrites.get(this.file) || Promise.resolve();
     const write = queued.catch(() => {}).then(async () => {
       const data = await this.#read();
@@ -305,7 +316,7 @@ export class ExperienceLibrary {
       const { entries } = profile;
       const index = entries.findIndex(({ id }) => id === input.id);
       if (input.action === 'remove') {
-        if (['candidateId', 'text', 'targetKey', 'source'].some((field) => input[field] !== undefined)) {
+        if (['candidateId', 'text', 'targetKey', 'source', 'wordingMode'].some((field) => input[field] !== undefined)) {
           throw new ExperienceLibraryError('Choose whether to save or remove an experience.');
         }
         if (index < 0) throw new ExperienceLibraryError('The saved experience was not found.', 404);
@@ -331,6 +342,8 @@ export class ExperienceLibrary {
         if (!old && entries.length >= MAX_ENTRIES) throw new ExperienceLibraryError('Remove a saved experience to add another.');
         const source = old?.source ?? candidate?.source ?? input.source ?? 'manual';
         const saved = { id: old?.id ?? randomUUID(), text, targetKey, source };
+        const wordingMode = input.wordingMode ?? old?.wordingMode;
+        if (wordingMode) saved.wordingMode = wordingMode;
         const candidateId = old?.candidateId ?? candidate?.id;
         if (candidateId) saved.candidateId = candidateId;
         if (old) entries[index] = saved;

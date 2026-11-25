@@ -208,10 +208,28 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       if (req.method === 'POST' && pathname === '/api/chat/confirm-edit') {
         requireExperienceJson(req);
-        const body = await readJsonBody(req, 2 * 1024);
+        const body = await readJsonBody(req, 4 * 1024);
         const abort = new AbortController();
         res.once('close', () => { if (!res.writableEnded) abort.abort(); });
         const result = await libraryRoutes.confirmPendingEdit(body, { signal: abort.signal });
+        if (!res.destroyed) sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/preview-confirm') {
+        requireExperienceJson(req);
+        const body = await readJsonBody(req, 32 * 1024);
+        const abort = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+        const result = await libraryRoutes.previewPendingEdit(body, { signal: abort.signal });
+        if (!res.destroyed) sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/discard-confirm') {
+        requireExperienceJson(req);
+        const body = await readJsonBody(req, 2 * 1024);
+        const result = libraryRoutes.discardPendingEdit(body);
         if (!res.destroyed) sendJson(res, 200, result);
         return;
       }

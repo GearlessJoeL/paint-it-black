@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extractLatexSlots } from '../latex-slots.mjs';
-import { applyAuthorizedResumeEdit, applyResumeEdits } from '../resume-edits.mjs';
+import { applyAuthorizedResumeEdit, applyResumeEdits, protectedJobEvidence, preservesJobEvidence } from '../resume-edits.mjs';
 import { createResumePrivacy } from '../resume-privacy.mjs';
 
 const RESUME = String.raw`
@@ -359,4 +359,42 @@ test('ordinal edits skip skills list items and preserve their layout', () => {
   const source = RESUME.replace('\\section{Experiencia laboral}', skills + '\\section{Experiencia laboral}');
   const result = applyAuthorizedResumeEdit(source, 'Remove the first bullet');
   assert.equal(result.latex, source.replace('\\item Coordiné 8 turnos de voluntariado.', ''));
+});
+
+test('fresh tailoring keeps a target company’s product usage even when no product appears in the posting', () => {
+  const relevant = String.raw`Built a Northstar MCP integration for \textbf{HarborDocs} runbooks and reduced response times.`;
+  const original = RESUME.replace('Coordiné 8 turnos de voluntariado.', relevant);
+  const companyName = 'Northstar, Inc.';
+  const jobDescription = 'Our platform team supports internal integrations.';
+  const terms = protectedJobEvidence(original, { companyName, jobDescription });
+  assert.deepEqual([...terms.keys()], ['B1']);
+  assert.equal(preservesJobEvidence("Used Northstar's MCP with HarborDocs runbooks.", terms.get('B1')), true);
+  assert.equal(preservesJobEvidence('Used Northstar MCP with internal runbooks.', terms.get('B1')), false);
+  assert.equal(preservesJobEvidence('Integrated HarborDocs with a Northstar tool.', terms.get('B1')), false);
+
+  const payload = { slots: [
+    { id: 'B1', latex: 'Created internal documentation tools.' },
+    { id: 'B2', latex: 'Registré las horas de formación.' },
+  ] };
+  const input = { baseTex: original, companyName, jobDescription, payload };
+  const tailored = applyResumeEdits({ ...input, preserveJobEvidence: true });
+  assert.ok(tailored.latex.includes(relevant));
+  assert.match(tailored.latex, /Registré las horas de formación/);
+  assert.deepEqual(tailored.skippedIds, ['B1']);
+  // Direct user-requested wording is not restricted by the fresh tailoring guard.
+  assert.match(applyResumeEdits(input).latex, /Created internal documentation tools/);
+});
+
+test('single-page shortening keeps grounded requirements and can leave an existing line as-is', () => {
+  const original = RESUME.replace('Coordiné 8 turnos de voluntariado.', 'Ran Foxtrot Engine to coordinate eight volunteer shifts.');
+  const options = {
+    baseTex: original, jobDescription: 'Required skills:\n- Foxtrot Engine', preserveJobEvidence: true,
+  };
+  const weakened = applyResumeEdits({ ...options, payload: { slots: [{ id: 'B1', latex: 'Ran a scheduling tool.' }] } });
+  assert.equal(weakened.latex, original);
+  assert.equal(weakened.appliedCount, 0);
+  assert.deepEqual(weakened.skippedIds, ['B1']);
+  const concise = applyResumeEdits({ ...options, payload: { slots: [{ id: 'B1', latex: 'Used Foxtrot Engine to schedule shifts.' }] } });
+  assert.match(concise.latex, /Used Foxtrot Engine to schedule shifts/);
+  assert.equal(concise.appliedCount, 1);
 });
