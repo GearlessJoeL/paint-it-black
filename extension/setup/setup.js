@@ -3,6 +3,7 @@ import { saveSettings } from '../settings-store.js';
 import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
+import { encodeResumeUpload, resumeUploadFormat } from '../resume-upload.js';
 
 const $ = (id) => document.getElementById(id);
 const ids = ['server-url', 'retry', 'connection-status', 'connection-detail', 'install-help', 'agent', 'model', 'cli-model-field', 'backend-detail', 'api-options', 'api-provider', 'api-model', 'api-model-select', 'api-model-manual', 'api-model-back', 'api-model-hint', 'api-key', 'api-key-hint', 'api-base-url', 'api-base-url-label', 'api-base-url-hint', 'refresh-local-models', 'effort', 'test-agent-connection', 'agent-connection-status', 'resume-file', 'sharing-notice', 'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder', 'done', 'setup-form'];
@@ -263,20 +264,14 @@ async function connect() {
   }
 }
 
-function encodeFile(bytes) {
-  let binary = '';
-  for (let start = 0; start < bytes.length; start += 16_384) binary += String.fromCharCode(...bytes.subarray(start, start + 16_384));
-  return btoa(binary);
-}
-
 async function importResume(event) {
   event.preventDefault();
   if (state.importing || !state.ready) return;
   const file = els['resume-file'].files[0];
   if (!file) return;
   errorMessage();
-  const format = file.name.split('.').pop().toLowerCase();
-  if (!['pdf', 'tex'].includes(format) || !file.size || file.size > 8 * 1024 * 1024) {
+  const format = resumeUploadFormat(file);
+  if (!format) {
     errorMessage('Choose a PDF or LaTeX (.tex) resume up to 8 MB.');
     return;
   }
@@ -296,7 +291,7 @@ async function importResume(event) {
     const model = choices.agentId === 'api' ? choices.customModel : choices.model;
     const result = await request('/api/setup/resume', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: file.name, format, contentBase64: encodeFile(new Uint8Array(await file.arrayBuffer())), ...choices, model }),
+      body: JSON.stringify({ filename: file.name, format, contentBase64: await encodeResumeUpload(file), ...choices, model }),
       signal: AbortSignal.timeout(12 * 60_000),
     });
     state.settings = await saveSettings({ ...choices, setupComplete: true });

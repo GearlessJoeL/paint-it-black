@@ -87,6 +87,19 @@ If the setup tab opened before the installer finished, click **Reconnect**.
 
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
 Review the draft, ask for edits in the sidebar, and click **Save PDF** when it's ready.
+During the same Chrome session, returning to a job posting restores its chat, unsent
+message, and selected resume version. The sidebar finishes any running request before
+switching jobs.
+
+In chat, ask to rewrite a summary or bullet, add a separate bullet, or add skills.
+The sidebar shows which changes were applied and asks for clarification when it needs
+a source or target. Use **Save experience** when offered to reuse a verified fact on later jobs.
+
+Open **Resumes** in the side panel to browse tailored resumes by company and role.
+**Quick View** previews the PDF in the list. **Retrieve** opens the selected resume
+in the main editor, where you can save a PDF when needed. **Delete** permanently
+removes the selected archive and its versions after confirmation. Use setup to
+choose or replace your master resume.
 
 To connect a local model server, choose **Local URL** in side panel **Settings**.
 Enter the server URL, click **Load models**, choose a model, and use **Test connection**
@@ -97,10 +110,11 @@ and job description to the backend you choose.
 
 Open **Experience library** to review bullets from your resume, including commented-out
 bullets, and confirm which ones to reuse. To capture a new fact from the chat box,
-choose **Save as experience** before sending it. The library stays on your computer
-and is scoped to the selected master resume. A new draft can reuse a relevant,
-confirmed bullet under its assigned role if the result fits on one page. Removing
-an experience stops future reuse. Older PDF revisions preserve the content you saw at the time.
+choose **Save as experience** before sending it. The library is scoped to the
+selected master resume. The companion applies relevant confirmed experiences
+locally and keeps them out of AI prompts. It saves the result when it fits on one
+page. Removing an experience stops future reuse. Older PDF revisions preserve the
+content you saw at the time.
 
 ## Architecture
 

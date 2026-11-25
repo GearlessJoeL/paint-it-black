@@ -107,6 +107,33 @@ test('plain summary and skills sections can reuse candidate-wide visible qualifi
   assert.equal(result.latex, source.replace('Planificación de programas comunitarios.', 'Planificación de programas comunitarios y certificación en CPR.'));
 });
 
+test('explicit facts and duration bounds can update bulleted highlights without transferring to a role', () => {
+  const baseTex = RESUME.replace('\\section{Experiencia laboral}', String.raw`\section{Highlights of Qualifications}
+\begin{itemize}
+\item Coordinated community services.
+\end{itemize}
+\section{Experiencia laboral}`);
+  const jobDescription = 'Applicants should have experience with GIS and SQL.';
+  const userEvidence = 'I have publication on urban mapping/GIS, served as a lab assistant for more than 2 years. Add that to highlights.';
+  const supported = 'Published research on urban mapping and GIS. Served as a lab assistant for 2+ years.';
+  const edit = (latex, id = 'B1', message = userEvidence) => applyResumeEdits({
+    baseTex, userEvidence: message, jobDescription,
+    payload: { slots: [{ id, latex }], missingKeywords: ['GIS'] },
+  });
+  assert.equal(edit(supported).latex, baseTex.replace('Coordinated community services.', supported));
+  assert.equal(edit('Published research on urban mapping and GIS. Served as a lab assistant for over 2 years.').appliedCount, 1);
+  const unsupported = { code: 'RESUME_EDITS_REJECTED', message: /without supporting evidence/ };
+  assert.throws(() => edit(supported, 'B2'), unsupported);
+  assert.throws(() => edit(supported.replace('2+', '3+')), unsupported);
+  assert.throws(() => edit(supported.replace('2+', '2')), unsupported);
+  assert.throws(() => edit(supported.replace('GIS', 'GIS and SQL')), unsupported);
+  assert.throws(() => edit(supported, 'B1', 'I have a publication on urban mapping, add GIS and 2+ years to highlights.'), unsupported);
+  assert.throws(() => edit(supported, 'B1', 'I might have a publication on GIS or served for more than 2 years. Add that to highlights.'), unsupported);
+  const minimum = 'I have a publication on GIS and served for at least 2 years. Add that to highlights.';
+  assert.equal(edit(supported, 'B1', minimum).appliedCount, 1);
+  assert.throws(() => edit(supported.replace('2+', 'more than 2'), 'B1', minimum), unsupported);
+});
+
 test('explicit local corrections are scoped to the named field or structural edit', () => {
   const corrected = applyAuthorizedResumeEdit(RESUME, 'Change my email to m_new@example.test');
   assert.equal(corrected.latex, RESUME.replaceAll('marta@example.test', String.raw`m\_new@example.test`));
@@ -134,6 +161,39 @@ test('explicit user facts authorize only the named target and imperatives do not
   for (const userEvidence of ['Add Salesforce and 14 shifts.', 'In bullet 2, I coordinated 14 shifts using Salesforce.',
     'In bullet 1, I did not use Salesforce or coordinate 14 shifts.']) {
     assert.throws(() => applyResumeEdits({ ...input, userEvidence }), /no usable resume edits/);
+  }
+});
+
+test('first-person experience inside an edit request supports only the named overview', () => {
+  const baseTex = RESUME.replace('\\section{Experiencia laboral}', String.raw`\section{Highlights of Qualifications}
+\begin{itemize}
+\item Coordinated community services.
+\end{itemize}
+\section{Experiencia laboral}`);
+  const message = 'I wanna add my experience as a lab assistant working primarily on remote sensing/GIS/UAV for 2 years into highlights to match the gap';
+  const text = 'Worked as a lab assistant for two years, focusing on remote sensing, GIS and UAVs.';
+  const edit = (userEvidence = message, latex = text, id = 'B1') => applyResumeEdits({
+    baseTex,
+    userEvidence,
+    jobDescription: 'Experience with GIS, UAVs or SQL is useful.',
+    payload: { slots: [{ id, latex }], missingKeywords: ['UAVs', 'SQL'] },
+  });
+  assert.equal(edit().latex, baseTex.replace('Coordinated community services.', text));
+  assert.equal(edit('Could you include my 2 years of experience in GIS and UAV work under my existing Highlights section for this role?',
+    'Two-year experience with GIS and UAVs.').appliedCount, 1);
+  const rejected = { code: 'RESUME_EDITS_REJECTED' };
+  assert.throws(() => edit(message, 'Worked as a lab assistant.', 'B2'), rejected);
+  assert.throws(() => edit(message, text.replace('two', 'three')), rejected);
+  assert.throws(() => edit(message, text.replace('two', 'more than two')), rejected);
+  assert.throws(() => edit(message + ' for six years with SQL', text.replace('two', 'six').replace('UAVs', 'SQL')), rejected);
+  for (const unconfirmed of [
+    'Add 2 years of GIS and UAV work into Highlights to match the gap.',
+    'Include my colleague’s experience with GIS for 2 years in Highlights.',
+    'Include my planned work using GIS and UAVs for 2 years into Highlights.',
+    'Add my experience as a lab assistant and say I used GIS and UAVs for two years into Highlights.',
+    'Include the posting’s two years of GIS and UAV experience in Highlights.',
+  ]) {
+    assert.throws(() => edit(unconfirmed), rejected);
   }
 });
 

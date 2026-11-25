@@ -4,8 +4,6 @@ const SOURCE_LABELS = {
   chat: 'Chat',
   manual: 'Manually added',
 };
-const MISSING_MASTER = 'The selected master resume was not found.';
-
 function button(label, onClick, primary = false) {
   const button = document.createElement('button');
   button.type = 'button';
@@ -15,10 +13,11 @@ function button(label, onClick, primary = false) {
   return button;
 }
 
-export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
+export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, onClose }) {
   const byId = (id) => document.getElementById(id);
   const dialog = byId('experiences-dialog');
   const status = byId('experiences-status');
+  const scope = byId('experiences-scope');
   const retry = byId('btn-retry-experiences');
   const list = byId('experiences-list-view');
   const editor = byId('experience-editor');
@@ -34,6 +33,8 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
 
   let library;
   let endpoint;
+  let resumeId;
+  let draftLabel;
   let pending;
   let draft;
   let removing;
@@ -60,12 +61,12 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
   }
 
   function populateTargets(selected) {
-    target.replaceChildren(new Option('Choose a role or bullet', ''), ...library.targets.map(({ key, label }) => new Option(label, key)));
+    target.replaceChildren(new Option('Choose a resume target', ''), ...library.targets.map(({ key, label }) => new Option(label, key)));
     target.value = library.targets.some(({ key }) => key === selected) ? selected : '';
   }
 
-  function edit(entry = {}, source = 'manual', candidate = false) {
-    draft = { source, ...(entry.id && { [candidate ? 'candidateId' : 'id']: entry.id }) };
+  function edit(entry = {}, candidate = false, source = 'manual') {
+    draft = entry.id ? { [candidate ? 'candidateId' : 'id']: entry.id } : { source };
     editorTitle.textContent = candidate ? 'Review suggested experience' : entry.id ? 'Edit experience' : 'Add experience';
     text.value = entry.text || '';
     populateTargets(entry.targetKey);
@@ -98,9 +99,9 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
       const attribution = label?.endsWith(repeatedText) ? label.slice(0, -repeatedText.length) : label;
       provenance.textContent = `${SOURCE_LABELS[entry.source] || 'Saved experience'} · ${attribution || 'Resume target needs review'}`;
       const actions = document.createElement('div');
-      actions.className = 'history-item-actions';
+      actions.className = 'experience-item-actions';
       if (suggested) {
-        const review = button('Review', () => edit(entry, undefined, true), true);
+        const review = button('Review', () => edit(entry, true), true);
         review.disabled = !library.targets.length;
         actions.append(review);
       } else {
@@ -114,6 +115,7 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
   }
 
   function renderLibrary() {
+    scope.textContent = library.master ? [draftLabel, `Master ${library.master}`].filter(Boolean).join(' · ') : '';
     const confirmed = byId('confirmed-experiences');
     const confirmedItems = displayEntries(library.entries);
     if (!confirmedItems.length) {
@@ -123,8 +125,10 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
       confirmedItems.push(empty);
     }
     confirmed.replaceChildren(...confirmedItems);
-    byId('experience-suggestions').hidden = !library.candidates.length;
-    byId('suggested-experiences').replaceChildren(...displayEntries(library.candidates, true));
+    const candidates = library.candidates.toSorted((a, b) =>
+      Number(b.source === 'commented-resume') - Number(a.source === 'commented-resume'));
+    byId('experience-suggestions').hidden = !candidates.length;
+    byId('suggested-experiences').replaceChildren(...displayEntries(candidates, true));
   }
 
   async function fetchLibrary(signal, change) {
@@ -136,14 +140,13 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
     if (response.status === 409 && change) return null;
     const data = await response.json().catch(() => null);
     signal.throwIfAborted();
-    if (response.status === 404 && !change && endpoint.searchParams.has('master') && data?.error === MISSING_MASTER) {
-      endpoint.searchParams.delete('master');
-      return { ...await fetchLibrary(signal), unavailableSelectedMaster: true };
-    }
     if (response.status === 404 && (typeof data?.error !== 'string' || data.error.startsWith('Route not found:'))) {
-      throw new Error('Update the companion to use the experience library.');
+      throw new Error('Update and restart the companion to use the experience library.');
     }
-    if (!response.ok) throw new Error(data?.error || 'Could not load the experience library.');
+    if (!response.ok) {
+      const detail = response.status < 500 && typeof data?.error === 'string' ? data.error : '';
+      throw new Error(detail || (change ? 'Could not save the experience library.' : 'Could not load the experience library.'));
+    }
     if (!data || !Array.isArray(data.entries) || !Array.isArray(data.candidates) || !Array.isArray(data.targets)) {
       throw new Error('The companion returned an invalid experience library.');
     }
@@ -181,21 +184,22 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
       const prefill = draft?.prefill;
       draft = null;
       if (prefill && library.targets.length) {
-        edit({ text: prefill }, 'chat');
+        edit({ text: prefill }, false, 'chat');
       } else {
-        announce(prefill ? 'Choose a resume with editable bullets before saving an experience.' : '');
+        announce(prefill ? 'Choose a resume with editable experience targets.' : '');
         show(list);
       }
-      if (result.unavailableSelectedMaster) announce('The draft’s master resume is unavailable. Showing the current resume.');
     }).then(() => {
-      if (!editor.hidden && dialog.open) text.focus();
+      if (dialog.open && !editor.hidden) text.focus();
     });
   }
 
   function applyChange(change) {
     announce(change.action === 'remove' ? 'Removing experience…' : 'Saving experience…');
     return runRequest(async (signal) => {
-      const result = await fetchLibrary(signal, { revision: library.revision, master: library.master, ...change });
+      const result = await fetchLibrary(signal, {
+        revision: library.revision, master: library.master, ...(resumeId ? { resumeId } : {}), ...change,
+      });
       if (signal.aborted) return;
       if (result) {
         library = result;
@@ -224,12 +228,17 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
   function open(prefill = '') {
     library = null;
     draft = { prefill };
+    scope.textContent = '';
+    retry.hidden = true;
     show(null);
     dialog.showModal();
     try {
       const url = new URL(`${getServerUrl()}/api/experiences`);
-      const master = getMaster();
-      if (master) url.searchParams.set('master', master);
+      const selected = getResumeScope();
+      resumeId = selected.resumeId || '';
+      draftLabel = selected.draftLabel || '';
+      if (resumeId) url.searchParams.set('resumeId', resumeId);
+      else if (selected.master) url.searchParams.set('master', selected.master);
       endpoint = url;
       void load();
     } catch {
@@ -240,9 +249,6 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
 
   byId('btn-open-experiences').addEventListener('click', () => open());
   fromComposer.addEventListener('click', () => open(composer.value.trim()));
-  const updateComposerAction = () => { fromComposer.hidden = !composer.value.trim(); };
-  composer.addEventListener('input', updateComposerAction);
-  composer.form.addEventListener('submit', () => queueMicrotask(updateComposerAction));
   dialog.addEventListener('close', () => {
     pending?.abort();
     pending = null;
@@ -250,6 +256,7 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
     removing = null;
     text.value = '';
     removalText.textContent = '';
+    onClose();
   });
   retry.addEventListener('click', load);
   add.addEventListener('click', () => edit());
@@ -266,9 +273,7 @@ export function wireExperienceLibrary({ getServerUrl, getMaster, composer }) {
   editor.addEventListener('submit', (event) => {
     event.preventDefault();
     if (save.disabled) return;
-    const { source, ...record } = draft;
-    void applyChange({ action: 'save', ...record, text: text.value.trim(), targetKey: target.value,
-      ...(!record.id && !record.candidateId && { source }) });
+    void applyChange({ action: 'save', ...draft, text: text.value.trim(), targetKey: target.value });
   });
   removal.addEventListener('submit', (event) => {
     event.preventDefault();

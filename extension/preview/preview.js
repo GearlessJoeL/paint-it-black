@@ -1,4 +1,5 @@
 import { clearPdfPreviewCache, renderPdfPreview } from '../sidepanel/pdf-preview.js';
+import { draftPdfPath, draftRestorePath } from '../resume-artifacts.js';
 
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 2.25;
@@ -56,21 +57,20 @@ function getBaseUrl() {
 function getCurrentPdfUrl() {
   const result = state.session?.result;
   if (!result) return '';
-  const baseUrl = getBaseUrl();
-  const version = state.session.viewingVersion;
-  const revisions = Array.isArray(result.revisions) ? result.revisions : [];
-
-  if (version && revisions.some((r) => r.version === version)) {
-    return `${baseUrl}/api/tailored/${encodeURIComponent(result.folderSlug)}/revisions/${version}/pdf`;
+  const version = state.session.viewingVersion || result.activeVersion;
+  if (version === result.retrievedVersion) {
+    return result.hasPdf === false ? '' : `${getBaseUrl()}${result.downloadUrl || draftPdfPath(result, version)}`;
   }
-  if (result.downloadUrl) {
-    return `${baseUrl}${result.downloadUrl}`;
+  if (version === result.activeVersion && result.activeHasPdf !== undefined) {
+    return result.activeHasPdf ? `${getBaseUrl()}${result.activePdfUrl || draftPdfPath(result, version)}` : '';
   }
-  return `${baseUrl}/api/tailored/${encodeURIComponent(result.folderSlug)}/pdf`;
+  const revision = Array.isArray(result.revisions) && result.revisions.find((entry) => entry.version === version);
+  if ((revision ? revision.hasPdf : result.hasPdf) === false) return '';
+  return `${getBaseUrl()}${draftPdfPath(result, version)}`;
 }
 
 function updateToolbarEnabled() {
-  const hasDoc = Boolean(state.session?.result);
+  const hasDoc = Boolean(getCurrentPdfUrl());
   for (const btn of [
     els.btnZoomOut,
     els.btnZoomFit,
@@ -159,20 +159,35 @@ function renderRevisions() {
     btn.className = 'rev-pill';
     btn.textContent = rev.version === activeVersion ? `v${rev.version} (active)` : `v${rev.version}`;
     btn.setAttribute('aria-pressed', String(rev.version === viewingVersion));
+    btn.disabled = (rev.version === activeVersion ? result.activeHasPdf ?? rev.hasPdf : rev.hasPdf) === false;
+    if (btn.disabled) btn.title = 'This revision has no PDF.';
     btn.addEventListener('click', async () => {
       if (!state.session) return;
-      const nextSession = { ...state.session, viewingVersion: rev.version };
-      await chrome.storage.session.set({ previewSession: nextSession });
+      await updateOwnedPreviewSession(state.session, { viewingVersion: rev.version });
     });
     els.revisionBar.append(btn);
   }
 
-  const isOlder = viewingVersion !== activeVersion;
-  els.restoreInline.hidden = !isOlder;
-  if (isOlder) {
+  const revision = revisions.find(({ version }) => version === viewingVersion);
+  const canRestore = !result.readOnly && viewingVersion !== activeVersion && revision && revision.hasPdf !== false && revision.hasTex !== false;
+  els.restoreInline.hidden = !canRestore;
+  if (canRestore) {
     els.restoreText.textContent = `Viewing v${viewingVersion} (active is v${activeVersion})`;
     els.btnRestore.textContent = `Use v${viewingVersion} as Active`;
   }
+}
+
+async function updateOwnedPreviewSession(previous, update) {
+  return navigator.locks.request('paint-it-black-preview-session', async () => {
+    const { previewSession } = await chrome.storage.session.get('previewSession');
+    const current = previewSession || (await chrome.storage.local.get('lastPreviewSession')).lastPreviewSession;
+    if (!current?.result || current.ownerWindowId !== previous.ownerWindowId || current.ownerSessionKey !== previous.ownerSessionKey ||
+        current.result?.resumeId !== previous.result?.resumeId || current.result?.folderSlug !== previous.result?.folderSlug) return false;
+    const next = { ...current, ...update };
+    await chrome.storage.session.set({ previewSession: next });
+    await chrome.storage.local.set({ lastPreviewSession: next });
+    return true;
+  });
 }
 
 async function renderCanvas({ forceReload = false } = {}) {
@@ -184,6 +199,13 @@ async function renderCanvas({ forceReload = false } = {}) {
   state.renderAbort = abortController;
 
   const pdfUrl = getCurrentPdfUrl();
+  if (!pdfUrl) {
+    const unavailable = document.createElement('p');
+    unavailable.className = 'pdf-placeholder';
+    unavailable.textContent = 'This revision has no PDF.';
+    els.previewStage.replaceChildren(unavailable);
+    return;
+  }
   els.btnZoomFit.textContent = state.zoom === 1 ? 'Fit' : `${Math.round(state.zoom * 100)}%`;
   els.btnZoomFit.setAttribute('aria-pressed', String(state.zoom === 1));
 
@@ -217,7 +239,7 @@ async function renderCanvas({ forceReload = false } = {}) {
 
 async function applySession(nextSession, { forceReload = false } = {}) {
   const prevNonce = state.session?.revisionNonce;
-  const prevSlug = state.session?.result?.folderSlug;
+  const prevId = state.session?.result?.resumeId || state.session?.result?.folderSlug;
   const prevVersion = state.session?.viewingVersion;
 
   state.session = nextSession || null;
@@ -270,13 +292,13 @@ async function applySession(nextSession, { forceReload = false } = {}) {
 
   const docChanged =
     forceReload ||
-    prevSlug !== result.folderSlug ||
+    prevId !== (result.resumeId || result.folderSlug) ||
     prevVersion !== version ||
     prevNonce !== state.session.revisionNonce;
 
   if (docChanged) {
     if (prevNonce !== state.session.revisionNonce) {
-      clearPdfPreviewCache(`${getBaseUrl()}/api/tailored/${encodeURIComponent(result.folderSlug)}`);
+      clearPdfPreviewCache(getCurrentPdfUrl());
     }
     await renderCanvas({ forceReload: prevNonce !== state.session.revisionNonce || forceReload });
   }
@@ -352,8 +374,9 @@ function wireEvents() {
 
   els.btnOpenTab.addEventListener('click', async () => {
     if (!guardEnabled(els.btnOpenTab) || !state.session?.result) return;
-    const url = getCurrentPdfUrl();
-    await chrome.runtime.sendMessage({ type: 'OPEN_PDF_PREVIEW', url: `${url}?inline=1` });
+    const url = new URL(getCurrentPdfUrl());
+    url.searchParams.set('inline', '1');
+    await chrome.runtime.sendMessage({ type: 'OPEN_PDF_PREVIEW', url: url.href });
   });
 
   els.btnCopyPath.addEventListener('click', async () => {
@@ -367,25 +390,24 @@ function wireEvents() {
   });
 
   els.btnRestore.addEventListener('click', async () => {
-    const result = state.session?.result;
-    const version = state.session?.viewingVersion;
-    if (!result?.folderSlug || !version) return;
+    const session = state.session;
+    const result = session?.result;
+    const version = session?.viewingVersion;
+    const revision = result?.revisions?.find((entry) => entry.version === version);
+    if (!(result?.folderSlug || result?.resumeId) || result.readOnly || !revision || revision.hasPdf === false || revision.hasTex === false) return;
     try {
       const res = await fetch(
-        `${getBaseUrl()}/api/tailored/${encodeURIComponent(result.folderSlug)}/revisions/${version}/restore`,
-        { method: 'POST' },
+        `${getBaseUrl()}${draftRestorePath(result, version)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const restored = await res.json();
-      await chrome.storage.session.set({
-        previewSession: {
-          ...state.session,
-          result: restored,
-          viewingVersion: restored.activeVersion,
-          revisionNonce: Date.now(),
-        },
+      const published = await updateOwnedPreviewSession(session, {
+        result: restored,
+        viewingVersion: restored.activeVersion,
+        revisionNonce: Date.now(),
       });
-      announce(`Restored version ${restored.activeVersion} as active draft`);
+      if (published) announce(`Restored version ${restored.activeVersion} as active draft`);
     } catch (err) {
       announce(`Restore failed: ${err.message}`);
     }

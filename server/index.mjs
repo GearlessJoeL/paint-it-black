@@ -5,10 +5,12 @@ import path from 'node:path';
 import { URL, pathToFileURL } from 'node:url';
 import { buildToolEnv, listMasterResumes, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
+import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
-import { testAgentConnection } from './test-connection.mjs';
-import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
+import { createResumeLibraryRoutes } from './resume-library-routes.mjs';
+import { saveChatExperience } from './structured-edit-experiences.mjs';
+import { ConnectionTestError, testAgentConnection } from './test-connection.mjs';
 
 function isAllowedOrigin(origin) {
   if (!origin) return true; // Direct local CLI / curl / non-browser client
@@ -73,7 +75,8 @@ function writeSseEvent(res, eventName, data) {
 
 async function readExperienceMaster(config, requested, { editing = false } = {}) {
   const masters = config.resumeConfigured ? listMasterResumes(config.resumeRepoDir) : [];
-  const master = requested === null && !editing ? masters[0] : masters.find(({ filename }) => filename === requested);
+  const preferred = requested ?? config.resumeMasterFilename;
+  const master = preferred == null ? masters[0] : masters.find(({ filename }) => filename === preferred);
   if (!master) {
     if (editing) throw new ExperienceLibraryError('The selected resume changed. Reload the experience library and try again.', 409);
     if (requested !== null) throw new ExperienceLibraryError('The selected master resume was not found.', 404);
@@ -89,6 +92,12 @@ async function readExperienceMaster(config, requested, { editing = false } = {})
   }
 }
 
+function requireExperienceJson(req) {
+  if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type'] || '')) {
+    throw new ExperienceLibraryError('The experience request must use application/json.', 415);
+  }
+}
+
 export function createCompanionServer({ config: customConfig, registry: customRegistry } = {}) {
   const config = loadConfig(customConfig);
   const env = buildToolEnv(config);
@@ -96,6 +105,9 @@ export function createCompanionServer({ config: customConfig, registry: customRe
   const experienceLibrary = new ExperienceLibrary({ dataDir: config.dataDir });
   const service = new TailorService({ config, registry, experienceLibrary });
   const resumeSetup = createResumeSetup({ config, registry });
+  const libraryRoutes = createResumeLibraryRoutes({
+    config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody,
+  });
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin;
@@ -116,6 +128,8 @@ export function createCompanionServer({ config: customConfig, registry: customRe
     const pathname = url.pathname;
 
     try {
+      if (await libraryRoutes.handle(req, res, url)) return;
+
       if (req.method === 'GET' && pathname === '/api/ping') {
         sendJson(res, 200, { ok: true });
         return;
@@ -131,7 +145,8 @@ export function createCompanionServer({ config: customConfig, registry: customRe
           sendJson(res, 404, { error: 'Choose and import your resume first.' });
           return;
         }
-        const bytes = await fs.readFile(path.join(config.resumeRepoDir, 'resume.pdf'));
+        const filename = config.resumeMasterFilename?.replace(/\.tex$/i, '.pdf') || 'resume.pdf';
+        const bytes = await fs.readFile(path.join(config.resumeRepoDir, filename));
         res.writeHead(200, {
           'Content-Type': 'application/pdf', 'Content-Length': bytes.length,
           'Content-Disposition': 'inline; filename="resume.pdf"', 'Cache-Control': 'no-store',
@@ -142,8 +157,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       if (req.method === 'POST' && pathname === '/api/setup/resume') {
         const body = await readJsonBody(req, 12 * 1024 * 1024);
-        const imported = await resumeSetup.importResume(body);
-        service.env = buildToolEnv(config);
+        const imported = await libraryRoutes.importResume(body);
         sendJson(res, 200, imported);
         return;
       }
@@ -156,22 +170,37 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       }
 
       if (req.method === 'GET' && pathname === '/api/experiences') {
-        const { masterPath, masterTex } = await readExperienceMaster(config, url.searchParams.get('master'));
+        const resumeId = url.searchParams.get('resumeId');
+        const master = url.searchParams.get('master');
+        const { masterPath, masterTex } = resumeId === null
+          ? await readExperienceMaster(config, master)
+          : await libraryRoutes.readExperienceMaster(resumeId, master);
         sendJson(res, 200, await experienceLibrary.review(masterPath, masterTex));
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/experiences') {
-        if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type'] || '')) {
-          throw new ExperienceLibraryError('The experience request must use application/json.', 415);
-        }
+        requireExperienceJson(req);
         const body = await readJsonBody(req, 16 * 1024);
         if (!body || typeof body !== 'object' || Array.isArray(body) ||
-            typeof body.master !== 'string' || typeof body.revision !== 'string') {
+            typeof body.master !== 'string' || typeof body.revision !== 'string' ||
+            (body.resumeId !== undefined && typeof body.resumeId !== 'string')) {
           throw new ExperienceLibraryError('Select a master and load its current experience library before editing.');
         }
-        const { masterPath, masterTex } = await readExperienceMaster(config, body.master, { editing: true });
-        sendJson(res, 200, await experienceLibrary.mutate(masterPath, masterTex, body));
+        const result = await libraryRoutes.withLibraryMutation(async () => {
+          const { masterPath, masterTex } = body.resumeId === undefined
+            ? await readExperienceMaster(config, body.master, { editing: true })
+            : await libraryRoutes.readExperienceMaster(body.resumeId, body.master);
+          return experienceLibrary.mutate(masterPath, masterTex, body);
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/experience') {
+        requireExperienceJson(req);
+        const body = await readJsonBody(req, 2 * 1024);
+        sendJson(res, 200, await saveChatExperience(registry, body));
         return;
       }
 
@@ -199,14 +228,20 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       }
 
       if (req.method === 'POST' && pathname === '/api/test-connection') {
-        const body = await readJsonBody(req, 16 * 1024);
+        const body = await readJsonBody(req, 16 * 1024).catch(() => null);
+        if (body === null) {
+          if (!res.destroyed) sendJson(res, 400, { error: 'Send valid connection settings and try again.' });
+          return;
+        }
         const disconnected = new AbortController();
         res.once('close', () => disconnected.abort());
-        const timeout = AbortSignal.timeout(45_000);
+        const slowReasoning = body?.agentId === 'antigravity' &&
+          typeof body.effort === 'string' && /^(xhigh|max)$/i.test(body.effort);
+        const timeout = AbortSignal.timeout(slowReasoning ? 75_000 : 45_000);
         const signal = AbortSignal.any([disconnected.signal, timeout]);
         const onTimeout = () => {
           if (!res.destroyed && !res.writableEnded) {
-            sendJson(res, 504, { error: 'The connection test timed out. Check that the backend is running and try again.' });
+            sendJson(res, 504, { error: 'The connection test timed out. Try a lower reasoning effort or check that the selected backend is responding.' });
           }
         };
         timeout.addEventListener('abort', onTimeout, { once: true });
@@ -214,7 +249,12 @@ export function createCompanionServer({ config: customConfig, registry: customRe
           await testAgentConnection(registry, body, signal);
           if (!signal.aborted) sendJson(res, 200, { ok: true });
         } catch (error) {
-          if (!signal.aborted) throw error;
+          if (!signal.aborted) {
+            const expected = error instanceof ConnectionTestError;
+            sendJson(res, expected ? 400 : 500, {
+              error: expected ? error.message : 'The companion could not run the connection test. Restart it and try again.',
+            });
+          }
         } finally {
           timeout.removeEventListener('abort', onTimeout);
         }
@@ -297,7 +337,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       // Restore an earlier revision as the active draft on disk
       const revRestoreMatch = pathname.match(/^\/api\/tailored\/([a-z0-9][a-z0-9-]*)\/revisions\/(\d+)\/restore$/);
       if (req.method === 'POST' && revRestoreMatch) {
-        const restored = await service.restoreRevision(revRestoreMatch[1], Number(revRestoreMatch[2]));
+        const restored = await libraryRoutes.restoreRevision(revRestoreMatch[1], Number(revRestoreMatch[2]));
         sendJson(res, 200, restored);
         return;
       }
@@ -355,22 +395,10 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         }, 15_000);
 
         try {
-          if (pathname === '/api/chat') {
-            await service.runChatTurn(body, {
-              signal: abortController.signal,
-              emit: (eventName, data) => writeSseEvent(res, eventName, data),
-            });
-          } else if (pathname === '/api/regenerate') {
-            await service.runRegenerateJob(body, {
-              signal: abortController.signal,
-              emit: (eventName, data) => writeSseEvent(res, eventName, data),
-            });
-          } else {
-            await service.runTailorJob(body, {
-              signal: abortController.signal,
-              emit: (eventName, data) => writeSseEvent(res, eventName, data),
-            });
-          }
+          await libraryRoutes.runJob(pathname, body, {
+            signal: abortController.signal,
+            emit: (eventName, data) => writeSseEvent(res, eventName, data),
+          });
         } catch (err) {
           writeSseEvent(res, 'error', {
             code: err.code || 'TAILOR_FAILED',
@@ -387,8 +415,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       sendJson(res, 404, { error: `Route not found: ${req.method} ${pathname}` });
     } catch (err) {
-      const status = err instanceof ExperienceLibraryError ? err.statusCode : 400;
-      sendJson(res, status, { error: err.message || 'Bad request' });
+      if (!res.headersSent && !res.destroyed) sendJson(res, err.statusCode || 400, { error: err.message || 'Bad request' });
     }
   });
 

@@ -114,7 +114,13 @@ async function runPdfImportPrompt(agent, body, prompt) {
   }
 }
 
-async function persistResumeConfig(config, directory, texBin) {
+export async function activateResumeMaster(config, directory, { filename = null, texBin } = {}) {
+  const masters = listMasterResumes(directory);
+  if (!(filename ? masters.some((master) => master.filename === filename) : masters.length)) {
+    throw new Error('The replacement master is no longer available.');
+  }
+  const previous = config.resumeConfigured ? config.resumeRepoDir : null;
+  const roots = [...new Set([...(config.resumeLibraryRoots || []), previous].filter((root) => root && root !== directory))];
   const file = path.join(config.dataDir, 'config.json');
   let saved = {};
   try { saved = JSON.parse(await fs.readFile(file, 'utf8')); } catch (error) {
@@ -123,7 +129,11 @@ async function persistResumeConfig(config, directory, texBin) {
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
     throw new Error('The local setup configuration must be a JSON object. Existing resume settings were preserved.');
   }
-  const next = { ...saved, resumeRepoDir: directory, resumeSource: 'user', resumeConfigured: true };
+  const next = { ...saved, resumeRepoDir: directory, resumeSource: 'user', resumeConfigured: true, resumeLibraryRoots: roots };
+  if (filename) next.resumeMasterFilename = filename;
+  else delete next.resumeMasterFilename;
+  if (config.resumeExplicitRoot) next.resumeLibraryForRoot = config.resumeExplicitRoot;
+  else delete next.resumeLibraryForRoot;
   if (texBin) next.texBin = texBin;
   const temporary = `${file}.tmp-${randomUUID()}`;
   try {
@@ -132,6 +142,8 @@ async function persistResumeConfig(config, directory, texBin) {
   } finally {
     await fs.rm(temporary, { force: true });
   }
+  Object.assign(config, { resumeRepoDir: directory, resumeSource: 'user', resumeConfigured: true,
+    resumeMasterFilename: filename, resumeLibraryRoots: roots });
 }
 
 export function createResumeSetup({ config, registry, compiler = compileLatex, extractPdfText = extractResumePdfText, texPreparer = ensureTex }) {
@@ -139,8 +151,10 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
   return {
     async getStatus() {
       const masters = config.resumeRepoDir ? listMasterResumes(config.resumeRepoDir) : [];
+      const selected = config.resumeMasterFilename;
       return {
-        resumeConfigured: config.resumeConfigured === true && masters.length > 0,
+        resumeConfigured: config.resumeConfigured === true && (selected
+          ? masters.some(({ filename }) => filename === selected) : masters.length > 0),
         resumeRepoDir: config.resumeRepoDir || null,
         resumeSource: config.resumeSource || null,
         acceptedFormats: ['pdf', 'tex'],
@@ -225,21 +239,22 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
         await fs.writeFile(path.join(stage, 'SKILL.md'), IMPORT_SKILL, { mode: 0o600 });
         const originalFilename = upload.format === 'tex' ? 'original.tex.txt' : 'original.pdf';
         await fs.writeFile(path.join(stage, originalFilename), upload.bytes, { mode: 0o600 });
+        const importInfo = { filename: upload.filename, importedAt: new Date().toISOString() };
+        await fs.writeFile(path.join(stage, 'resume-import.json'), JSON.stringify(importInfo) + '\n', { mode: 0o600 });
         for (const name of await fs.readdir(stage)) {
-          if (!['resume.tex', 'resume.pdf', 'SKILL.md', originalFilename].includes(name)) await fs.rm(path.join(stage, name), { force: true });
+          if (!['resume.tex', 'resume.pdf', 'SKILL.md', 'resume-import.json', originalFilename].includes(name)) await fs.rm(path.join(stage, name), { force: true });
         }
         finalDirectory = path.join(importsRoot, `resume-${Date.now()}-${randomUUID().slice(0, 8)}`);
         await fs.rename(stage, finalDirectory);
         stage = null;
-        await persistResumeConfig(config, finalDirectory, texBin);
-        config.resumeRepoDir = finalDirectory;
-        config.resumeSource = 'user';
-        config.resumeConfigured = true;
+        const activate = body.activate !== false;
+        if (activate) await activateResumeMaster(config, finalDirectory, { texBin });
         if (texBin) {
           config.texBin = texBin;
           config.extraPathDirs = [texBin, ...(config.extraPathDirs || []).filter((entry) => entry !== texBin)];
         }
-        return { ok: true, resumeConfigured: true, resumeRepoDir: finalDirectory, resumeSource: 'user', pages: 1, filename: upload.filename };
+        return { ok: true, resumeConfigured: config.resumeConfigured === true, resumeRepoDir: finalDirectory,
+          resumeSource: 'user', pages: 1, filename: upload.filename };
       } catch (error) {
         if (finalDirectory) await fs.rm(finalDirectory, { recursive: true, force: true });
         throw error;

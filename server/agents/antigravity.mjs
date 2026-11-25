@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PRIVATE_ANTIGRAVITY_ARGS } from './private-resume.mjs';
+import { privateAntigravityArgs } from './private-resume.mjs';
 
 const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]|\r/g;
 const AUTH_ERROR_RE =
@@ -1016,11 +1016,16 @@ export class AntigravityCliAdapter {
       const args = [
         '--output-format', 'stream-json',
         '--disable-slash-commands',
-        '--print-timeout', connectionTest ? '45s' : '300s',
+        '--print-timeout', connectionTest ? '75s' : '300s',
         '--json-schema', schemaPath,
       ];
       const isolated = privateResume || connectionTest;
-      if (isolated) args.push(...PRIVATE_ANTIGRAVITY_ARGS);
+      if (isolated) {
+        args.push(...await privateAntigravityArgs({
+          binaryPath: this.binaryPath, env: this.env, cwd, signal,
+        }));
+      }
+      signal?.throwIfAborted();
       if (modelArg) args.push('--model', modelArg);
       if (effortArg) args.push('--effort', effortArg);
       if (!isolated && conversationId) args.push('--conversation', conversationId);
@@ -1109,9 +1114,7 @@ export class AntigravityCliAdapter {
         for (const line of lines) handleLine(line, 'stderr');
       });
 
-      child.on('error', (err) => {
-        fail(new Error(`Failed to spawn agy (${this.binaryPath}): ${err.message}`));
-      });
+      child.on('error', fail);
 
       child.on('close', (code) => {
         if (settled) return;
@@ -1133,20 +1136,21 @@ export class AntigravityCliAdapter {
           return;
         }
 
-        const extracted = resolveStructuredFromState(streamState);
-        if (code !== 0 && !extracted) {
-          const detail = stripAnsi(rawStderr || rawStdout).trim().slice(-1000);
-          reject(new Error(`agy exited with code ${code}: ${detail || 'Unknown error'}`));
+        const result = streamState.finalEnvelope;
+        const reportedError = String(result?.status || '').toUpperCase() === 'ERROR';
+        if (code !== 0 || reportedError) {
+          const message = result?.error?.message || result?.error || (reportedError && result?.response);
+          const detail = message
+            ? stripAnsi(message).trim().slice(0, 1000)
+            : stripAnsi(rawStderr || rawStdout).trim().slice(-1000);
+          const context = reportedError ? 'Antigravity returned an error' : `agy exited with code ${code}`;
+          reject(new Error(`${context}: ${detail || 'Unknown error'}`));
           return;
         }
 
+        const extracted = resolveStructuredFromState(streamState);
         if (!extracted) {
-          const preview = stripAnsi(streamState.accumulatedText || rawStdout || rawStderr).trim().slice(0, 600);
-          reject(
-            new Error(
-              `Antigravity did not return valid structured JSON. Output preview: ${preview || '(empty)'}`,
-            ),
-          );
+          reject(Object.assign(new Error('Antigravity did not return valid structured JSON.'), { code: 'AGY_INVALID_RESPONSE' }));
           return;
         }
 

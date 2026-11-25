@@ -574,6 +574,66 @@
     gap: 10px;
   }
 
+  .editor-inline-preview {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-block-size: 0;
+    max-block-size: min(49dvh, 32rem);
+    background: var(--bg-canvas);
+    border-block-end: 1px solid var(--border-color);
+  }
+
+  .editor-inline-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    background: var(--bg-surface);
+    border-block-end: 1px solid var(--border-color);
+  }
+
+  .editor-inline-header h2 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  #btn-close-inline-preview {
+    margin-inline-start: auto;
+  }
+
+  #editor-inline-status:not(:empty) {
+    padding: 5px 12px;
+  }
+
+  #editor-inline-status[data-error] {
+    color: var(--danger-fg);
+  }
+
+  .editor-inline-stage {
+    min-block-size: 0;
+    padding: 8px;
+  }
+
+  .editor-inline-stage pre {
+    justify-self: stretch;
+    margin: 0;
+    padding: 8px;
+    background: var(--bg-surface);
+    font: 11px/1.5 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .editor-context-note {
+    padding: 7px 12px;
+    color: var(--text-secondary);
+    background: var(--bg-surface);
+    border-block-start: 1px solid var(--border-color);
+  }
+
   /* Calm Empty State (replaces fake assistant welcome bubble) */
   .chat-empty {
     margin-block: auto;
@@ -656,6 +716,11 @@
       color: var(--success-fg);
     }
 
+    &[data-intent="clarify"] {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+    }
+
     &[data-intent="error"] {
       background-color: var(--danger-bg);
       color: var(--danger-fg);
@@ -702,6 +767,56 @@
     margin-block-start: 4px;
     padding-block-start: 8px;
     border-block-start: 1px solid var(--border-color);
+  }
+
+  .msg-edit-outcomes {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    > li {
+      display: grid;
+      gap: 4px;
+      padding-block: 7px;
+      border-block-start: 1px solid var(--border-color);
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .msg-edit-heading,
+  .msg-edit-choices {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+  }
+
+  .msg-edit-status {
+    border-radius: var(--radius-xs);
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 600;
+
+    &[data-status="applied"] {
+      background-color: var(--success-bg);
+      color: var(--success-fg);
+    }
+
+    &[data-status="rejected"],
+    &[data-status="needs_clarification"] {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+    }
+  }
+
+  .msg-edit-choices button {
+    max-inline-size: 100%;
+    text-align: start;
+  }
+
+  .msg-save-experience {
+    justify-self: start;
   }
 
   .msg-progress {
@@ -995,6 +1110,7 @@
   input[type="text"],
   input[type="url"],
   input[type="password"],
+  #resumes-search,
   .job-editor textarea,
   select {
     inline-size: 100%;
@@ -1234,12 +1350,16 @@
     margin-block-start: 10px;
   }
 
-  .experience-section-heading {
+  .experience-section-heading,
+  .experience-item-actions {
     display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
     align-items: center;
     gap: 6px;
+  }
+
+  .experience-section-heading {
+    justify-content: space-between;
   }
 
   .experiences-view h3 {
@@ -1265,6 +1385,11 @@
     white-space: pre-wrap;
   }
 
+  #experiences-scope,
+  #experiences-status {
+    overflow-wrap: anywhere;
+  }
+
   #experiences-status:not(:empty) {
     margin-block-start: 8px;
   }
@@ -1273,66 +1398,234 @@
     color: var(--danger-fg);
   }
 
-  /* History List inside Dialog */
-  .history-list {
-    list-style: none;
-    padding: 0;
+  .resumes-view {
+    flex: 1;
+    min-block-size: 0;
     display: flex;
     flex-direction: column;
-    max-block-size: 62dvh;
-    overflow-y: auto;
   }
 
-  .history-item {
+  .resumes-controls {
+    flex-shrink: 0;
+    display: grid;
+    gap: 9px;
+    padding: 8px 12px 12px;
+    background: var(--bg-surface);
+    border-block-end: 1px solid var(--border-color);
+  }
+
+  .resumes-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+  }
+
+  #btn-resumes-back {
+    justify-self: start;
+  }
+
+  .resumes-heading h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+
+  .resumes-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .resumes-search {
+    position: relative;
+    min-inline-size: 0;
+    color: var(--text-secondary);
+
+    &:focus-within {
+      color: var(--text-primary);
+    }
+  }
+
+  .resumes-search svg {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 9px;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  #resumes-search {
+    appearance: none;
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 34px;
+    padding-inline-start: 31px;
+    border-radius: var(--radius-md);
+    background: var(--bg-canvas);
+
+    &::placeholder {
+      color: var(--text-secondary);
+    }
+
+    &:focus {
+      background: var(--bg-surface);
+    }
+  }
+
+  #resumes-sort {
+    inline-size: 6.35rem;
+    max-inline-size: 35vw;
+    min-block-size: 34px;
+    font-size: 11.5px;
+  }
+
+  #btn-resumes-retry {
+    justify-self: start;
+  }
+
+  #btn-open-resumes[aria-pressed="true"] {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  #resumes-status {
+    color: var(--text-secondary);
+
+    &:empty {
+      display: none;
+    }
+  }
+
+  #resumes-status[data-error] {
+    color: var(--danger-fg);
+  }
+
+  .resumes-list {
+    flex: 1;
+    min-block-size: 0;
+    overflow: auto;
+    list-style: none;
+    margin: 0;
+    padding: 0 12px;
+  }
+
+  .resume-row {
+    display: grid;
+    gap: 4px;
+    padding-block: 11px 10px;
+    border-block-end: 1px solid var(--border-color);
+  }
+
+  .resume-row-name {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.012em;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .resume-row-meta {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+  }
+
+  .resume-row-actions {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 9px 4px;
-    border-block-end: 1px solid var(--border-color);
-    transition: background-color 100ms ease;
-
-    &:last-child {
-      border-block-end: 0;
-    }
-
-    &:hover {
-      background-color: var(--bg-canvas);
-    }
+    gap: 6px;
+    margin-block-start: 4px;
   }
 
-  .history-item-meta {
-    min-inline-size: 0;
+  .resume-row-actions .btn {
+    min-block-size: 27px;
+    white-space: nowrap;
   }
 
-  .history-item-title {
-    font-size: 12.5px;
+  .resume-quick-view:is([aria-expanded="true"], [aria-pressed="true"]) {
+    background-color: var(--bg-subtle);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .resume-row-actions .resume-retrieve {
+    background-color: var(--brand);
+    border-color: var(--brand);
+    color: var(--brand-text);
     font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+    &:hover:not(:disabled) {
+      background-color: var(--brand-hover);
+      border-color: var(--brand-hover);
+    }
   }
 
-  .history-item-sub {
-    font-size: 11px;
-    font-family: var(--font-mono);
-    color: var(--text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    margin-block-start: 1px;
+  .resume-row-actions .resume-delete {
+    margin-inline-start: auto;
+    background: transparent;
+    border-color: transparent;
+    color: var(--danger-fg);
+
+    &:hover:not(:disabled) {
+      background: var(--danger-bg);
+      color: var(--danger-fg);
+    }
   }
 
-  .history-item-actions {
-    display: flex;
-    gap: 4px;
-    flex-shrink: 0;
+  #btn-confirm-resume-action {
+    background-color: var(--danger-bg);
+    border-color: var(--danger-fg);
+    color: var(--danger-fg);
+
+    &:hover:not(:disabled) {
+      background-color: var(--danger-fg);
+      color: var(--bg-surface);
+    }
   }
 
-  .history-empty {
-    font-size: 12.5px;
+  .resume-list-empty {
     color: var(--text-secondary);
     padding: 16px 0;
+  }
+
+  .resume-inline-preview,
+  .resume-action-form {
+    display: grid;
+    gap: 8px;
+  }
+
+  .resume-inline-preview {
+    padding: 8px;
+    margin-block-start: 3px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+  }
+
+  .resume-preview-stage {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    overflow: auto;
+  }
+
+  .resume-preview-stage .pdf-page-sheet {
+    background: white;
+    border: 1px solid var(--border-color);
+  }
+
+  .resume-preview-stage .pdf-page-canvas {
+    display: block;
+  }
+
+  .resume-preview-stage .pdf-page-tag {
+    color: #191919;
+    display: block;
+    padding-inline: 6px;
   }
 
   /* Manual Popover Toast */

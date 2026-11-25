@@ -44,6 +44,7 @@ test('LaTeX import prepares packages, compiles locally, and preserves prior file
   await fs.writeFile(path.join(previous, 'resume.tex'), 'Previous user resume');
   await fs.writeFile(path.join(deps.config.dataDir, 'config.json'), JSON.stringify({ unrelated: 'kept', resumeRepoDir: previous }));
   deps.config.resumeRepoDir = previous;
+  deps.config.resumeConfigured = true;
   let preflight;
   deps.texPreparer = async (options) => { preflight = options; return { texBin: '/fictional/managed-tex/bin' }; };
   const setup = createResumeSetup(deps);
@@ -57,16 +58,32 @@ test('LaTeX import prepares packages, compiles locally, and preserves prior file
   assert.equal(deps.compileCalls[0].env.openout_any, 'p');
   assert.equal(deps.compileCalls[0].env.shell_escape, 'f');
   assert.ok(deps.compileCalls[0].env.PATH.startsWith('/fictional/managed-tex/bin' + path.delimiter));
-  assert.deepEqual((await fs.readdir(result.resumeRepoDir)).sort(), ['SKILL.md', 'original.tex.txt', 'resume.pdf', 'resume.tex']);
+  assert.deepEqual((await fs.readdir(result.resumeRepoDir)).sort(), ['SKILL.md', 'original.tex.txt', 'resume-import.json', 'resume.pdf', 'resume.tex']);
+  const source = JSON.parse(await fs.readFile(path.join(result.resumeRepoDir, 'resume-import.json'), 'utf8'));
+  assert.equal(source.filename, upload().filename);
   const saved = JSON.parse(await fs.readFile(path.join(deps.config.dataDir, 'config.json'), 'utf8'));
   assert.equal(saved.unrelated, 'kept');
   assert.equal(saved.resumeSource, 'user');
   assert.equal(saved.texBin, '/fictional/managed-tex/bin');
   assert.equal(saved.resumeRepoDir, result.resumeRepoDir);
+  assert.deepEqual(saved.resumeLibraryRoots, [previous]);
   assert.equal((await setup.getStatus()).resumeConfigured, true);
   const again = await setup.importResume(upload());
   assert.notEqual(again.resumeRepoDir, result.resumeRepoDir);
   assert.equal(await fs.readFile(path.join(result.resumeRepoDir, 'resume.tex'), 'utf8'), LATEX);
+});
+
+test('a detached import prepares another master without changing the active resume', async (t) => {
+  const deps = await fixture(t);
+  const setup = createResumeSetup(deps);
+  const first = await setup.importResume(upload());
+  const configPath = path.join(deps.config.dataDir, 'config.json');
+  const previous = await fs.readFile(configPath, 'utf8');
+  const second = await setup.importResume({ ...upload(), activate: false });
+  assert.notEqual(second.resumeRepoDir, first.resumeRepoDir);
+  assert.equal(await fs.readFile(path.join(second.resumeRepoDir, 'resume.tex'), 'utf8'), LATEX);
+  assert.equal(deps.config.resumeRepoDir, first.resumeRepoDir);
+  assert.equal(await fs.readFile(configPath, 'utf8'), previous);
 });
 
 test('PDF conversion uses the selected backend and clean template, without persisting its API key', async (t) => {

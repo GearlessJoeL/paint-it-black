@@ -5,6 +5,7 @@ import {
   extractLockedQualifications,
   hasNewRedactionPlaceholders,
   isInlineResumeLatex,
+  isResumeOverviewSection,
   resumeDocumentRange,
   resumeSections,
   sanitizeLatexCommands,
@@ -19,28 +20,55 @@ function plainWords(text) {
     .replace(/\\([^a-z])/g, '$1');
 }
 
+function singularAcronyms(text) {
+  return String(text ?? '').replace(/\b([A-Z][A-Z0-9]+)s\b/g, '$1');
+}
+
 function phrase(text) {
   // Retain symbols that distinguish names such as C, C++ and C#.
-  return ' ' + (plainWords(text).match(/[\p{L}\p{N}+#]+/gu) || []).join(' ') + ' ';
+  return ' ' + (plainWords(singularAcronyms(text)).match(/[\p{L}\p{N}+#]+/gu) || []).join(' ') + ' ';
+}
+
+const DURATION_UNIT = '(?:years?|yrs?|months?|weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)';
+const NUMBER_WORDS = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+const TENS_WORDS = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+const SMALL_NUMBER = `(?:${NUMBER_WORDS.join('|')}|(?:${TENS_WORDS.join('|')})(?:[ -](?:${NUMBER_WORDS.slice(1, 10).join('|')}))?)`;
+const SPOKEN_DURATION = new RegExp(`\\b(${SMALL_NUMBER})[ -]+(?=${DURATION_UNIT}\\b)`, 'g');
+const HYPHENATED_DURATION = new RegExp(`(\\d)[-‐‑](?=${DURATION_UNIT}\\b)`, 'g');
+
+function normalizeDurations(text) {
+  return text.replace(SPOKEN_DURATION, (_, words) => {
+    const [first, second] = words.split(/[ -]/);
+    const small = NUMBER_WORDS.indexOf(first);
+    return small >= 0 ? small : 10 * (TENS_WORDS.indexOf(first) + 2) + (second ? NUMBER_WORDS.indexOf(second) : 0);
+  }).replace(HYPHENATED_DURATION, '$1 ');
 }
 
 function numericClaims(text) {
-  const visible = plainWords(String(text ?? '').replace(/\\times\b/g, '×'));
-  const numbers = /(?<![\p{L}\p{N}.,])([$€£¥])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?)(?:(?:\s*(%|×|x\b|percent\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|minutes?\b|mins?\b|hours?\b|hrs?\b|days?\b|weeks?\b|months?\b|years?\b))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/gu;
+  const visible = normalizeDurations(
+    plainWords(String(text ?? '').replace(/\\times\b/g, '×')).replace(/[{}]/g, '').replace(/~/g, ' '),
+  );
+  const numbers = /(?<![\p{L}\p{N}.,])([$€£¥])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?)(\+)?(?:(?:\s*(%|×|x\b|percent\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|minutes?\b|mins?\b|hours?\b|hrs?\b|days?\b|weeks?\b|months?\b|years?\b|yrs?\b))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/gu;
   const units = {
     percent: '%', x: '×', milliseconds: 'ms', millisecond: 'ms',
     seconds: 'second', secs: 'second', sec: 'second',
     minutes: 'minute', mins: 'minute', min: 'minute',
     hours: 'hour', hrs: 'hour', hr: 'hour',
-    days: 'day', weeks: 'week', months: 'month', years: 'year',
+    days: 'day', weeks: 'week', months: 'month', years: 'year', yr: 'year', yrs: 'year',
+  };
+  const bounds = {
+    'more than': '>', over: '>', 'at least': '>=', 'up to': '<=', under: '<', 'less than': '<',
   };
   const quantities = [...visible.matchAll(numbers)].map((match) => {
-    const [, currency = '', raw, unit, attached] = match;
+    const [, currency = '', raw, plus, unit, attached] = match;
     const amount = raw.replace(/,(?=\d{3}(?:[,.]|$))/g, '').replace(',', '.');
     const suffix = unit || attached || '';
+    const prefix = visible.slice(Math.max(0, match.index - 24), match.index)
+      .match(/\b(more than|over|at least|up to|under|less than)\s+$/)?.[1];
     return {
       value: currency + Number(amount),
       unit: units[suffix] || suffix,
+      bound: bounds[prefix] || (plus ? '>=' : ''),
       start: match.index,
       end: match.index + match[0].length,
     };
@@ -48,12 +76,12 @@ function numericClaims(text) {
   return new Set(quantities.map((quantity, index) => {
     const next = quantities[index + 1];
     const range = next && /^(?:\s+(?:to|and)\s+|\s*[-–—至到]+\s*)$/u.test(visible.slice(quantity.end, next.start));
-    return quantity.value + (quantity.unit || (range ? next.unit : ''));
+    return quantity.bound + quantity.value + (quantity.unit || (range ? next.unit : ''));
   }));
 }
 
 function technicalTerms(text) {
-  return Array.from(String(text ?? '').normalize('NFKC')
+  return Array.from(singularAcronyms(text).normalize('NFKC')
     .replace(/\\[A-Za-z@]+/g, ' ').replace(/\\#/g, '#')
     .matchAll(/\.[A-Za-z]{2,}|[A-Za-z][A-Za-z0-9]*(?:\+\+|#)?/g), ([term]) => term);
 }
@@ -111,13 +139,64 @@ function jobRequirementTerms(description) {
   return terms;
 }
 
+export function resumeRequestClauses(value) {
+  return String(value ?? '').split(/(?<=[.!?])\s+|(?<=[。！？])\s*|[\r\n]+|(?:[,;]\s*|\s+(?:and|then)\s+)(?=(?:please\s+)?(?:add|include|mention|incorporate|put|insert|append)\b)/iu)
+    .map((clause) => clause.trim()).filter(Boolean);
+}
+
+export function overviewRequestTitle(clause) {
+  return parseOverviewRequest(clause)?.title || '';
+}
+
+function parseOverviewRequest(clause) {
+  const request = clause.match(/^(?:please\s+)?(?:(?:i|we)\s+(?:wanna|want to|would like to|need to)\s+|(?:i|we)['’]d like to\s+|(?:can|could|would|will) you\s+)?(?:please\s+)?(?:add|include|mention|incorporate|put|work)\s+(.+)$/i);
+  if (!request) return null;
+  const content = request[1];
+  for (const separator of content.matchAll(/\s+(?:to|in|into|under)\s+/gi)) {
+    const subject = content.slice(0, separator.index).trim();
+    if (/\b(?:new|a|an)\s+(?:bullet|section|heading|entry)\b/i.test(subject)) return null;
+    const title = content.slice(separator.index + separator[0].length)
+      .split(/,?\s+(?:to|so|because)\s+|\s+for\s+(?:this|the)\s+(?:job|role|posting|application)\b/i, 1)[0]
+      .replace(/[.!?]+$/, '').replace(/^(?:the|my|our)\s+/i, '')
+      .replace(/^existing\s+|\s+section$/gi, '').trim();
+    if (isResumeOverviewSection(title)) return { title, subject };
+  }
+  return null;
+}
+
+function overviewEvidenceTarget(clauses, source) {
+  const requests = clauses.map(parseOverviewRequest).filter(Boolean);
+  const titles = [...new Set(requests.map(({ title }) => phrase(title)))];
+  if (titles.length !== 1) return { requested: titles.length > 0 };
+  const [title] = titles;
+  const sections = resumeSections(source).filter((section) => isResumeOverviewSection(section.title));
+  const exact = sections.filter((section) => phrase(section.title) === title);
+  const matches = exact.length || ![' highlights ', ' summary '].includes(title)
+    ? exact : sections.filter((section) => phrase(section.title).includes(title));
+  return {
+    requested: true,
+    section: matches.length === 1 ? matches[0] : null,
+    facts: requests.map(({ subject }) => embeddedUserFact(subject)).filter(Boolean),
+  };
+}
+
+function embeddedUserFact(subject) {
+  const claim = subject.replace(/^that\s+/i, '');
+  if (NONFACTUAL_EVIDENCE.test(claim) || DIRECTIVE_CLAUSE.test(claim) ||
+      /\b(?:pretend|invent|fabricate|make up|(?:claim|say|imply|assert) (?:that|i|we)|as if|hypothetical|plan to|want to|hope to|intend to|going to|planned|future|aspirational|job (?:posting|description)|(?:the|this) posting|(?:the|this) gap)\b/i.test(claim)) return '';
+  if (userStatements(claim).length) return claim;
+  const owned = /^(?:my|our)\s+(?:[\p{L}\p{N}+.\-]+\s+){0,5}(?:experience|background|work|employment|role|research|projects?|publications?|papers?|training|certifications?|qualifications?|credentials?)\b/iu;
+  return owned.test(claim) ? claim : '';
+}
+
 const CONVERSATIONAL_OPENER = /^(?:(?:yes|sure|correct|right|indeed|absolutely|actually)\s*[,–—:]\s*|(?:对|對|是的|没错|沒錯)[，,]\s*)/iu;
 const EVIDENCE_SCOPE = /^(?:(?:at|in|for|on)\s+([^,]+),\s*|在([^，,]+)[，,]\s*)/iu;
 const ENGLISH_SUBJECT = /^(?:i|we)(?:['’]ve)?\s+/i;
 const EVIDENCE_MODIFIERS = /^(?:(?:have|also|actually|already|personally|previously|recently|directly|successfully|just)\s+)*/i;
-const ENGLISH_ACHIEVEMENT = /^(?:built|used|managed|led|worked|reduced|improved|increased|cut|trained|completed|earned|coordinated|created|maintained|processed|handled|served|supported|delivered|organi[sz]ed|wrote|written|tested|saved|implemented|designed|developed|deployed|automated|optimi[sz]ed|architected|analy[sz]ed|repaired|diagnosed|resolved|audited|evaluated|researched|advised|taught|won|negotiated|recruited|translated|scheduled|published|achieved|received|facilitated|conducted|administered|streamlined|upgraded)\b/i;
+const ENGLISH_ACHIEVEMENT = /^(?:built|used|managed|led|worked|reduced|improved|increased|cut|trained|completed|earned|coordinated|created|maintained|processed|handled|served|supported|delivered|organi[sz]ed|wrote|written|tested|saved|implemented|designed|developed|deployed|automated|optimi[sz]ed|architected|analy[sz]ed|repaired|diagnosed|resolved|audited|evaluated|researched|advised|taught|won|negotiated|recruited|translated|scheduled|published|authored|co-?authored|presented|achieved|received|facilitated|conducted|administered|streamlined|upgraded|hold)\b/i;
+const ENGLISH_QUALIFICATION = /^(?:have|had)\s+(?:(?:(?:more than|over|at least)\s+)?\d|(?:(?:a|an|several)\s+)?(?:publications?|papers?|experience|certifications?)\b)/i;
 const CHINESE_ACHIEVEMENT = /^我(?:曾经|曾|已经)?(?:使用|负责|協調|协调|管理|完成|建立|培训|培訓|处理|處理|缩短|縮短|减少|減少|提高|带领|帶領|开发|開發)/u;
-const NONFACTUAL_EVIDENCE = /[?？]$|\b(?:no|not|never|except|if|unless|hypothetically|(?:didn|don|haven|couldn|wouldn|shouldn)['’]t|(?:might|could|would|should) have|(?:i|we|and|but|then)\s+(?:might|could|would|should|will|may)|(?:plan(?:ned)?|intend(?:ed)?|hope[ds]?|want(?:ed)?)\s+to)\b|没有|沒有|从未|從未|可能|如果|假如/iu;
+const NONFACTUAL_EVIDENCE = /[?？]$|\b(?:no|not|never|except|if|unless|hypothetically|(?:didn|don|haven|couldn|wouldn|shouldn)['’]t|(?:might|may|could|would|should) have|(?:i|we|and|but|then)\s+(?:might|could|would|should|will|may)|(?:plan(?:ned)?|intend(?:ed)?|hope[ds]?|want(?:ed)?)\s+to)\b|没有|沒有|从未|從未|可能|如果|假如/iu;
 const DIRECTIVE_CLAUSE = /(?:[,;:]\s*|\b(?:and|but|then)\s+)(?:please\s+)?(?:add|include|insert|mention|claim|state|say|write|put|list|pretend|suppose|imagine|assume)\b/i;
 const TRAILING_ORDINAL = /\s+(?:on|in|for)\s+(?:bullet\s+|B)(\d+)[.!]?$/i;
 
@@ -131,9 +210,10 @@ function userStatements(value) {
       const ordinal = scope ? null : body.match(TRAILING_ORDINAL);
       const claim = ordinal ? body.slice(0, ordinal.index) : body;
       const subject = claim.match(ENGLISH_SUBJECT);
-      const action = subject && claim.slice(subject[0].length).replace(EVIDENCE_MODIFIERS, '');
+      const assertion = subject ? claim.slice(subject[0].length) : '';
       const target = ordinal ? `B${ordinal[1]}` : scope?.[1] || scope?.[2] || '';
-      return CHINESE_ACHIEVEMENT.test(claim) || (action && ENGLISH_ACHIEVEMENT.test(action)) ? [{ claim, target }] : [];
+      const english = ENGLISH_ACHIEVEMENT.test(assertion.replace(EVIDENCE_MODIFIERS, '')) || ENGLISH_QUALIFICATION.test(assertion);
+      return CHINESE_ACHIEVEMENT.test(claim) || english ? [{ claim, target }] : [];
     });
 }
 
@@ -156,6 +236,13 @@ function scopedUserStatements(statements, slot, bullets) {
   return context.map(({ claim }) => claim);
 }
 
+export class ResumeEditRejected extends Error {
+  constructor(message) {
+    super(message);
+    this.code = 'RESUME_EDITS_REJECTED';
+  }
+}
+
 export function applyResumeEdits({
   baseTex, projectedTex = baseTex, payload, evidenceTex = baseTex, userEvidence = '', jobDescription = '',
   restorePrivateText = (text) => text,
@@ -170,7 +257,10 @@ export function applyResumeEdits({
   const byId = new Map(base.map((slot) => [slot.id, slot]));
   const projectedById = new Map(projected.map((slot) => [slot.id, slot]));
   const bullets = base.filter(({ kind }) => kind === 'bullet');
+  const clauses = resumeRequestClauses(userEvidence);
   const statements = userStatements(userEvidence);
+  const overviewTarget = overviewEvidenceTarget(clauses, baseTex);
+  const onlyOverview = clauses.length === 1 && Boolean(overviewTarget.facts?.length);
   const originalSlots = extractLatexSlots(evidenceTex).slots;
   const evidence = new Map(originalSlots.map((slot) => [slot.id, slot]));
   const full = sanitizeLatexCommands(payload?.tailoredLatex);
@@ -179,10 +269,10 @@ export function applyResumeEdits({
   if (usedFullFallback) {
     updates = extractCompatibleSlotUpdates(projectedTex, full);
     if (!updates) {
-      throw new Error('The model changed the resume structure instead of editing the available text fields.');
+      throw new ResumeEditRejected('The model changed the resume structure. Ask it to revise the wording of an existing section or bullet instead. No changes were saved.');
     }
   }
-  if (!updates) throw new Error('The model returned no usable targeted resume edits.');
+  if (!updates) throw new ResumeEditRejected('The model returned no usable targeted resume edits. Name the section or bullet you want to revise. No changes were saved.');
 
   const missing = (Array.isArray(payload?.missingKeywords) ? payload.missingKeywords : [])
     .filter((entry) => typeof entry === 'string').slice(0, 40)
@@ -194,6 +284,7 @@ export function applyResumeEdits({
     extractLockedQualifications(evidenceTex),
   ];
   const skippedIds = new Set();
+  const rejectedReasons = new Set();
   const accepted = [];
   for (const item of updates) {
     const id = String(item?.id || '').trim();
@@ -204,18 +295,31 @@ export function applyResumeEdits({
     if (expectedTokens.length !== suppliedTokens.length ||
         expectedTokens.some((token, index) => token !== suppliedTokens[index])) {
       skippedIds.add(id);
+      rejectedReasons.add('private');
       continue;
     }
     const proposed = restorePrivateText(draft);
     const source = evidence.get(id);
+    const overview = before && isResumeOverviewSection(before.label.split(' · ')[0]);
+    const target = overviewTarget.section;
+    const targetMatches = before && target && before.start >= target.bodyStart && before.end <= target.bodyEnd;
+    if (onlyOverview && !targetMatches) {
+      skippedIds.add(id);
+      rejectedReasons.add('target');
+      continue;
+    }
+    const userSupport = overviewTarget.requested
+      ? (targetMatches ? [...scopedUserStatements(statements, null, bullets), ...overviewTarget.facts] : [])
+      : scopedUserStatements(statements, before, bullets);
     const support = [
       before?.content || '',
       source?.label === before?.label ? source?.content || '' : '',
-      ...scopedUserStatements(statements, before, bullets),
+      ...userSupport,
     ];
-    if (before?.kind === 'intro' || before?.kind === 'skills') support.push(...candidateEvidence);
+    if (overview || before?.kind === 'skills') support.push(...candidateEvidence);
     const supportedNumbers = new Set(support.flatMap((text) => [...numericClaims(text)]));
-    const unsupportedNumber = [...numericClaims(proposed)].some((claim) => !supportedNumbers.has(claim));
+    const unsupportedNumber = [...numericClaims(proposed)].some((claim) =>
+      !supportedNumbers.has(claim) && !(claim.startsWith('>=') && supportedNumbers.has('>' + claim.slice(2))));
     const proposedWords = phrase(proposed);
     const supportedPhrases = support.map(phrase);
     const unsupportedGap = [...missing, ...jobTerms].some((term) =>
@@ -223,9 +327,14 @@ export function applyResumeEdits({
     const supportedTerms = new Set(support.flatMap(technicalTerms).map((term) => term.toLowerCase()));
     const unsupportedJobTerm = technicalTerms(proposed).some((term) =>
       highSignalJobTerms.has(term.toLowerCase()) && !supportedTerms.has(term.toLowerCase()));
-    if (!before || !proposed || !isInlineResumeLatex(proposed) || hasNewRedactionPlaceholders(before.content, proposed) ||
-        unsupportedNumber || unsupportedGap || unsupportedJobTerm) {
+    const privatePlaceholder = before && hasNewRedactionPlaceholders(before.content, proposed);
+    const invalidField = !before || !proposed || !isInlineResumeLatex(proposed);
+    const unsupported = unsupportedNumber || unsupportedGap || unsupportedJobTerm;
+    if (invalidField || privatePlaceholder || unsupported) {
       skippedIds.add(id);
+      if (privatePlaceholder) rejectedReasons.add('private');
+      if (invalidField) rejectedReasons.add('field');
+      if (unsupported) rejectedReasons.add('evidence');
       continue;
     }
     accepted.push({ id, latex: proposed });
@@ -233,7 +342,16 @@ export function applyResumeEdits({
 
   const result = applyLatexSlots(baseTex, accepted);
   if (updates.length && !result.appliedCount) {
-    throw new Error('The model returned no usable resume edits. Protected, redacted, or unsupported details were skipped.');
+    if (result.skippedIds.length) rejectedReasons.add('field');
+    const messages = {
+      evidence: 'The proposed change included a number or skill without supporting evidence for that section. State the exact fact and which section or role it belongs to.',
+      private: 'The proposed change altered a private field. Ask for a wording change to an existing bullet or section.',
+      target: 'The proposed edits did not match an existing field in the requested Highlights or Summary section.',
+    };
+    const [reason] = rejectedReasons;
+    const guidance = (rejectedReasons.size === 1 && messages[reason]) ||
+      'The proposed change could not be applied to the existing text fields. Name the section or bullet and describe the change in plain text.';
+    throw new ResumeEditRejected(`The model returned no usable resume edits. ${guidance} No changes were saved.`);
   }
   const changes = extractLatexSlots(result.latex).slots.flatMap(({ id, kind, label, content }) => {
     const original = byId.get(id);

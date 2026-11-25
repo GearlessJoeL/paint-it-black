@@ -1,4 +1,5 @@
 import { saveSettings } from '../settings-store.js';
+import { pendingSelectionKey, removeWindowSession } from '../sidepanel/job-session-store.js';
 
 const CONTEXT_MENU_ID = 'tailor-resume-for-job';
 const CLEAR_BADGE_ALARM = 'clear-action-badge';
@@ -55,10 +56,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     if (info.selectionText && info.selectionText.trim().length > 0) {
       await chrome.storage.session.set({
-        pendingSelection: {
+        [pendingSelectionKey(tab.windowId)]: {
           text: info.selectionText.trim(),
           url: tab.url || '',
           pageTitle: tab.title || '',
+          windowId: tab.windowId,
           capturedAt: Date.now(),
         },
       });
@@ -71,6 +73,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       await chrome.runtime.sendMessage({
         type: 'CONTEXT_MENU_CAPTURED',
         hasSelection: Boolean(info.selectionText?.trim()),
+        windowId: tab.windowId,
       });
     } catch {
       // Side panel may still be initializing and will read pendingSelection from storage.session
@@ -100,6 +103,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 chrome.windows.onRemoved.addListener(async (closedWindowId) => {
   try {
+    await removeWindowSession(closedWindowId);
     const { [PREVIEW_WINDOW_KEY]: savedId } = await chrome.storage.session.get(PREVIEW_WINDOW_KEY);
     if (savedId === closedWindowId) {
       await chrome.storage.session.remove(PREVIEW_WINDOW_KEY);
@@ -163,7 +167,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           saveAs: true,
           conflictAction: 'uniquify',
         });
-        await flashBadge('PDF', '#15803d');
+        await flashBadge(message.filename?.toLowerCase().endsWith('.tex') ? 'TeX' : 'PDF', '#15803d');
         sendResponse({ ok: true, downloadId });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || 'Save As download failed' });

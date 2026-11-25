@@ -80,18 +80,26 @@ export function loadConfig(overrides = {}) {
   let setup = {};
   try { const saved = JSON.parse(fs.readFileSync(setupConfigPath, 'utf8')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) setup = saved; } catch { /* First launch has no saved setup. */ }
   const explicitResume = overrides.resumeRepoDir || process.env.RESUME_REPO_DIR;
+  const resumeExplicitRoot = explicitResume ? path.resolve(explicitResume) : null;
   const savedResume = typeof setup.resumeRepoDir === 'string' && setup.resumeRepoDir.trim()
     ? setup.resumeRepoDir : null;
   const legacyResume = dataDir === path.resolve(defaultDataDir) ? path.join(home, 'code', 'resume') : null;
   const hasResume = (dir) => { try { return Boolean(dir && listMasterResumes(dir).length); } catch { return false; } };
   // Keep a saved choice even if its file disappears; setup must request a new
   // selection instead of silently switching to a different legacy resume.
-  const selectedResume = explicitResume || savedResume ||
+  const librarySelection = resumeExplicitRoot && setup.resumeLibraryForRoot === resumeExplicitRoot ? savedResume : null;
+  const selectedResume = librarySelection || explicitResume || savedResume ||
     (hasResume(legacyResume) ? legacyResume : null);
   const host = overrides.host || process.env.HOST || '127.0.0.1';
   const port = Number(overrides.port || process.env.PORT || 8787);
   const resumeRepoDir = path.resolve(selectedResume || path.join(dataDir, 'resume'));
-  const resumeConfigured = hasResume(selectedResume);
+  const resumeMasterFilename = savedResume && path.resolve(savedResume) === resumeRepoDir &&
+    typeof setup.resumeMasterFilename === 'string' && path.basename(setup.resumeMasterFilename) === setup.resumeMasterFilename
+    ? setup.resumeMasterFilename : null;
+  const resumeLibraryRoots = Array.isArray(setup.resumeLibraryRoots)
+    ? setup.resumeLibraryRoots.filter((entry) => typeof entry === 'string' && path.isAbsolute(entry)) : [];
+  const resumeConfigured = hasResume(selectedResume) && (!resumeMasterFilename ||
+    listMasterResumes(resumeRepoDir).some(({ filename }) => filename === resumeMasterFilename));
   const revisionsDir = path.resolve(
     overrides.revisionsDir ||
       process.env.REVISIONS_DIR ||
@@ -161,6 +169,9 @@ export function loadConfig(overrides = {}) {
     resumeConfigured,
     resumeSource: resumeConfigured ? 'user' : null,
     resumeRepoDir,
+    resumeMasterFilename,
+    resumeExplicitRoot,
+    resumeLibraryRoots,
     revisionsDir,
     agyBin,
     claudeBin,

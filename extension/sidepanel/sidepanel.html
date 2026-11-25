@@ -35,13 +35,12 @@
           <path d="M16.5 3.75v3.5h-3.5"/>
         </svg>
       </button>
-      <button type="button" id="btn-open-history" class="icon-btn" title="Recent tailored resumes" aria-label="Recent tailored resumes">
+      <button type="button" id="btn-open-resumes" class="icon-btn" title="Resumes" aria-label="Resumes" aria-controls="resumes-view" aria-pressed="false">
         <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="10" cy="10" r="7"/>
-          <path d="M10 6.5V10l2.5 1.5"/>
+          <path d="M2.5 6.5h6l1.5 1.5h7.5v7.5H2.5zM3 6V4.5h5l1.5 1.5H16v2"/>
         </svg>
       </button>
-      <button type="button" id="btn-open-experiences" class="icon-btn" title="Experience library" aria-label="Experience library">
+      <button type="button" id="btn-open-experiences" class="icon-btn" title="Experience library" aria-label="Experience library" aria-haspopup="dialog" aria-controls="experiences-dialog">
         <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="6" width="14" height="11" rx="2"/><path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h3A1.5 1.5 0 0 1 13 4.5V6M3 10.5h14M9 10.5v2h2v-2"/>
         </svg>
@@ -62,7 +61,7 @@
   </div>
 
   <!-- Compact Job & Primary Action Strip -->
-  <section class="job-strip" aria-label="Target job and actions">
+  <section class="job-strip" id="editor-job-strip" aria-label="Target job and actions">
     <div class="job-summary-row">
       <div class="job-identity">
         <p class="job-headline" id="job-headline">No job page detected</p>
@@ -130,9 +129,24 @@
     </div>
   </section>
 
+  <section id="editor-inline-preview" class="editor-inline-preview" aria-labelledby="editor-inline-title" hidden>
+    <div class="editor-inline-header">
+      <h2 id="editor-inline-title">Resume preview</h2>
+      <span id="editor-inline-version" class="field-hint"></span>
+      <button type="button" id="btn-close-inline-preview" class="icon-btn icon-btn-sm" aria-label="Close inline preview" title="Close inline preview">
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <path d="m5.5 5.5 9 9m0-9-9 9"/>
+        </svg>
+      </button>
+    </div>
+    <p id="editor-inline-status" class="field-hint" role="status"></p>
+    <div id="editor-inline-stage" class="resume-preview-stage editor-inline-stage" role="region" aria-label="Resume preview pages" tabindex="0"></div>
+  </section>
+
   <!-- Main Unified Chat Section (Q&A + Modification/Generation) -->
-  <main class="chat-main" aria-label="Resume assistant chat">
+  <main class="chat-main" id="editor-chat" aria-label="Resume assistant chat">
     <div class="chat-messages" id="chat-messages" tabindex="0"></div>
+    <p id="editor-context-note" class="editor-context-note field-hint" role="status" hidden></p>
 
     <form id="chat-form" class="chat-composer" action="#" method="POST" novalidate>
       <label for="chat-input" class="visually-hidden">Message Resume Tailor</label>
@@ -142,7 +156,7 @@
           name="message"
           rows="1"
           placeholder="Ask a question, or describe resume edits…"
-          aria-describedby="composer-hint"
+          aria-describedby="composer-hint editor-context-note"
         ></textarea>
         <button type="submit" id="btn-send" class="btn-send" aria-label="Send message">
           <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -160,27 +174,55 @@
       <div class="composer-meta" id="composer-hint">
         <button type="button" id="btn-pick-folder-inline" class="meta-pill">Folder: Save As</button>
         <button type="button" id="btn-model-inline" class="meta-pill">Model: Fast</button>
-        <button type="button" id="btn-save-experience" class="meta-pill" hidden>Save as experience</button>
+        <button type="button" id="btn-save-experience" class="meta-pill" aria-haspopup="dialog" aria-controls="experiences-dialog" hidden>Save as experience</button>
         <button type="button" id="btn-clear-chat" class="meta-link" hidden>New chat</button>
       </div>
     </form>
   </main>
 
-  <!-- Recent Tailored Resumes Dialog -->
-  <dialog id="history-dialog" class="modal-dialog" closedby="any" aria-labelledby="history-title">
-    <div class="dialog-header">
-      <h2 id="history-title">Recent Tailored Resumes</h2>
-      <form method="dialog">
-        <button type="submit" value="close" formnovalidate class="icon-btn" aria-label="Close recent resumes">
-          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M5 5l10 10M15 5L5 15"/>
+  <main id="resumes-view" class="resumes-view" aria-labelledby="resumes-title" hidden>
+    <div class="resumes-controls">
+      <div class="resumes-heading">
+        <button type="button" id="btn-resumes-back" class="icon-btn" aria-label="Back to editor" title="Back to editor">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 10H4m4.5-4.5L4 10l4.5 4.5"/>
           </svg>
         </button>
-      </form>
+        <h1 id="resumes-title">Resumes</h1>
+      </div>
+      <div class="resumes-tools">
+        <div class="resumes-search">
+          <label for="resumes-search" class="visually-hidden">Search resumes</label>
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round">
+            <circle cx="8.6" cy="8.6" r="4.8"/><path d="m12 12 4 4"/>
+          </svg>
+          <input type="search" id="resumes-search" placeholder="Search resumes" autocomplete="off">
+        </div>
+        <label for="resumes-sort" class="visually-hidden">Sort resumes</label>
+        <select id="resumes-sort">
+          <option value="newest">Newest</option><option value="oldest">Oldest</option>
+          <option value="name">Name A–Z</option><option value="name-desc">Name Z–A</option>
+        </select>
+      </div>
+      <p id="resumes-status" class="field-hint" role="status"></p>
+      <button type="button" id="btn-resumes-retry" class="btn btn-secondary btn-sm" hidden>Reload resumes</button>
     </div>
-    <ul id="history-list" class="history-list">
-      <li class="history-empty">No tailored resumes found yet.</li>
-    </ul>
+    <ul id="resumes-list" class="resumes-list" aria-label="Local resumes"></ul>
+  </main>
+
+  <dialog id="resume-action-dialog" class="modal-dialog" aria-labelledby="resume-action-title" aria-describedby="resume-action-description">
+    <form method="dialog" class="resume-action-form">
+      <div class="dialog-header"><h2 id="resume-action-title"></h2></div>
+      <p id="resume-action-description"></p>
+      <div class="field" id="resume-delete-archive-field" hidden>
+        <label for="resume-delete-archive">Archive</label>
+        <select id="resume-delete-archive" required></select>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" value="cancel" formnovalidate class="btn btn-ghost btn-sm">Cancel</button>
+        <button type="submit" value="confirm" id="btn-confirm-resume-action" class="btn btn-primary btn-sm"></button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="experiences-dialog" class="modal-dialog" closedby="any" aria-labelledby="experiences-title">
@@ -194,6 +236,7 @@
         </button>
       </form>
     </div>
+    <p id="experiences-scope" class="field-hint"></p>
     <p id="experiences-status" class="field-hint" role="status"></p>
     <button type="button" id="btn-retry-experiences" class="btn btn-secondary btn-sm" hidden>Reload library</button>
     <div id="experiences-list-view" class="experiences-view" hidden>
@@ -211,13 +254,13 @@
     </div>
     <form id="experience-editor" class="experiences-view" hidden>
       <h3 id="experience-editor-title"></h3>
-      <p class="field-hint">Confirm the details are accurate. Saved experiences can inform future tailoring.</p>
+      <p class="field-hint">Confirm the details are accurate before saving them for future tailoring.</p>
       <div class="field">
         <label for="experience-text">Experience</label>
-        <textarea id="experience-text" rows="4" required></textarea>
+        <textarea id="experience-text" rows="4" maxlength="1200" required></textarea>
       </div>
       <div class="field">
-        <label for="experience-target">Resume role or bullet</label>
+        <label for="experience-target">Resume target</label>
         <select id="experience-target" required></select>
       </div>
       <div class="dialog-footer">
@@ -228,7 +271,6 @@
     <form id="experience-removal" class="experiences-view" hidden>
       <h3>Remove this saved experience?</h3>
       <p id="experience-removal-text" class="experience-item-text"></p>
-      <p class="field-hint">Your resume file stays unchanged.</p>
       <div class="dialog-footer">
         <button type="button" id="btn-cancel-experience-removal" class="btn btn-ghost btn-sm">Cancel</button>
         <button type="submit" id="btn-confirm-experience-removal" class="btn btn-primary btn-sm">Remove experience</button>
