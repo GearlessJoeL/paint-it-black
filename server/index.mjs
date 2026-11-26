@@ -99,13 +99,13 @@ function requireExperienceJson(req) {
   }
 }
 
-export function createCompanionServer({ config: customConfig, registry: customRegistry, manualTexCompiler } = {}) {
+export function createCompanionServer({ config: customConfig, registry: customRegistry, manualTexCompiler, folderPicker } = {}) {
   const config = loadConfig(customConfig);
   const env = buildToolEnv(config);
   const registry = customRegistry || createDefaultRegistry({ config, env });
   const experienceLibrary = new ExperienceLibrary({ dataDir: config.dataDir });
   const service = new TailorService({ config, registry, experienceLibrary });
-  const resumeSetup = createResumeSetup({ config, registry });
+  const resumeSetup = createResumeSetup({ config, registry, folderPicker });
   const libraryRoutes = createResumeLibraryRoutes({
     config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody,
     manualTexCompiler: manualTexCompiler || createManualTexCompiler({ config }),
@@ -139,6 +139,18 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       if (req.method === 'GET' && pathname === '/api/setup/status') {
         sendJson(res, 200, await resumeSetup.getStatus());
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/setup/archive') {
+        const body = await readJsonBody(req, 16 * 1024);
+        sendJson(res, 200, await resumeSetup.setArchive(body));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/setup/archive/pick') {
+        const body = await readJsonBody(req, 16 * 1024);
+        sendJson(res, 200, await resumeSetup.pickArchiveFolder(body));
         return;
       }
 

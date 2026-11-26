@@ -14,7 +14,7 @@ async function configureSidePanelBehavior() {
   }
 }
 
-async function flashBadge(text, color = '#2563eb') {
+async function flashBadge(text, color = '#161614') {
   try {
     await chrome.action.setBadgeText({ text });
     await chrome.action.setBadgeBackgroundColor({ color });
@@ -67,7 +67,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
 
     await chrome.sidePanel.open({ windowId: tab.windowId });
-    await flashBadge('JD', '#1d4ed8');
+    await flashBadge('JD', '#161614');
 
     try {
       await chrome.runtime.sendMessage({
@@ -167,7 +167,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           saveAs: true,
           conflictAction: 'uniquify',
         });
-        await flashBadge(message.filename?.toLowerCase().endsWith('.tex') ? 'TeX' : 'PDF', '#15803d');
+        await flashBadge(message.filename?.toLowerCase().endsWith('.tex') ? 'TeX' : 'PDF', '#1d6340');
         sendResponse({ ok: true, downloadId });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || 'Save As download failed' });

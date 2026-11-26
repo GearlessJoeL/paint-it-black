@@ -7,6 +7,7 @@ import { compileLatex } from './latex.mjs';
 import { findMatchingBrace, hasBalancedLatexBraces } from './latex-slots.mjs';
 import { extractResumePdfText } from './pdf-extract.mjs';
 import { summarizeCompileDiagnostics } from './prompt-builder.mjs';
+import { pickArchiveFolder as defaultPickArchiveFolder } from './folder-picker.mjs';
 import { ensureTex } from '../scripts/provision-tex.mjs';
 
 export const MAX_RESUME_UPLOAD_BYTES = 8 * 1024 * 1024;
@@ -114,6 +115,92 @@ async function runPdfImportPrompt(agent, body, prompt) {
   }
 }
 
+export function expandLocalArchivePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+    throw new Error('Enter a valid local folder path.');
+  }
+  let value = rawPath.trim();
+  if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) {
+    value = path.join(os.homedir(), value.slice(1));
+  }
+  if (!path.isAbsolute(value)) {
+    throw new Error('Enter an absolute folder path, such as ~/Documents/resumes.');
+  }
+  return path.resolve(value);
+}
+
+export async function setResumeArchive(config, rawPath, { reset = false } = {}) {
+  if (!config.dataDir) throw new Error('Run the companion setup before changing the resume archive folder.');
+  const defaultArchiveRoot = path.join(config.dataDir, 'resume');
+  const targetDir = reset ? defaultArchiveRoot : expandLocalArchivePath(rawPath);
+
+  let stat = null;
+  try {
+    stat = await fs.stat(targetDir);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (stat && !stat.isDirectory()) {
+    throw new Error('The chosen archive path points to a file, not a folder.');
+  }
+  if (!stat) {
+    await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  }
+  const canonicalDir = await fs.realpath(targetDir);
+  const masters = listMasterResumes(canonicalDir);
+  const hasMaster = masters.length > 0;
+  const previous = config.resumeConfigured ? config.resumeRepoDir : null;
+  const roots = [...new Set([...(config.resumeLibraryRoots || []), previous].filter((root) => root && root !== canonicalDir))];
+
+  const file = path.join(config.dataDir, 'config.json');
+  let saved = {};
+  try { saved = JSON.parse(await fs.readFile(file, 'utf8')); } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error('The local setup configuration could not be read. Existing resume settings were preserved.');
+  }
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    throw new Error('The local setup configuration must be a JSON object. Existing resume settings were preserved.');
+  }
+  const next = {
+    ...saved,
+    resumeRepoDir: canonicalDir,
+    resumeSource: hasMaster ? 'user' : null,
+    resumeConfigured: hasMaster,
+    resumeLibraryRoots: roots,
+  };
+  delete next.resumeMasterFilename;
+  if (reset) delete next.resumeArchiveRoot;
+  else next.resumeArchiveRoot = canonicalDir;
+  if (config.resumeExplicitRoot) next.resumeLibraryForRoot = config.resumeExplicitRoot;
+  else delete next.resumeLibraryForRoot;
+
+  const temporary = `${file}.tmp-${randomUUID()}`;
+  try {
+    await fs.writeFile(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
+    await fs.rename(temporary, file);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+
+  const nextArchiveRoot = reset ? null : canonicalDir;
+  Object.assign(config, {
+    resumeRepoDir: canonicalDir,
+    resumeArchiveRoot: nextArchiveRoot,
+    resumeSource: hasMaster ? 'user' : null,
+    resumeConfigured: hasMaster,
+    resumeMasterFilename: null,
+    resumeLibraryRoots: roots,
+  });
+
+  return {
+    resumeRepoDir: canonicalDir,
+    resumeArchiveRoot: nextArchiveRoot,
+    defaultArchiveRoot,
+    resumeConfigured: hasMaster,
+    masterCount: masters.length,
+    masters: masters.map((m) => m.filename),
+  };
+}
+
 export async function activateResumeMaster(config, directory, { filename = null, texBin } = {}) {
   const masters = listMasterResumes(directory);
   if (!(filename ? masters.some((master) => master.filename === filename) : masters.length)) {
@@ -146,8 +233,9 @@ export async function activateResumeMaster(config, directory, { filename = null,
     resumeMasterFilename: filename, resumeLibraryRoots: roots });
 }
 
-export function createResumeSetup({ config, registry, compiler = compileLatex, extractPdfText = extractResumePdfText, texPreparer = ensureTex }) {
+export function createResumeSetup({ config, registry, compiler = compileLatex, extractPdfText = extractResumePdfText, texPreparer = ensureTex, folderPicker = defaultPickArchiveFolder }) {
   let importing = false;
+  let pickingFolder = false;
   return {
     async getStatus() {
       const masters = config.resumeRepoDir ? listMasterResumes(config.resumeRepoDir) : [];
@@ -156,10 +244,34 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
         resumeConfigured: config.resumeConfigured === true && (selected
           ? masters.some(({ filename }) => filename === selected) : masters.length > 0),
         resumeRepoDir: config.resumeRepoDir || null,
+        resumeArchiveRoot: config.resumeArchiveRoot || null,
+        defaultArchiveRoot: config.dataDir ? path.join(config.dataDir, 'resume') : null,
         resumeSource: config.resumeSource || null,
         acceptedFormats: ['pdf', 'tex'],
         maxUploadBytes: MAX_RESUME_UPLOAD_BYTES,
       };
+    },
+
+    async setArchive(body) {
+      if (importing) throw new Error('Wait for the current resume import to finish before changing the archive folder.');
+      return setResumeArchive(config, body?.resumeRepoDir, { reset: Boolean(body?.reset) });
+    },
+
+    async pickArchiveFolder(body) {
+      if (importing || pickingFolder) {
+        const busy = new Error('Another folder dialog or resume import is already in progress.');
+        busy.statusCode = 409;
+        throw busy;
+      }
+      pickingFolder = true;
+      try {
+        const initialDir = typeof body?.initialDir === 'string' && body.initialDir.trim()
+          ? body.initialDir.trim()
+          : config.resumeArchiveRoot || config.resumeRepoDir || '';
+        return await folderPicker({ initialDir });
+      } finally {
+        pickingFolder = false;
+      }
     },
 
     async importResume(body) {
@@ -167,7 +279,7 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
       const upload = decodeUpload(body);
       if (!config.dataDir) throw new Error('Run the companion setup before importing your resume.');
       importing = true;
-      const importsRoot = path.join(config.dataDir, 'resume');
+      const importsRoot = config.resumeArchiveRoot || path.join(config.dataDir, 'resume');
       let stage;
       let finalDirectory;
       try {

@@ -100,7 +100,6 @@ const els = {
   statusShort: document.getElementById('status-short'),
   btnReconnect: document.getElementById('btn-reconnect'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
-  btnOpenSetup: document.getElementById('btn-open-setup'),
   experiencesDialog: document.getElementById('experiences-dialog'),
   btnSaveExperience: document.getElementById('btn-save-experience'),
   alertStrip: document.getElementById('alert-strip'),
@@ -1396,9 +1395,39 @@ function renderEmptyWelcome() {
   const body = document.createElement('p');
   body.className = 'chat-empty-body';
   body.textContent =
-    'Click Generate Resume above to compile a 1-page PDF for this role, or write below to ask about fit, draft a note, or edit specific bullets.';
+    'Click Generate Resume above for a tailored 1-page PDF, or start with a quick prompt below.';
 
-  empty.append(heading, body);
+  const suggestions = document.createElement('div');
+  suggestions.className = 'chat-suggestions';
+  suggestions.setAttribute('role', 'group');
+  suggestions.setAttribute('aria-label', 'Suggested prompts');
+
+  const prompts = [
+    'Assess my fit for this role',
+    'Highlight the top skills to emphasize',
+    'Suggest 2–3 bullet edits for this JD',
+  ];
+
+  for (const promptText of prompts) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'suggestion-chip';
+    chip.textContent = promptText;
+    chip.addEventListener('click', () => {
+      if (els.chatInput.readOnly) return;
+      els.chatInput.value = promptText;
+      updateComposerExperienceAction();
+      els.chatInput.focus();
+      els.chatInput.setSelectionRange(promptText.length, promptText.length);
+    });
+    suggestions.append(chip);
+  }
+
+  const shortcut = document.createElement('p');
+  shortcut.className = 'chat-empty-shortcut';
+  shortcut.textContent = 'Press Enter to send · Shift+Enter for new line';
+
+  empty.append(heading, body, suggestions, shortcut);
   els.chatMessages.replaceChildren(empty);
 }
 
@@ -3155,9 +3184,6 @@ function wireEvents() {
     activate: activateResume,
     setEditorVisible,
     onDeleted: handleDeletedResume,
-  });
-  els.btnOpenSetup.addEventListener('click', () => {
-    chrome.tabs.create({ url: chrome.runtime.getURL('setup/setup.html') });
   });
 
   els.btnStatusDot.addEventListener('click', async () => {

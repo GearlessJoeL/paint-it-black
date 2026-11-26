@@ -21,7 +21,7 @@
     "default_path": "sidepanel/sidepanel.html"
   },
   "options_ui": {
-    "page": "settings/settings.html",
+    "page": "setup/setup.html",
     "open_in_tab": true
   },
   "background": {
