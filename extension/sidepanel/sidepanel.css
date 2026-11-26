@@ -470,59 +470,6 @@
     }
   }
 
-  .editor-inline-preview {
-    display: flex;
-    flex-direction: column;
-    flex: 0 1 auto;
-    min-block-size: 0;
-    max-block-size: min(49dvh, 32rem);
-    background: var(--bg-canvas);
-    border-block-end: 1px solid var(--border-color);
-  }
-
-  .editor-inline-header {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 12px;
-    background: var(--bg-surface);
-    border-block-end: 1px solid var(--border-color);
-  }
-
-  .editor-inline-header h2 {
-    margin: 0;
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  #btn-close-inline-preview {
-    margin-inline-start: auto;
-  }
-
-  #editor-inline-status:not(:empty) {
-    padding: 5px 12px;
-  }
-
-  #editor-inline-status[data-error] {
-    color: var(--danger-fg);
-  }
-
-  .editor-inline-stage {
-    min-block-size: 0;
-    padding: 8px;
-  }
-
-  .editor-inline-stage pre {
-    justify-self: stretch;
-    margin: 0;
-    padding: 8px;
-    background: var(--bg-surface);
-    font: 11px/1.5 var(--font-mono);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
   .editor-context-note {
     padding: 7px 12px;
     color: var(--text-secondary);
@@ -1691,10 +1638,9 @@
     white-space: nowrap;
   }
 
-  .resume-quick-view:is([aria-expanded="true"], [aria-pressed="true"]) {
-    background-color: var(--bg-subtle);
-    border-color: var(--border-strong);
-    color: var(--text-primary);
+  .resume-archive-select {
+    width: 100%;
+    margin-block-start: 2px;
   }
 
   .resume-row-actions .resume-retrieve {
@@ -1737,40 +1683,9 @@
     padding: 16px 0;
   }
 
-  .resume-inline-preview,
   .resume-action-form {
     display: grid;
     gap: 8px;
-  }
-
-  .resume-inline-preview {
-    padding: 8px;
-    margin-block-start: 3px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-  }
-
-  .resume-preview-stage {
-    display: grid;
-    justify-items: center;
-    gap: 8px;
-    overflow: auto;
-  }
-
-  .resume-preview-stage .pdf-page-sheet {
-    background: white;
-    border: 1px solid var(--border-color);
-  }
-
-  .resume-preview-stage .pdf-page-canvas {
-    display: block;
-  }
-
-  .resume-preview-stage .pdf-page-tag {
-    color: #191919;
-    display: block;
-    padding-inline: 6px;
   }
 
   /* Manual Popover Toast */
