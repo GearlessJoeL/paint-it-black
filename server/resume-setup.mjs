@@ -8,9 +8,27 @@ import { findMatchingBrace, hasBalancedLatexBraces } from './latex-slots.mjs';
 import { extractResumePdfText } from './pdf-extract.mjs';
 import { summarizeCompileDiagnostics } from './prompt-builder.mjs';
 import { pickArchiveFolder as defaultPickArchiveFolder } from './folder-picker.mjs';
+import { slugifySegment } from './slug.mjs';
 import { ensureTex } from '../scripts/provision-tex.mjs';
 
 export const MAX_RESUME_UPLOAD_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Build a human-readable, collision-resistant folder name for an imported resume:
+ * `<sanitized-filename>-YYYY-MM-DD-<4-char-id>`.
+ */
+export function buildImportFolderName(filename, now = new Date()) {
+  const leaf = String(filename || '').replaceAll('\\', '/').split('/').pop() || '';
+  const ext = path.extname(leaf);
+  const base = ext ? leaf.slice(0, -ext.length) : leaf;
+  const stem = slugifySegment(base, { fallback: 'resume', maxLength: 40 });
+  const date = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+  return `${stem}-${date}-${randomUUID().slice(0, 4)}`;
+}
 const IMPORT_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['latex'],
   properties: { latex: { type: 'string', description: 'Complete one-page LaTeX resume using only the supplied resume facts.' } },
@@ -356,7 +374,7 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
         for (const name of await fs.readdir(stage)) {
           if (!['resume.tex', 'resume.pdf', 'SKILL.md', 'resume-import.json', originalFilename].includes(name)) await fs.rm(path.join(stage, name), { force: true });
         }
-        finalDirectory = path.join(importsRoot, `resume-${Date.now()}-${randomUUID().slice(0, 8)}`);
+        finalDirectory = path.join(importsRoot, buildImportFolderName(upload.filename));
         await fs.rename(stage, finalDirectory);
         stage = null;
         const activate = body.activate !== false;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createResumeSetup, MAX_RESUME_UPLOAD_BYTES } from '../resume-setup.mjs';
+import { buildImportFolderName, createResumeSetup, MAX_RESUME_UPLOAD_BYTES } from '../resume-setup.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
 
 const LATEX = '\\documentclass{article}\n\\begin{document}Alex Example. Team member at Example Cafe, 2022--2025.\\end{document}\n';
@@ -50,6 +50,7 @@ test('LaTeX import prepares packages, compiles locally, and preserves prior file
   const setup = createResumeSetup(deps);
   const result = await setup.importResume(upload());
   assert.equal(result.resumeConfigured, true);
+  assert.match(path.basename(result.resumeRepoDir), /^my-resume-\d{4}-\d{2}-\d{2}-[0-9a-f]{4}$/);
   assert.notEqual(result.resumeRepoDir, previous);
   assert.equal(await fs.readFile(path.join(previous, 'resume.tex'), 'utf8'), 'Previous user resume');
   assert.equal(deps.calls.length, 0, 'TeX import must not invoke an AI agent');
@@ -276,4 +277,19 @@ test('uploaded and generated LaTeX cannot directly read files or hide unsafe pri
   deps.registry.get = () => ({ runStructuredPrompt: async () => ({ data: { latex: LATEX.replace('\\end{document}', '\\input{secret}\\end{document}') } }) });
   await assert.rejects(createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'codex' }), /file access/);
   assert.equal(deps.compileCalls.length, 0, 'unsafe source must be rejected before provisioning or compile');
+});
+
+test('buildImportFolderName produces sanitized human-readable folders with date and unique suffix', () => {
+  const fixedDate = new Date(2026, 10, 26, 5, 50, 0);
+  assert.match(buildImportFolderName('SWE Resume (2026).pdf', fixedDate), /^swe-resume-2026-2026-11-26-[0-9a-f]{4}$/);
+  assert.match(buildImportFolderName('C:\\Users\\me\\My Resume!.tex', fixedDate), /^my-resume-2026-11-26-[0-9a-f]{4}$/);
+  assert.match(buildImportFolderName('!!!.pdf', fixedDate), /^resume-2026-11-26-[0-9a-f]{4}$/);
+  const longName = buildImportFolderName('very-long-candidate-software-engineering-resume-final-v3-reviewed.pdf', fixedDate);
+  const longMatch = longName.match(/^([a-z0-9-]+)-2026-11-26-[0-9a-f]{4}$/);
+  assert.ok(longMatch, `expected readable folder name, got ${longName}`);
+  assert.ok(longMatch[1].length <= 40, `expected stem <= 40 chars, got ${longMatch[1].length}`);
+  assert.notEqual(
+    buildImportFolderName('my-resume.pdf', fixedDate),
+    buildImportFolderName('my-resume.pdf', fixedDate),
+  );
 });
