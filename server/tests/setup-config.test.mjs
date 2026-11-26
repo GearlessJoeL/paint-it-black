@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCompanionServer } from '../index.mjs';
+import { pickArchiveFolder } from '../folder-picker.mjs';
 
 const configUrl = pathToFileURL(fileURLToPath(new URL('../config.mjs', import.meta.url))).href;
 const TEMPLATE = '\\documentclass{article}\n\\begin{document}User supplied resume.\\end{document}\n';
@@ -127,13 +128,13 @@ test('invalid setup JSON is treated as incomplete setup and is left unchanged', 
   assert.equal(await fs.readFile(filename, 'utf8'), invalid);
 });
 
-async function serveSetup(t, dataDir) {
+async function serveSetup(t, dataDir, { folderPicker } = {}) {
   const registry = {
     get() { throw new Error('Setup status must not invoke an AI backend.'); },
     async checkAllStatuses() { throw new Error('Setup status must not probe AI backends.'); },
     disposeAll() {},
   };
-  const { server } = createCompanionServer({ config: { dataDir }, registry });
+  const { server } = createCompanionServer({ config: { dataDir }, registry, folderPicker });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
@@ -174,4 +175,176 @@ test('setup status reports a saved user resume and notices if the selected file 
   await fs.rm(path.join(imported, 'resume.tex'));
   const incomplete = await (await fetch(`${base}/api/setup/status`)).json();
   assert.equal(incomplete.resumeConfigured, false);
+});
+
+test('POST /api/setup/archive configures a custom archive folder, detects existing masters, validates paths, and resets', async (t) => {
+  const f = await fixture(t);
+  const previous = path.join(f.dataDir, 'resume', 'initial');
+  await writeMaster(previous);
+  await fs.writeFile(path.join(f.dataDir, 'config.json'), JSON.stringify({
+    resumeConfigured: true, resumeRepoDir: previous, resumeSource: 'user',
+  }));
+  const base = await serveSetup(t, f.dataDir);
+
+  const emptyArchive = path.join(f.root, 'Custom Resumes');
+  const setEmpty = await fetch(`${base}/api/setup/archive`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resumeRepoDir: emptyArchive }),
+  });
+  assert.equal(setEmpty.status, 200);
+  const emptyResult = await setEmpty.json();
+  const realEmpty = await fs.realpath(emptyArchive);
+  assert.equal(emptyResult.resumeRepoDir, realEmpty);
+  assert.equal(emptyResult.resumeArchiveRoot, realEmpty);
+  assert.equal(emptyResult.resumeConfigured, false);
+
+  const configAfterEmpty = childConfig(f);
+  assert.equal(configAfterEmpty.resumeRepoDir, realEmpty);
+  assert.equal(configAfterEmpty.resumeConfigured, false);
+
+  const populatedArchive = path.join(f.root, 'Existing Master Archive');
+  await writeMaster(populatedArchive);
+  const setPopulated = await fetch(`${base}/api/setup/archive`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resumeRepoDir: populatedArchive }),
+  });
+  assert.equal(setPopulated.status, 200);
+  const popResult = await setPopulated.json();
+  const realPopulated = await fs.realpath(populatedArchive);
+  assert.equal(popResult.resumeRepoDir, realPopulated);
+  assert.equal(popResult.resumeConfigured, true);
+  assert.deepEqual(popResult.masters, ['resume.tex']);
+
+  const savedJson = JSON.parse(await fs.readFile(path.join(f.dataDir, 'config.json'), 'utf8'));
+  assert.equal(savedJson.resumeArchiveRoot, realPopulated);
+  assert.ok(savedJson.resumeLibraryRoots.includes(previous));
+  assert.ok(savedJson.resumeLibraryRoots.includes(realEmpty) === false); // emptyArchive had no master
+
+  const relRes = await fetch(`${base}/api/setup/archive`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resumeRepoDir: 'relative/path' }),
+  });
+  assert.equal(relRes.status, 400);
+
+  const fileTarget = path.join(f.root, 'not-a-dir.txt');
+  await fs.writeFile(fileTarget, 'hello');
+  const fileRes = await fetch(`${base}/api/setup/archive`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resumeRepoDir: fileTarget }),
+  });
+  assert.equal(fileRes.status, 400);
+
+  const resetRes = await fetch(`${base}/api/setup/archive`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reset: true }),
+  });
+  assert.equal(resetRes.status, 200);
+  const resetBody = await resetRes.json();
+  assert.equal(resetBody.resumeArchiveRoot, null);
+  assert.equal(resetBody.resumeRepoDir, await fs.realpath(path.join(f.dataDir, 'resume')));
+});
+
+test('pickArchiveFolder supports macOS, Windows, and WSL2 native dialogs and handles cancel cleanly', async (t) => {
+  const f = await fixture(t);
+  const existing = path.join(f.root, 'Existing Folder');
+  await fs.mkdir(existing, { recursive: true });
+
+  // macOS happy path & trailing slash stripping
+  let capturedCall;
+  const darwinPick = await pickArchiveFolder({
+    initialDir: existing,
+    platform: 'darwin',
+    runExec: async (cmd, args) => {
+      capturedCall = { cmd, args };
+      return { stdout: '/Users/alice/Documents/My Resumes/\n' };
+    },
+  });
+  assert.equal(capturedCall.cmd, 'osascript');
+  assert.equal(capturedCall.args.at(-2), '--');
+  assert.equal(capturedCall.args.at(-1), existing);
+  assert.deepEqual(darwinPick, { cancelled: false, path: '/Users/alice/Documents/My Resumes' });
+
+  // macOS user cancel (-128)
+  const darwinCancel = await pickArchiveFolder({
+    platform: 'darwin',
+    runExec: async () => {
+      const err = new Error('Command failed');
+      err.stderr = 'execution error: User canceled. (-128)';
+      throw err;
+    },
+  });
+  assert.deepEqual(darwinCancel, { cancelled: true, path: null });
+
+  // Windows native happy path + cancel
+  let winEnv;
+  const winPick = await pickArchiveFolder({
+    initialDir: existing,
+    platform: 'win32',
+    runExec: async (cmd, args, opts) => {
+      assert.equal(cmd, 'powershell.exe');
+      assert.ok(args.includes('-STA'));
+      winEnv = opts.env;
+      return { stdout: 'C:\\Users\\alice\\Resumes\\\r\n' };
+    },
+  });
+  assert.equal(winEnv.PIB_PICKER_INITIAL_DIR, existing);
+  assert.deepEqual(winPick, { cancelled: false, path: 'C:\\Users\\alice\\Resumes' });
+
+  const winCancel = await pickArchiveFolder({
+    platform: 'win32',
+    runExec: async () => ({ stdout: '' }),
+  });
+  assert.deepEqual(winCancel, { cancelled: true, path: null });
+
+  // WSL2 roundtrip (wslpath -w -> powershell.exe -> wslpath -u)
+  const calls = [];
+  const wslPick = await pickArchiveFolder({
+    initialDir: existing,
+    platform: 'linux',
+    isWsl: true,
+    runExec: async (cmd, args, opts) => {
+      calls.push({ cmd, args, initial: opts.env?.PIB_PICKER_INITIAL_DIR });
+      if (cmd === 'wslpath' && args[0] === '-w') return { stdout: 'C:\\Temp\\Existing\n' };
+      if (cmd === 'powershell.exe') return { stdout: 'D:\\Resumes\\2026\r\n' };
+      if (cmd === 'wslpath' && args[0] === '-u') return { stdout: '/mnt/d/Resumes/2026/\n' };
+      throw new Error(`Unexpected command: ${cmd}`);
+    },
+  });
+  assert.equal(calls[1].initial, 'C:\\Temp\\Existing');
+  assert.deepEqual(wslPick, { cancelled: false, path: '/mnt/d/Resumes/2026' });
+});
+
+test('POST /api/setup/archive/pick returns picked or cancelled state from the companion folder picker', async (t) => {
+  const f = await fixture(t);
+  let nextResult = { cancelled: false, path: '/tmp/picked-resumes' };
+  let seenInitialDir;
+  const base = await serveSetup(t, f.dataDir, {
+    folderPicker: async ({ initialDir }) => {
+      seenInitialDir = initialDir;
+      return nextResult;
+    },
+  });
+
+  const okRes = await fetch(`${base}/api/setup/archive/pick`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ initialDir: '/tmp/start' }),
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal(seenInitialDir, '/tmp/start');
+  assert.deepEqual(await okRes.json(), { cancelled: false, path: '/tmp/picked-resumes' });
+
+  nextResult = { cancelled: true, path: null };
+  const cancelRes = await fetch(`${base}/api/setup/archive/pick`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(cancelRes.status, 200);
+  assert.deepEqual(await cancelRes.json(), { cancelled: true, path: null });
 });

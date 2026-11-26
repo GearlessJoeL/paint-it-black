@@ -1,0 +1,252 @@
+@layer reset, base, theme, components, utilities;
+
+@layer theme {
+  :root {
+    /* Paint It Black — Archival Paper & Carbon Ink palette (Black & Ivory) */
+    --bg-canvas-light: #f6f5f1;
+    --bg-canvas-dark: #111110;
+    --bg-desk-light: #eae7df;
+    --bg-desk-dark: #0b0b0a;
+    --bg-surface-light: #ffffff;
+    --bg-surface-dark: #191917;
+    --bg-subtle-light: #edeae3;
+    --bg-subtle-dark: #232320;
+    --bg-hover-light: #e6e3da;
+    --bg-hover-dark: #2a2a26;
+
+    --text-primary-light: #161614;
+    --text-primary-dark: #f2f1ec;
+    --text-secondary-light: #5e5c55;
+    --text-secondary-dark: #9e9b93;
+    --text-muted-light: #8a877e;
+    --text-muted-dark: #6e6c65;
+
+    --border-light: #e2dfd7;
+    --border-dark: #2a2a26;
+    --border-input-light: #ccc8be;
+    --border-input-dark: #3d3c37;
+    --border-strong-light: #161614;
+    --border-strong-dark: #e8e6df;
+
+    --ink-action-light: #161614;
+    --ink-action-dark: #f2f1ec;
+    --ink-action-hover-light: #2d2c28;
+    --ink-action-hover-dark: #ffffff;
+    --ink-action-text-light: #faf9f5;
+    --ink-action-text-dark: #111110;
+
+    --focus-ring-light: rgb(22 22 20 / 0.14);
+    --focus-ring-dark: rgb(242 241 236 / 0.16);
+
+    --user-bubble-light: #ece9e1;
+    --user-bubble-dark: #242421;
+
+    /* Restrained editorial status tones */
+    --success-bg-light: #ebf3ee;
+    --success-bg-dark: #16261d;
+    --success-fg-light: #1d6340;
+    --success-fg-dark: #6ec495;
+
+    --warn-bg-light: #f7f0e2;
+    --warn-bg-dark: #292113;
+    --warn-fg-light: #8f5614;
+    --warn-fg-dark: #e4b464;
+
+    --danger-bg-light: #f9eae8;
+    --danger-bg-dark: #2c1716;
+    --danger-fg-light: #b03025;
+    --danger-fg-dark: #f08a80;
+
+    --scrollbar-track-light: transparent;
+    --scrollbar-track-dark: transparent;
+    --scrollbar-thumb-light: #d0ccc2;
+    --scrollbar-thumb-dark: #3a3934;
+
+    --bg-canvas: var(--bg-canvas-light);
+    --bg-desk: var(--bg-desk-light);
+    --bg-surface: var(--bg-surface-light);
+    --bg-subtle: var(--bg-subtle-light);
+    --bg-hover: var(--bg-hover-light);
+    --text-primary: var(--text-primary-light);
+    --text-secondary: var(--text-secondary-light);
+    --text-muted: var(--text-muted-light);
+    --border-color: var(--border-light);
+    --border-input: var(--border-input-light);
+    --border-strong: var(--border-strong-light);
+    --brand: var(--ink-action-light);
+    --brand-hover: var(--ink-action-hover-light);
+    --brand-text: var(--ink-action-text-light);
+    --focus-ring: var(--focus-ring-light);
+    --user-bubble: var(--user-bubble-light);
+    --success-bg: var(--success-bg-light);
+    --success-fg: var(--success-fg-light);
+    --warn-bg: var(--warn-bg-light);
+    --warn-fg: var(--warn-fg-light);
+    --danger-bg: var(--danger-bg-light);
+    --danger-fg: var(--danger-fg-light);
+    --scrollbar-track: var(--scrollbar-track-light);
+    --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+    @media (prefers-color-scheme: dark) {
+      --bg-canvas: var(--bg-canvas-dark);
+      --bg-desk: var(--bg-desk-dark);
+      --bg-surface: var(--bg-surface-dark);
+      --bg-subtle: var(--bg-subtle-dark);
+      --bg-hover: var(--bg-hover-dark);
+      --text-primary: var(--text-primary-dark);
+      --text-secondary: var(--text-secondary-dark);
+      --text-muted: var(--text-muted-dark);
+      --border-color: var(--border-dark);
+      --border-input: var(--border-input-dark);
+      --border-strong: var(--border-strong-dark);
+      --brand: var(--ink-action-dark);
+      --brand-hover: var(--ink-action-hover-dark);
+      --brand-text: var(--ink-action-text-dark);
+      --focus-ring: var(--focus-ring-dark);
+      --user-bubble: var(--user-bubble-dark);
+      --success-bg: var(--success-bg-dark);
+      --success-fg: var(--success-fg-dark);
+      --warn-bg: var(--warn-bg-dark);
+      --warn-fg: var(--warn-fg-dark);
+      --danger-bg: var(--danger-bg-dark);
+      --danger-fg: var(--danger-fg-dark);
+      --scrollbar-track: var(--scrollbar-track-dark);
+      --scrollbar-thumb: var(--scrollbar-thumb-dark);
+    }
+
+    @supports (color: light-dark(white, black)) {
+      --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+      --bg-desk: light-dark(var(--bg-desk-light), var(--bg-desk-dark));
+      --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+      --bg-subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
+      --bg-hover: light-dark(var(--bg-hover-light), var(--bg-hover-dark));
+      --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+      --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+      --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+      --border-color: light-dark(var(--border-light), var(--border-dark));
+      --border-input: light-dark(var(--border-input-light), var(--border-input-dark));
+      --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+      --brand: light-dark(var(--ink-action-light), var(--ink-action-dark));
+      --brand-hover: light-dark(var(--ink-action-hover-light), var(--ink-action-hover-dark));
+      --brand-text: light-dark(var(--ink-action-text-light), var(--ink-action-text-dark));
+      --focus-ring: light-dark(var(--focus-ring-light), var(--focus-ring-dark));
+      --user-bubble: light-dark(var(--user-bubble-light), var(--user-bubble-dark));
+      --success-bg: light-dark(var(--success-bg-light), var(--success-bg-dark));
+      --success-fg: light-dark(var(--success-fg-light), var(--success-fg-dark));
+      --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
+      --warn-fg: light-dark(var(--warn-fg-light), var(--warn-fg-dark));
+      --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
+      --danger-fg: light-dark(var(--danger-fg-light), var(--danger-fg-dark));
+      --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+      --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+    }
+
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --shadow-btn: 0 1px 1px rgb(0 0 0 / 0.04);
+    --shadow-dialog: 0 16px 40px rgb(0 0 0 / 0.22), 0 0 0 1px var(--border-color);
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", Menlo, Consolas, monospace;
+
+    color-scheme: light dark;
+    accent-color: var(--brand);
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    scrollbar-width: thin;
+  }
+
+  @supports not (scrollbar-color: auto) {
+    :root {
+      scrollbar-width: auto;
+    }
+
+    :root::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    :root::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 3px;
+    }
+  }
+}
+
+@layer reset {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  p,
+  ul,
+  ol,
+  dl,
+  dd,
+  pre,
+  fieldset {
+    margin: 0;
+  }
+
+  input,
+  textarea,
+  select,
+  button {
+    font: inherit;
+    box-sizing: border-box;
+  }
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+  }
+
+  :where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--border-strong);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  [hidden] {
+    display: none;
+  }
+
+  .visually-hidden:where(:not(:focus-within, :active)) {
+    position: absolute !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    width: 1px !important;
+    height: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: nowrap !important;
+  }
+}

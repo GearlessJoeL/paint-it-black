@@ -30,18 +30,23 @@ export async function discoverResumeWorkspaces(config) {
   const explicit = [config.resumeRepoDir, ...approvedRoots];
   const roots = new Set((await Promise.all(explicit.map(canonicalDirectory))).filter(Boolean));
   const dataDir = await canonicalDirectory(config.dataDir);
-  if (!dataDir) return [...roots];
+  const archiveRoots = new Set([
+    dataDir ? path.join(dataDir, 'resume') : null,
+    await canonicalDirectory(config.resumeArchiveRoot),
+  ].filter(Boolean));
+  if (!archiveRoots.size) return [...roots];
 
-  const importsRoot = path.join(dataDir, 'resume');
-  if (!(await localPathStat(importsRoot))?.isDirectory()) return [...roots];
-  roots.add(importsRoot);
   const hasResume = async (root) => (await localPathStat(path.join(root, 'resume.tex')))?.isFile() ||
     (await localPathStat(path.join(root, 'tailored')))?.isDirectory();
-  const entries = await fs.readdir(importsRoot, { withFileTypes: true });
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !/^resume-[a-z0-9][a-z0-9-]*$/i.test(entry.name)) continue;
-    const root = path.join(importsRoot, entry.name);
-    if (await hasResume(root)) roots.add(root);
+  for (const importsRoot of archiveRoots) {
+    if (!(await localPathStat(importsRoot))?.isDirectory()) continue;
+    roots.add(importsRoot);
+    const entries = await fs.readdir(importsRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^resume-[a-z0-9][a-z0-9-]*$/i.test(entry.name)) continue;
+      const root = path.join(importsRoot, entry.name);
+      if (await hasResume(root)) roots.add(root);
+    }
   }
   return [...roots];
 }

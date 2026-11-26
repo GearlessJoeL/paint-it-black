@@ -96,6 +96,8 @@ export function loadConfig(overrides = {}) {
   const resumeMasterFilename = savedResume && path.resolve(savedResume) === resumeRepoDir &&
     typeof setup.resumeMasterFilename === 'string' && path.basename(setup.resumeMasterFilename) === setup.resumeMasterFilename
     ? setup.resumeMasterFilename : null;
+  const resumeArchiveRoot = typeof setup.resumeArchiveRoot === 'string' && setup.resumeArchiveRoot.trim() &&
+    path.isAbsolute(setup.resumeArchiveRoot) ? path.resolve(setup.resumeArchiveRoot) : null;
   const resumeLibraryRoots = Array.isArray(setup.resumeLibraryRoots)
     ? setup.resumeLibraryRoots.filter((entry) => typeof entry === 'string' && path.isAbsolute(entry)) : [];
   const resumeConfigured = hasResume(selectedResume) && (!resumeMasterFilename ||
@@ -169,6 +171,7 @@ export function loadConfig(overrides = {}) {
     resumeConfigured,
     resumeSource: resumeConfigured ? 'user' : null,
     resumeRepoDir,
+    resumeArchiveRoot,
     resumeMasterFilename,
     resumeExplicitRoot,
     resumeLibraryRoots,
