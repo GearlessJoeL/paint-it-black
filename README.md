@@ -63,18 +63,20 @@ Pin Paint It Black to your toolbar for easy access.
 
 ### 3. Choose your backend and import your resume
 
-In the extension's setup tab, choose how to run the AI:
+In the extension's **Setup & Settings** page, choose how to run the AI:
 
 - **Local agent:** Install and sign in to Codex, Claude Code, or Antigravity on the system running the companion. Then select it in Chrome.
 - **API key:** Choose **API key / local endpoint**, select OpenAI, OpenRouter, Anthropic, or Gemini, and paste your key. The **Model** field can use the provider default or a model ID you enter.
 - **Local endpoint:** Select **Local endpoint** and enter the URL and port of your running model server. Ollama on its default port works with the URL left blank. Choose a model discovered from the server or enter its ID manually.
+
+Optionally choose a **Reasoning effort** level and click **Test connection** to verify your backend. Under **Your resume**, you can set a custom **Resume archive folder** with **Browse…** (or by entering a local path) before importing.
 
 Choose a text-based PDF or self-contained `.tex` file and click **Import my resume**.
 A PDF sends its extracted text to the selected backend for conversion to editable
 LaTeX. A `.tex` file compiles locally. Click **Review imported PDF** to check the
 one-page result before you start tailoring.
 
-If the setup tab opened before the installer finished, click **Reconnect**.
+If the setup page opened before the installer finished, click **Reconnect**.
 
 <details>
 <summary>See the setup screenshot</summary>
@@ -91,15 +93,24 @@ During the same Chrome session, returning to a job posting restores its chat, un
 message, and selected resume version. The sidebar finishes any running request before
 switching jobs.
 
-In chat, ask to rewrite a summary or bullet, add a separate bullet, or add skills.
-The sidebar shows which changes were applied and asks for clarification when it needs
-a source or target. Use **Save experience** when offered to reuse a verified fact on later jobs.
+In chat, ask to rewrite a summary or bullet, add, delete, or reorder bullets, rewrite
+skills, or apply `**bold**` formatting. Before saving, the sidebar shows a
+before/after preview card where you can edit wording inline, check specific items to
+apply, shorten bullets in-card if an edit exceeds one page, click **Apply to resume**,
+or **Discard** the draft. Use **Save experience** when offered to save a verified
+fact for explicit reuse later.
+
+Open **Preview** to inspect the one-page PDF, or toggle **TeX** in the Resume Viewer
+to edit the LaTeX source directly, run **Render PDF** locally, and click **Save new
+revision**.
 
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
 **Quick View** previews the PDF in the list. **Retrieve** opens the selected resume
 in the main editor, where you can save a PDF when needed. **Delete** permanently
-removes the selected archive and its versions after confirmation. Use setup to
-choose or replace your master resume.
+removes the selected archive and its versions after confirmation. Open **Settings →
+Set up & Advanced settings** to switch master resumes, change the **Resume archive
+folder**, or toggle **Resume preferences** (**Open Save As when a new PDF is generated**
+and **Fast mode**).
 
 To connect a local model server, choose **Local URL** in side panel **Settings**.
 Enter the server URL, click **Load models**, choose a model, and use **Test connection**
@@ -113,10 +124,9 @@ bullets, and confirm which ones to reuse. To capture a new fact from the chat bo
 choose **Save as experience** before sending it. The library is scoped to the
 selected master resume. Review **Resume wording** to see the bullet before saving.
 Choose **Use my exact wording** to keep your phrasing, or **Refine in chat** to
-work on a single note with your chosen AI. The companion applies relevant confirmed experiences
-locally and keeps them out of AI prompts. It saves the result when it fits on one
-page. Removing an experience stops future reuse. Older PDF revisions preserve the
-content you saw at the time.
+work on a single note with your chosen AI. Saved notes stay local and are only reused
+when you explicitly choose or reference them; removing an experience stops future
+reuse while older PDF revisions preserve the content you saw at the time.
 
 ## Architecture
 
@@ -128,9 +138,8 @@ flowchart TD
     Wake -.-> Companion
     Master["Master resume and tailoring rules"] --> Companion
     Companion <-->|"Prompt and edits"| AI["Selected AI agent or API"]
-    Companion <-->|"Review and confirm"| Memory["Local experience library"]
-    Companion --> Apply["Validate edits and apply confirmed experience"]
-    Memory --> Apply
+    Companion <-->|"Review and explicit reuse"| Memory["Local experience library"]
+    Companion --> Apply["Validate edits and fit to one page"]
     Apply --> Compile["Compile with LaTeX"]
     Compile --> Archive["Local PDF and revision history"]
     Archive -->|"PDF via companion"| Preview["Chrome preview and Save PDF"]
