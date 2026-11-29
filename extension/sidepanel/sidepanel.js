@@ -13,6 +13,7 @@ import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
 import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { wireResumeLibrary } from './resume-library.js';
+import { displayUrlHost, safeHttpUrl } from './resume-positions.js';
 import {
   RESUME_REVISION_COMMITTED_KEY,
   activeDraftVersion,
@@ -109,6 +110,7 @@ const els = {
   jobHeadline: document.getElementById('job-headline'),
   filenamePreview: document.getElementById('filename-preview-text'),
   jdCountBadge: document.getElementById('jd-count-badge'),
+  btnOpenJobUrl: document.getElementById('btn-open-job-url'),
   btnExtractTab: document.getElementById('btn-extract-tab'),
   btnToggleJobEdit: document.getElementById('btn-toggle-job-edit'),
   jobEditor: document.getElementById('job-editor'),
@@ -272,6 +274,14 @@ function updateJobDisplay() {
     els.filenamePreview.textContent = `resume-${companySlug}-${titleSlug}.pdf`;
   }
   els.jdCountBadge.textContent = `${jdLen.toLocaleString()} chars`;
+  const sourceUrl = safeHttpUrl(state.sourceUrl);
+  els.btnOpenJobUrl.hidden = !sourceUrl;
+  if (sourceUrl) {
+    const host = displayUrlHost(sourceUrl);
+    els.btnOpenJobUrl.title = host ? `Open job post (${host})` : 'Open job post';
+  } else {
+    els.btnOpenJobUrl.title = 'Open job post';
+  }
 }
 
 function announceScreenReader(text) {
@@ -3194,6 +3204,16 @@ function wireEvents() {
   });
   els.btnRetryHealth.addEventListener('click', async () => {
     await reconnectLocalClients();
+  });
+
+  els.btnOpenJobUrl.addEventListener('click', async () => {
+    const url = safeHttpUrl(state.sourceUrl);
+    if (!url) return;
+    try {
+      await chrome.tabs.create({ url });
+    } catch (err) {
+      showToast(`Could not open job post: ${err?.message || 'Unknown error'}`, 'error');
+    }
   });
 
   els.btnExtractTab.addEventListener('click', async () => {

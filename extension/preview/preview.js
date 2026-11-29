@@ -1,4 +1,5 @@
 import { clearPdfPreviewCache, renderPdfPreview } from '../sidepanel/pdf-preview.js';
+import { displayUrlHost, safeHttpUrl } from '../sidepanel/resume-positions.js';
 import { draftPdfPath, draftRestorePath } from '../resume-artifacts.js';
 import { normalizeServerUrl } from '../settings-store.js';
 import { createTexEditor, revisionAssets, viewerDocumentKey } from './tex-editor.js';
@@ -27,6 +28,7 @@ const els = {
   btnZoomIn: document.getElementById('btn-zoom-in'),
   btnSaveAs: document.getElementById('btn-save-as'),
   btnOpenTab: document.getElementById('btn-open-tab'),
+  btnOpenJobPost: document.getElementById('btn-open-job-post'),
   btnCopyPath: document.getElementById('btn-copy-path'),
   revisionBar: document.getElementById('revision-bar'),
   restoreInline: document.getElementById('restore-inline'),
@@ -370,6 +372,8 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
     els.revisionBar.hidden = true;
     els.restoreInline.hidden = true;
     els.notesDetails.hidden = true;
+    els.btnOpenJobPost.hidden = true;
+    els.btnOpenJobPost.title = '';
     els.previewStage.replaceChildren();
     const placeholder = document.createElement('p');
     placeholder.className = 'pdf-placeholder';
@@ -382,6 +386,14 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
   document.title = `${result.pdfFilename} (v${version}) — Resume Preview`;
   els.title.textContent = `${result.companyName} — ${result.jobTitle}`;
   els.filename.textContent = result.pdfFilename;
+  const sourceUrl = safeHttpUrl(result.sourceUrl);
+  els.btnOpenJobPost.hidden = !sourceUrl;
+  if (sourceUrl) {
+    const host = displayUrlHost(sourceUrl);
+    els.btnOpenJobPost.title = host ? `Open job post (${host})` : sourceUrl;
+  } else {
+    els.btnOpenJobPost.title = '';
+  }
 
   renderRevisions();
 
@@ -480,6 +492,16 @@ function wireEvents() {
     const url = new URL(getCurrentPdfUrl());
     url.searchParams.set('inline', '1');
     await chrome.runtime.sendMessage({ type: 'OPEN_PDF_PREVIEW', url: url.href });
+  });
+
+  els.btnOpenJobPost.addEventListener('click', async () => {
+    const url = safeHttpUrl(state.session?.result?.sourceUrl);
+    if (!url) return;
+    try {
+      await chrome.tabs.create({ url });
+    } catch (err) {
+      announce(`Could not open job post: ${err?.message || 'Unknown error'}`);
+    }
   });
 
   els.btnCopyPath.addEventListener('click', async () => {

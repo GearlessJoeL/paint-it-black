@@ -1681,6 +1681,7 @@
 
   .resume-row-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     margin-block-start: 4px;
