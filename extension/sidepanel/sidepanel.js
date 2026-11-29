@@ -86,6 +86,7 @@ const state = {
   lastResult: null,
   viewingVersion: null,
   messages: [], // { role: 'user'|'assistant', text, intent?, result?, missingKeywords?, impactGaps? }
+  clearedChatUndo: null,
   savingExperiences: new Set(),
   navDebounceTimer: null,
   navRetryTimer: null,
@@ -124,6 +125,8 @@ const els = {
   revisionBar: document.getElementById('revision-bar'),
   btnRestoreRevision: document.getElementById('btn-restore-revision'),
 
+  chatToolbar: document.getElementById('chat-toolbar'),
+  clearChatHint: document.getElementById('clear-chat-hint'),
   chatMessages: document.getElementById('chat-messages'),
   chatForm: document.getElementById('chat-form'),
   chatInput: document.getElementById('chat-input'),
@@ -480,6 +483,7 @@ function resetSession() {
   state.lastResult = null;
   state.viewingVersion = null;
   state.messages = [];
+  state.clearedChatUndo = null;
 
   els.companyInput.value = '';
   els.jobTitleInput.value = '';
@@ -716,7 +720,7 @@ function renderComposerPills() {
     }
   }
   els.btnModelInline.textContent = `${agentName} · ${modelLabel}`;
-  els.btnClearChat.hidden = state.messages.length === 0;
+  els.chatToolbar.hidden = state.messages.length === 0;
   updateComposerExperienceAction();
 }
 
@@ -1385,28 +1389,65 @@ function scrollChatToBottom() {
 }
 
 function renderEmptyWelcome() {
+  const frag = document.createDocumentFragment();
+  const hasDraft = Boolean(state.lastResult);
+
+  if (state.clearedChatUndo) {
+    const banner = document.createElement('div');
+    banner.className = 'chat-undo-banner';
+    banner.setAttribute('role', 'status');
+
+    const msg = document.createElement('span');
+    msg.textContent = hasDraft ? 'Chat cleared · Your resume draft is intact.' : 'Chat cleared.';
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'btn btn-secondary btn-xs chat-undo-btn';
+    undoBtn.textContent = 'Undo';
+    undoBtn.addEventListener('click', async () => {
+      if (state.activeAbortController || !state.clearedChatUndo) return;
+      state.sessionKey = state.clearedChatUndo.sessionKey;
+      state.messages = state.clearedChatUndo.messages;
+      state.clearedChatUndo = null;
+      renderChatThread();
+      await persistActiveSession();
+      announceScreenReader('Chat restored.');
+      els.chatInput.focus();
+    });
+
+    banner.append(msg, undoBtn);
+    frag.append(banner);
+  }
+
   const empty = document.createElement('div');
   empty.className = 'chat-empty';
 
   const heading = document.createElement('p');
   heading.className = 'chat-empty-title';
-  heading.textContent = 'Ready to tailor';
+  heading.textContent = hasDraft ? 'Ready to refine' : 'Ready to tailor';
 
   const body = document.createElement('p');
   body.className = 'chat-empty-body';
-  body.textContent =
-    'Click Generate Resume above for a tailored 1-page PDF, or start with a quick prompt below.';
+  body.textContent = hasDraft
+    ? 'Your current resume draft is still active. Ask for edits, feedback, or tailored tweaks below.'
+    : 'Click Generate Resume above for a tailored 1-page PDF, or start with a quick prompt below.';
 
   const suggestions = document.createElement('div');
   suggestions.className = 'chat-suggestions';
   suggestions.setAttribute('role', 'group');
   suggestions.setAttribute('aria-label', 'Suggested prompts');
 
-  const prompts = [
-    'Assess my fit for this role',
-    'Highlight the top skills to emphasize',
-    'Suggest 2–3 bullet edits for this JD',
-  ];
+  const prompts = hasDraft
+    ? [
+      'Tighten bullets for a cleaner 1-page fit',
+      'Check for missing keywords from this JD',
+      'Strengthen impact metrics in my top role',
+    ]
+    : [
+      'Assess my fit for this role',
+      'Highlight the top skills to emphasize',
+      'Suggest 2–3 bullet edits for this JD',
+    ];
 
   for (const promptText of prompts) {
     const chip = document.createElement('button');
@@ -1428,7 +1469,8 @@ function renderEmptyWelcome() {
   shortcut.textContent = 'Press Enter to send · Shift+Enter for new line';
 
   empty.append(heading, body, suggestions, shortcut);
-  els.chatMessages.replaceChildren(empty);
+  frag.append(empty);
+  els.chatMessages.replaceChildren(frag);
 }
 
 function appendSaveExperience(container, outcome) {
@@ -2406,6 +2448,7 @@ function renderChatThread() {
     return;
   }
 
+  state.clearedChatUndo = null;
   const frag = document.createDocumentFragment();
   for (const msg of state.messages) {
     frag.append(createMessageElement(msg));
@@ -3297,11 +3340,26 @@ function wireEvents() {
   });
 
   els.btnClearChat.addEventListener('click', async () => {
-    if (state.activeAbortController) return;
+    if (state.activeAbortController || state.messages.length === 0) return;
+    try {
+      if (els.clearChatHint?.matches(':popover-open')) els.clearChatHint.hidePopover();
+    } catch {
+      // ignore popover close errors on older runtimes
+    }
+    state.clearedChatUndo = {
+      sessionKey: state.sessionKey,
+      messages: [...state.messages],
+    };
     state.sessionKey = crypto.randomUUID();
     state.messages = [];
     renderChatThread();
     await persistActiveSession();
+    announceScreenReader(
+      state.lastResult
+        ? 'Chat cleared. Your resume draft is intact. Undo available.'
+        : 'Chat cleared. Undo available.',
+    );
+    els.chatMessages.querySelector('.chat-undo-btn')?.focus();
   });
 
   const readQuickSettings = () => {
@@ -3598,6 +3656,7 @@ function restoreSavedSessionIntoState(savedSession) {
   els.jdTextarea.value =
     savedSession.jobDescription ?? savedSession.lastResult?.jobDescription ?? '';
   state.messages = Array.isArray(savedSession.messages) ? savedSession.messages : [];
+  state.clearedChatUndo = null;
   restoreReviewInputs(state.messages);
   els.chatInput.value = savedSession.composerText || '';
   state.companyManual = savedSession.companyManual === true;
