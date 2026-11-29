@@ -1,5 +1,5 @@
 import { resumeFilePath } from '../resume-artifacts.js';
-import { filterResumePositions, groupResumePositions } from './resume-positions.js';
+import { displayUrlHost, filterResumePositions, groupResumePositions, safeHttpUrl } from './resume-positions.js';
 
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
@@ -286,14 +286,31 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
     const row = element('li', '', 'resume-row');
     row.dataset.position = position.key;
     const actions = element('div', '', 'resume-row-actions');
+    const selectedUrl = () => safeHttpUrl(selectedArchive(position)?.sourceUrl || position.sourceUrl);
     const quickView = action('Quick View', 'resume-quick-view', () => openPreview(position, row, quickView));
     quickView.setAttribute('aria-expanded', 'false');
     quickView.disabled = !position.archives.some((archive) => availablePdfs(archive).length);
     if (quickView.disabled) quickView.title = 'A PDF is not available for this position yet.';
     const retrieveButton = action('Retrieve', 'resume-retrieve', () => { void retrieve(position); });
+    const openJobButton = action('Job Post', 'resume-open-job', async () => {
+      const url = selectedUrl();
+      if (!url) return;
+      try {
+        await chrome.tabs.create({ url });
+      } catch (error) {
+        announce(error?.message || 'Could not open job post.', true);
+      }
+    });
+    const url = selectedUrl();
+    openJobButton.hidden = !url;
+    if (url) {
+      const host = displayUrlHost(url);
+      openJobButton.title = host ? `Open job post (${host})` : 'Open job post';
+      openJobButton.setAttribute('aria-label', `Open job post for ${position.name}`);
+    }
     const deleteButton = action('Delete', 'resume-delete', () => { void deleteResume(position); });
     deleteButton.disabled = !position.archives.some(({ canDelete }) => canDelete);
-    actions.append(quickView, retrieveButton, deleteButton);
+    actions.append(quickView, retrieveButton, openJobButton, deleteButton);
     row.append(element('h2', position.name, 'resume-row-name'));
     const date = displayDate(position.updatedAt);
     if (date) row.append(element('p', date, 'resume-row-meta'));

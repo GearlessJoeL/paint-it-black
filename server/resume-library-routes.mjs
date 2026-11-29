@@ -217,6 +217,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       name: item.name,
       companyName: item.companyName,
       jobTitle: item.jobTitle,
+      sourceUrl: details?.sourceUrl || item.sourceUrl || '',
       pdfFilename: details?.pdfFilename || item.filename.replace(/\.(?:pdf|tex)$/i, '.pdf'),
       readOnly: !details,
       activeVersion,

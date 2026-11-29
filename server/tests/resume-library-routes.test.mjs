@@ -8,6 +8,7 @@ import { AgentRegistry } from '../agents/registry.mjs';
 import { loadConfig } from '../config.mjs';
 import { createCompanionServer } from '../index.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
+import { RESUME_EDITOR_ORIGIN } from '../resume-editor.mjs';
 
 function master(name, bullet) {
   return String.raw`\documentclass{article}
@@ -238,9 +239,17 @@ test('read-only archive loads use only scoped files and preserve editable TeX-on
   await fs.writeFile(path.join(resumeRepoDir, 'resume.tex'), master('Taylor Example', 'Reviewed community reports.'));
   await fs.writeFile(path.join(legacyDirectory, 'v1.pdf'), '%PDF-1.4\nversion 1');
   await fs.writeFile(path.join(legacyDirectory, 'v1.tex'), 'Legacy source 1');
+  await fs.writeFile(path.join(legacyDirectory, 'v1.json'), JSON.stringify({
+    version: 1, companyName: 'City', jobTitle: 'Software Engineer', sourceUrl: 'https://city.example.test/jobs/1',
+  }));
   await fs.writeFile(path.join(legacyDirectory, 'v3.tex'), 'Legacy source 3 without PDF');
   await fs.writeFile(path.join(uneditableDirectory, 'resume.pdf'), '%PDF-1.4\nstandalone draft');
+  await fs.writeFile(path.join(uneditableDirectory, 'job.md'), '# Library — Analyst\n\n**Source:** https://library.example.test/post/5\n\n## Original Job Description\nAnalyze.');
   await fs.writeFile(path.join(editableDirectory, 'resume.tex'), 'Editable source without PDF');
+  await fs.writeFile(path.join(editableDirectory, 'metadata.json'), JSON.stringify({
+    folderSlug: 'community-coordinator', companyName: 'Community', jobTitle: 'Coordinator',
+    sourceUrl: 'https://community.example.test/apply',
+  }));
   const { server } = createCompanionServer({ config: { dataDir, resumeRepoDir, revisionsDir } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -268,6 +277,8 @@ test('read-only archive loads use only scoped files and preserve editable TeX-on
   assert.equal(latest.draft.readOnly, true);
   assert.equal(latest.draft.companyName, 'City');
   assert.equal(latest.draft.jobTitle, 'Software Engineer');
+  assert.equal(latest.draft.sourceUrl, 'https://city.example.test/jobs/1');
+  assert.equal(legacy.sourceUrl, 'https://city.example.test/jobs/1');
   assert.equal(latest.draft.hasPdf, false);
   assert.equal(latest.draft.downloadUrl, null);
   assert.equal(await get(latest.draft.texUrl), 'Legacy source 3 without PDF');
@@ -286,8 +297,10 @@ test('read-only archive loads use only scoped files and preserve editable TeX-on
   assert.equal(await get(previous.draft.activeTexUrl), 'Legacy source 3 without PDF');
 
   const uneditable = items.find(({ positionSlug }) => positionSlug === 'library-analyst');
+  assert.equal(uneditable.sourceUrl, 'https://library.example.test/post/5');
   const standalone = await load(uneditable.id);
   assert.equal(standalone.draft.readOnly, true);
+  assert.equal(standalone.draft.sourceUrl, 'https://library.example.test/post/5');
   assert.equal(standalone.draft.hasTex, false);
   assert.equal(await get(standalone.draft.downloadUrl), '%PDF-1.4\nstandalone draft');
   assert.ok(!JSON.stringify(standalone).includes(temp));
@@ -298,8 +311,18 @@ test('read-only archive loads use only scoped files and preserve editable TeX-on
   assert.match((await blockedRestore.json()).error, /read-only/);
 
   const editable = items.find(({ positionSlug }) => positionSlug === 'community-coordinator');
+  assert.equal(editable.sourceUrl, 'https://community.example.test/apply');
   const inlineTex = await load(editable.id, { version: 1 });
   assert.equal(inlineTex.draft.readOnly, false);
+  assert.equal(inlineTex.draft.sourceUrl, 'https://community.example.test/apply');
+  const quickViewRes = await fetch(`${base}/api/resumes/${editable.id}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: RESUME_EDITOR_ORIGIN },
+    body: '{}',
+  });
+  assert.equal(quickViewRes.status, 200);
+  const quickView = await quickViewRes.json();
+  assert.equal(quickView.draft.sourceUrl, 'https://community.example.test/apply');
   assert.equal(inlineTex.draft.masterUsed, 'resume.tex');
   assert.equal(inlineTex.draft.hasPdf, false);
   assert.equal(inlineTex.draft.hasTex, true);

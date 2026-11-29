@@ -51,6 +51,28 @@ function labelFromSlug(slug) {
   return slug.split('-').filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
 }
 
+export function safeHttpUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
+export function displayUrlHost(value) {
+  const safe = safeHttpUrl(value);
+  if (!safe) return '';
+  try {
+    return new URL(safe).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
 export function groupResumePositions(items) {
   const entries = items.filter((item) => ARCHIVE_KINDS.has(item?.kind) && typeof item.id === 'string' && item.id)
     .map(archiveEntry);
@@ -76,8 +98,9 @@ export function groupResumePositions(items) {
     const { item, companyName, jobTitle, slug } = representative;
     const label = [companyName, jobTitle].filter(Boolean).join(' · ');
     const name = label || labelFromSlug(slug) || filename(item) || 'Archived resume';
+    const sourceUrl = members.map((entry) => safeHttpUrl(entry.item.sourceUrl)).find(Boolean) || '';
     return {
-      key, name, companyName, jobTitle,
+      key, name, companyName, jobTitle, sourceUrl,
       updatedAt: members[0].item.updatedAt || '',
       archives: members.map((entry) => entry.item),
     };
@@ -89,7 +112,7 @@ export function filterResumePositions(groups, query = '', sort = 'newest') {
   const words = normalized(query).split(' ').filter(Boolean);
   const matches = groups.filter((group) => {
     if (!words.length) return true;
-    const archiveNames = group.archives.flatMap((item) => [item.companyName, item.jobTitle, filename(item)]);
+    const archiveNames = group.archives.flatMap((item) => [item.companyName, item.jobTitle, filename(item), safeHttpUrl(item.sourceUrl)]);
     const searchText = [group.companyName, group.jobTitle, group.name, ...archiveNames].map(normalized).join(' ');
     return words.every((word) => searchText.includes(word));
   });

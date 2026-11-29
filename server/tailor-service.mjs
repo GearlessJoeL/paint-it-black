@@ -211,6 +211,26 @@ function assertValidLatexSkeleton(tex) {
   }
 }
 
+function safeHttpUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractSourceUrlFromJobMd(jobMd) {
+  const text = String(jobMd || '');
+  const idx = text.indexOf('## Original Job Description');
+  const header = idx === -1 ? text : text.slice(0, idx);
+  const match = /^\*\*Source:\*\*[ \t]*([^\r\n]+)/mu.exec(header);
+  return match ? safeHttpUrl(match[1]) : '';
+}
+
 function extractJdFromJobMd(jobMd) {
   const text = String(jobMd || '');
   const marker = '## Original Job Description';
@@ -323,6 +343,7 @@ export class TailorService {
       missingKeywords: Array.isArray(meta.missingKeywords) ? meta.missingKeywords : [],
       changeSummary: Array.isArray(meta.changeSummary) ? meta.changeSummary : [],
       ...(Array.isArray(meta.editOutcomes) && { editOutcomes: meta.editOutcomes }),
+      ...(safeHttpUrl(meta.sourceUrl) && { sourceUrl: safeHttpUrl(meta.sourceUrl) }),
       experience: meta.experience || null,
     };
 
@@ -454,7 +475,7 @@ export class TailorService {
       masterUsed: meta?.masterUsed || 'resume.tex',
       companyName: meta?.companyName || folderSlug.split('-')[0] || folderSlug,
       jobTitle: meta?.jobTitle || folderSlug.split('-').slice(1).join(' ') || 'Role',
-      sourceUrl: meta?.sourceUrl || '',
+      sourceUrl: safeHttpUrl(meta?.sourceUrl) || extractSourceUrlFromJobMd(jobMd),
       folderSlug,
       hasPdf: Boolean(resolvedPdf),
       hasTex: Boolean(texStat?.isFile()),
@@ -519,7 +540,7 @@ export class TailorService {
       const revisionMeta = {
         createdAt: updatedAt, mode: 'manual', pageCount: logSummary.pageCount,
         overfullHboxCount: logSummary.overfullHbox?.length || 0,
-        pdfFilename, changeSummary, experience,
+        pdfFilename, changeSummary, experience, sourceUrl: original.sourceUrl,
       };
       snapshot = await this.#saveRevisionSnapshot({
         folderSlug, texContent: latex, pdfBytes: pdf, minimumVersion: base.version + 1, meta: revisionMeta,
@@ -1091,6 +1112,7 @@ export class TailorService {
         changeSummary: payload.changeSummary,
         experience,
         impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : [],
+        sourceUrl: input.sourceUrl || '',
       },
     });
 
@@ -1308,6 +1330,7 @@ export class TailorService {
             missingKeywords: existingMeta.missingKeywords || [],
             changeSummary: existingMeta.changeSummary || [],
             experience: experienceProvenance(previousExperience.usage),
+            sourceUrl: existingMeta.sourceUrl || '',
           },
         });
       }
@@ -1364,6 +1387,7 @@ export class TailorService {
         changeSummary: payload.changeSummary || [],
         experience,
         impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : existingMeta.impactGaps || [],
+        sourceUrl: existingMeta.sourceUrl || '',
       },
     });
 
@@ -1919,6 +1943,7 @@ export class TailorService {
               changeSummary: existingMeta.changeSummary || [],
               editOutcomes: existingMeta.editOutcomes,
               experience: experienceProvenance(previousExperience.usage),
+              sourceUrl,
             },
           });
         }
@@ -2008,6 +2033,7 @@ export class TailorService {
             changeSummary: payload.changeSummary || [],
             editOutcomes: plan?.outcomes,
             experience,
+            sourceUrl,
           },
         });
 
@@ -2622,6 +2648,7 @@ export class TailorService {
                 changeSummary: existingMeta.changeSummary || [],
                 editOutcomes: existingMeta.editOutcomes,
                 experience: experienceProvenance(previousExperience.usage),
+                sourceUrl: entry.sourceUrl,
               },
             });
           }
@@ -2676,6 +2703,7 @@ export class TailorService {
             changeSummary,
             editOutcomes: appliedOutcomes,
             experience: receipt.experience || null,
+            sourceUrl: entry.sourceUrl,
           },
         });
         const resultRecord = {

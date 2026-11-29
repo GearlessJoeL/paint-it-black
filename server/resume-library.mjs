@@ -68,6 +68,18 @@ function displayText(value) {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 240) : '';
 }
 
+function safeHttpUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
 function dateOr(value, fallback) {
   if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return new Date(value).toISOString();
   return fallback;
@@ -115,20 +127,31 @@ async function readJobHeadline(file) {
   if (!file || file.size > 2 * 1024 * 1024) return {};
   const contents = await fs.readFile(file.path, 'utf8').catch(() => '');
   const heading = /^\uFEFF?# ([^\r\n]+?) — ([^\r\n]+)\r?(?:\n|$)/u.exec(contents);
-  return heading ? { companyName: heading[1], jobTitle: heading[2] } : {};
+  const idx = contents.indexOf('## Original Job Description');
+  const header = idx === -1 ? contents : contents.slice(0, idx);
+  const source = /^\*\*Source:\*\*[ \t]*([^\r\n]+)/mu.exec(header);
+  const sourceUrl = source ? safeHttpUrl(source[1]) : '';
+  return {
+    ...(heading ? { companyName: heading[1], jobTitle: heading[2] } : {}),
+    ...(sourceUrl ? { sourceUrl } : {}),
+  };
 }
 
 async function readPositionSnapshot(versions, positionSlug) {
   let partial = {};
+  let sourceUrl = '';
   for (const { files, version } of versions.toReversed()) {
     const metadata = await readMetadata(files.json);
     if ((metadata.version !== undefined && metadata.version !== version) ||
         (metadata.folderSlug !== undefined && metadata.folderSlug !== positionSlug)) continue;
-    if (displayText(metadata.companyName) && displayText(metadata.jobTitle)) return metadata;
+    if (!sourceUrl) sourceUrl = safeHttpUrl(metadata.sourceUrl);
+    if (displayText(metadata.companyName) && displayText(metadata.jobTitle)) {
+      return { ...metadata, ...(sourceUrl ? { sourceUrl } : {}) };
+    }
     if (!partial.companyName && !partial.jobTitle &&
         (displayText(metadata.companyName) || displayText(metadata.jobTitle))) partial = metadata;
   }
-  return partial;
+  return sourceUrl ? { ...partial, sourceUrl } : partial;
 }
 
 async function looseFiles(workspace, blockedRoots) {
@@ -190,9 +213,9 @@ async function optionalRevisionDirectories(config, folderSlug, workspaces) {
 
 function publicItem(item) {
   const { id, kind, name, filename, companyName, jobTitle, workspaceLabel, updatedAt, active,
-    canLoad, canDelete, files, versions, activeVersion, positionSlug, positionKey } = item;
+    canLoad, canDelete, files, versions, activeVersion, positionSlug, positionKey, sourceUrl } = item;
   return { id, kind, name, filename, companyName, jobTitle, workspaceLabel, updatedAt, active, canLoad, canDelete,
-    positionSlug, positionKey,
+    positionSlug, positionKey, sourceUrl: sourceUrl || '',
     hasPdf: Boolean(files.pdf), hasTex: Boolean(files.tex),
     versions: versions.map(({ version, files: row }) => ({ version, hasPdf: Boolean(row.pdf), hasTex: Boolean(row.tex) })),
     activeVersion,
@@ -273,10 +296,19 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
       .sort((a, b) => a.version - b.version);
     const source = metadata.folderSlug === undefined || metadata.folderSlug === folderSlug ? metadata : {};
     const positionSources = [source];
-    if (!displayText(source.companyName) || !displayText(source.jobTitle)) {
-      positionSources.push(await readJobHeadline(assets.find(({ filename }) => filename === 'job.md')));
-      if (!positionSources.some(({ companyName, jobTitle }) => displayText(companyName) && displayText(jobTitle))) {
-        positionSources.push(await readPositionSnapshot(versions, folderSlug));
+    let sourceUrl = safeHttpUrl(source.sourceUrl);
+    if (!displayText(source.companyName) || !displayText(source.jobTitle) || !sourceUrl) {
+      const jobInfo = await readJobHeadline(assets.find(({ filename }) => filename === 'job.md'));
+      if (!sourceUrl) sourceUrl = safeHttpUrl(jobInfo.sourceUrl);
+      if (!displayText(source.companyName) || !displayText(source.jobTitle)) {
+        positionSources.push(jobInfo);
+      }
+      if (!positionSources.some(({ companyName, jobTitle }) => displayText(companyName) && displayText(jobTitle)) || !sourceUrl) {
+        const snapshotInfo = await readPositionSnapshot(versions, folderSlug);
+        if (!sourceUrl) sourceUrl = safeHttpUrl(snapshotInfo.sourceUrl);
+        if (!positionSources.some(({ companyName, jobTitle }) => displayText(companyName) && displayText(jobTitle))) {
+          positionSources.push(snapshotInfo);
+        }
       }
     }
     const position = archivePosition(folderSlug, positionSources);
@@ -288,7 +320,7 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
       id: resumeItemId('draft', workspace, folderSlug), kind: 'draft', workspace, folderSlug, files,
       assets: [...assets, ...scoped.assets, ...legacy.assets],
       name: `${position.companyName} · ${position.jobTitle}`,
-      filename: pdf?.filename || tex.filename, ...position, workspaceLabel: label,
+      filename: pdf?.filename || tex.filename, ...position, sourceUrl, workspaceLabel: label,
       updatedAt: dateOr(metadata.updatedAt, dateOr(metadata.createdAt, latestDate(assets))),
       active: false, canLoad: Boolean(tex && masterFilename), canDelete: true, masterFilename, versions,
       activeVersion: Number.isSafeInteger(metadata.activeVersion) && metadata.activeVersion > 0 ? metadata.activeVersion : versions.at(-1)?.version,
@@ -349,11 +381,12 @@ export class ResumeLibrary {
         tex: versions.findLast((version) => version.files.tex)?.files.tex,
       };
       const filename = `resume-${entry.name}${files.pdf ? '.pdf' : '.tex'}`;
-      const position = archivePosition(entry.name, [await readPositionSnapshot(versions, entry.name)]);
+      const snapshot = await readPositionSnapshot(versions, entry.name);
+      const position = archivePosition(entry.name, [snapshot]);
       items.push({
         id: resumeItemId('legacy', revisionsRoot, entry.name),
         kind: 'legacy', name: `${position.companyName} · ${position.jobTitle}`, filename, files, versions,
-        ...position, legacyDirectory: directory,
+        ...position, sourceUrl: safeHttpUrl(snapshot.sourceUrl), legacyDirectory: directory,
         updatedAt: latestDate(assets), active: false, canLoad: false, canDelete: true,
         activeVersion: latest.version, workspaceLabel: 'Unlinked revisions',
       });

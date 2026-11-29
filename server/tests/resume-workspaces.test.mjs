@@ -126,6 +126,8 @@ test('verified legacy snapshots remain read-only until an edit and keep numberin
   assert.deepEqual(firstGeneration.revisions.map(({ version }) => version), [1, 2, 3]);
   assert.equal(await fs.readFile(path.join(originalDirectories.legacyDir, 'v1.pdf'), 'utf8'), 'first PDF');
   assert.match(await fs.readFile(path.join(originalDirectories.scopedDir, 'v3.tex'), 'utf8'), /Professional Experience/);
+  const v3Meta = JSON.parse(await fs.readFile(path.join(originalDirectories.scopedDir, 'v3.json'), 'utf8'));
+  assert.equal(v3Meta.sourceUrl, 'https://example.test/posting');
 
   const other = service(second);
   const secondGeneration = await other.runTailorJob(input);
@@ -199,4 +201,15 @@ test('a local draft with TeX but no PDF can be reopened for editing', async (t) 
   assert.equal(details.texPath, path.join(directory, 'resume.tex'));
   assert.equal(details.sourceUrl, 'https://example.test/posting');
   assert.equal(details.jobDescription, 'Example posting.');
+});
+
+test('getTailoredDetails falls back to Source in job.md when metadata.json omits sourceUrl', async (t) => {
+  const { first, service } = await fixture(t);
+  const directory = await draft(first, { sourceUrl: '' });
+  await fs.writeFile(
+    path.join(directory, 'job.md'),
+    '# Example — Engineer\n\n**Source:** https://jobs.example.test/opening/7\n\n## Original Job Description\nExample posting.',
+  );
+  const details = await service().getTailoredDetails(SLUG);
+  assert.equal(details.sourceUrl, 'https://jobs.example.test/opening/7');
 });

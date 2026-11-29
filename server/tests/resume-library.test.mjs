@@ -346,3 +346,41 @@ test('a raw resume in the first-run inbox must be imported before becoming a mas
   config.resumeLibraryRoots = [inbox];
   assert.equal((await library.lookup(rawId)).kind, 'master');
 });
+
+test('exposes sanitized sourceUrl from metadata, job.md fallback, and legacy snapshots', async (t) => {
+  const { config, library } = await fixture(t);
+  await writeFiles(path.join(config.resumeRepoDir, 'tailored', 'meta-job'), {
+    'resume.pdf': 'PDF',
+    'metadata.json': JSON.stringify({
+      folderSlug: 'meta-job', companyName: 'MetaCorp', jobTitle: 'SWE',
+      sourceUrl: 'https://careers.metacorp.test/jobs/42?utm=1',
+    }),
+  });
+  await writeFiles(path.join(config.resumeRepoDir, 'tailored', 'jobmd-fallback'), {
+    'resume.pdf': 'PDF',
+    'metadata.json': JSON.stringify({
+      folderSlug: 'jobmd-fallback', companyName: 'FallbackCo', jobTitle: 'Dev',
+      sourceUrl: 'javascript:alert(1)',
+    }),
+    'job.md': '# FallbackCo — Dev\n\n**Source:** https://jobs.fallback.test/role/9\n\n## Original Job Description\n**Source:** https://ignored.test/\nDetails.',
+  });
+  await writeFiles(path.join(config.resumeRepoDir, 'tailored', 'unsafe-url'), {
+    'resume.pdf': 'PDF',
+    'metadata.json': JSON.stringify({
+      folderSlug: 'unsafe-url', companyName: 'UnsafeCo', jobTitle: 'Dev',
+      sourceUrl: 'file:///etc/passwd',
+    }),
+  });
+  const legacyDir = path.join(config.revisionsDir, 'legacy-role');
+  await snapshot(legacyDir, 'Legacy', 1);
+  await fs.writeFile(path.join(legacyDir, 'v1.json'), JSON.stringify({
+    version: 1, companyName: 'LegacyCo', jobTitle: 'Role', sourceUrl: 'https://legacy.test/post/1',
+  }));
+
+  const { items } = await library.list();
+  const bySlug = (slug) => items.find(({ positionSlug }) => positionSlug === slug);
+  assert.equal(bySlug('meta-job').sourceUrl, 'https://careers.metacorp.test/jobs/42?utm=1');
+  assert.equal(bySlug('jobmd-fallback').sourceUrl, 'https://jobs.fallback.test/role/9');
+  assert.equal(bySlug('unsafe-url').sourceUrl, '');
+  assert.equal(bySlug('legacy-role').sourceUrl, 'https://legacy.test/post/1');
+});

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterResumePositions, groupResumePositions } from '../../extension/sidepanel/resume-positions.js';
+import {
+  displayUrlHost,
+  filterResumePositions,
+  groupResumePositions,
+  safeHttpUrl,
+} from '../../extension/sidepanel/resume-positions.js';
 
 function archive(id, overrides = {}) {
   return Object.freeze({ id, kind: 'draft', updatedAt: '2026-11-20T12:00:00Z', ...overrides });
@@ -92,4 +97,36 @@ test('search combines case-insensitive terms and sorts groups without changing t
   assert.deepEqual(ids(filterResumePositions(groups, '', 'name')), ['one', 'two', 'unknown', 'three']);
   assert.deepEqual(ids(filterResumePositions(groups, '', 'name-desc')), ['three', 'unknown', 'two', 'one']);
   assert.deepEqual(ids(groups), ['three', 'one', 'two', 'unknown']);
+});
+
+test('validates safe HTTP(S) URLs, formats hostnames, and carries/searches sourceUrl on grouped positions', () => {
+  assert.equal(safeHttpUrl('  https://www.jobs.example.com/role/1  '), 'https://www.jobs.example.com/role/1');
+  assert.equal(safeHttpUrl('http://localhost:3000/job'), 'http://localhost:3000/job');
+  assert.equal(safeHttpUrl('javascript:alert(1)'), '');
+  assert.equal(safeHttpUrl('file:///etc/passwd'), '');
+  assert.equal(safeHttpUrl('chrome://settings'), '');
+  assert.equal(safeHttpUrl('not a url'), '');
+
+  assert.equal(displayUrlHost('https://www.jobs.citi.com/job/123'), 'jobs.citi.com');
+  assert.equal(displayUrlHost('https://boards.greenhouse.io/acme/jobs/1'), 'boards.greenhouse.io');
+  assert.equal(displayUrlHost('javascript:alert(1)'), '');
+
+  const groups = groupResumePositions([
+    archive('unsafe', {
+      companyName: 'Acme', jobTitle: 'Software Engineer', positionKey: 'acme:se',
+      sourceUrl: 'javascript:alert(1)', updatedAt: '2026-11-25T12:00:00Z',
+    }),
+    archive('older', {
+      companyName: 'Acme', jobTitle: 'Software Engineer', positionKey: 'acme:se',
+      sourceUrl: 'https://boards.greenhouse.io/acme/jobs/42', updatedAt: '2026-11-20T12:00:00Z',
+    }),
+    archive('other', {
+      companyName: 'Beta', jobTitle: 'Designer', positionKey: 'beta:designer',
+      sourceUrl: 'https://jobs.lever.co/beta/99', updatedAt: '2026-11-19T12:00:00Z',
+    }),
+  ]);
+
+  assert.equal(groups.find(({ key }) => key === 'position:acme:se').sourceUrl, 'https://boards.greenhouse.io/acme/jobs/42');
+  assert.deepEqual(filterResumePositions(groups, 'greenhouse').map(({ key }) => key), ['position:acme:se']);
+  assert.deepEqual(filterResumePositions(groups, 'lever.co').map(({ key }) => key), ['position:beta:designer']);
 });
