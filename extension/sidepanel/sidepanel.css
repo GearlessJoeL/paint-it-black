@@ -391,6 +391,99 @@
     background-color: var(--bg-canvas);
   }
 
+  .chat-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 12px;
+    border-block-end: 1px solid var(--border-color);
+    background-color: var(--bg-surface);
+    flex-shrink: 0;
+
+    &[hidden] {
+      display: none;
+    }
+  }
+
+  .chat-toolbar-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    letter-spacing: 0.01em;
+  }
+
+  .chat-clear-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-block-size: 24px;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    --interest-delay-start: 0.25s;
+    interest-delay-start: var(--interest-delay-start);
+    --interest-delay-end: 0.1s;
+    interest-delay-end: var(--interest-delay-end);
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+
+    &:hover:not(:disabled) {
+      background-color: var(--danger-bg);
+      color: var(--danger-fg);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+
+  .hint-tooltip[popover] {
+    max-inline-size: 220px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    line-height: 1.4;
+    box-shadow: var(--shadow-md, 0 4px 12px rgb(0 0 0 / 0.14));
+  }
+
+  @supports (position-area: block-end) {
+    .hint-tooltip[popover] {
+      inset: auto;
+      margin: 0;
+      margin-block-start: 6px;
+      position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+  }
+
+  .chat-undo-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-subtle);
+    font-size: 12px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .chat-undo-btn {
+    min-block-size: 24px;
+    flex-shrink: 0;
+  }
+
   .chat-messages {
     flex: 1;
     min-block-size: 0;
@@ -1071,24 +1164,6 @@
       background-color: var(--bg-subtle);
       border-color: var(--border-color);
       color: var(--text-primary);
-    }
-  }
-
-  .meta-link {
-    margin-inline-start: auto;
-    border: 0;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    padding: 2px 4px;
-    border-radius: var(--radius-xs);
-    transition: color 120ms ease, background-color 120ms ease;
-
-    &:hover {
-      color: var(--text-primary);
-      background-color: var(--bg-subtle);
     }
   }
 
