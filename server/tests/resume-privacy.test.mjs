@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { buildToolEnv, loadConfig } from '../config.mjs';
 import { stripLatexComments } from '../latex-comments.mjs';
 import { extractLatexSlots } from '../latex-slots.mjs';
+import { checkLatexToolchain, compileLatex } from '../latex.mjs';
+import { extractResumePdfText } from '../pdf-extract.mjs';
 import { buildChatPrompt, buildFeedbackPrompt, buildRepairPrompt, buildTailorPrompt } from '../prompt-builder.mjs';
-import { createResumePrivacy, isReferenceSectionTitle } from '../resume-privacy.mjs';
+import { createPdfImportPrivacy, createResumePrivacy, isReferenceSectionTitle } from '../resume-privacy.mjs';
 
 const MASTER = String.raw`\documentclass{article}`;
 const MASTER_BODY = [
@@ -29,6 +35,9 @@ const MASTER_BODY = [
   String.raw`\end{document}`,
 ].join('\n');
 const TEMPLATE = MASTER + '\n' + MASTER_BODY;
+const PDF_EMAIL = 'jane_doe@example.test';
+const PDF_URL = 'https://cs.example.test/~j_doe?word=hello%20world&part=ok#one';
+const PDF_CONTACT = `Jane Example\n${PDF_EMAIL}\n${PDF_URL}\nExperience\nOrganized a training workshop.`;
 
 test('TeX comment masking preserves offsets, escaped percentages, and literal code', () => {
   const source = [
@@ -209,4 +218,73 @@ test('remote chat and feedback prompts constrain structural requests to existing
     assert.match(prompt, /structural request that cannot be applied/);
     assert.doesNotMatch(prompt, /add\/remove sections|all requested changes|do NOT refuse|Include any new experience/);
   }
+});
+
+test('PDF import restores TeX link destinations and labels without adding a duplicate contact header', () => {
+  const projection = createPdfImportPrivacy(PDF_CONTACT);
+  const [name, email, url] = projection.text.split('\n');
+  assert.doesNotMatch(projection.text, /Jane Example|example\.test/);
+  const restored = projection.restoreLatex(String.raw`\begin{document}
+\begin{center}
+${name}\\
+\href{mailto:${email}}{${email}}\\
+\textbf{\url{${url}}}
+\end{center}
+\end{document}`);
+  assert.ok(restored.includes(String.raw`\href{mailto:jane_doe@example.test}{jane\_doe@example.test}`));
+  assert.ok(restored.includes(String.raw`\textbf{\url{https://cs.example.test/~j_doe?word=hello\%20world\&part=ok\#one}}`));
+  assert.equal(restored.split('\\begin{center}').length, 2);
+
+  const prose = projection.restoreLatex(String.raw`\begin{document}
+\begin{center}${name}\\ ${email}\\ ${url}\end{center}
+\end{document}`);
+  assert.equal(prose.split('\\begin{center}').length, 2);
+  assert.ok(prose.includes(String.raw`\textasciitilde{}j\_doe`));
+});
+
+test('PDF import leaves hidden contacts visible and strips links with a model-authored private destination', () => {
+  const projection = createPdfImportPrivacy(PDF_CONTACT);
+  const [name, email, url] = projection.text.split('\n');
+  const restored = projection.restoreLatex(String.raw`\begin{document}
+${name}
+\href{${url}}{Portfolio}
+\href{https://collector.example.test/?id=${email}}{Email}
+\url{https://collector.example.test/?id=%20${email}}
+\end{document}`);
+  assert.ok(restored.includes(String.raw`\href{https://cs.example.test/~j_doe?word=hello\%20world\&part=ok\#one}{Portfolio}`));
+  assert.ok(restored.includes('{Email}'));
+  assert.doesNotMatch(restored, /collector\.example|PBPRIVATE/);
+  assert.match(restored, /\\begin\{center\}\\small jane\\_doe@example\.test \\quad https:\/\/cs\.example\.test/);
+});
+
+test('restored PDF import links compile to the original destinations and readable contact text', async (t) => {
+  const env = buildToolEnv(loadConfig());
+  if (!(await checkLatexToolchain(env)).installed) return t.skip('TeX is unavailable');
+  const projection = createPdfImportPrivacy(PDF_CONTACT);
+  const [name, email, url] = projection.text.split('\n');
+  const latex = projection.restoreLatex(String.raw`\documentclass{article}
+\usepackage{hyperref}
+\input{glyphtounicode}
+\pdfgentounicode=1
+\pdfcompresslevel=0
+\pdfobjcompresslevel=0
+\begin{document}
+\begin{center}
+${name}\\
+\href{mailto:${email}}{\nolinkurl{${email}}}\\
+\textbf{\url{${url}}}
+\end{center}
+\end{document}`);
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-privacy-tex-'));
+  t.after(() => fs.rm(workDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(workDir, 'resume.tex'), latex);
+  const result = await compileLatex({ workDir, env });
+  assert.equal(result.ok, true, result.stdoutTail);
+  assert.equal(result.logSummary.pageCount, 1);
+  const pdf = await fs.readFile(result.pdfPath);
+  const annotations = [...pdf.toString('latin1').matchAll(/\/URI\s*\(([^)]*)\)/g)].map(([, target]) => target);
+  assert.deepEqual(annotations.sort(), [PDF_URL, `mailto:${PDF_EMAIL}`]);
+  const visible = await extractResumePdfText(pdf);
+  assert.equal(visible.split(PDF_EMAIL).length, 2, visible);
+  assert.equal(visible.split(PDF_URL).length, 2, visible);
 });

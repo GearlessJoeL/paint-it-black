@@ -1262,12 +1262,24 @@ async function reconnectLocalClients({ silent = false } = {}) {
   }
 }
 
+function candidateNeedsPageTarget(draft) {
+  return draft?.candidate?.mode === 'manual' && draft.candidate.pageCount > (draft.pageTarget ?? 1);
+}
+
+function canSaveCandidatePdf(draft, version) {
+  return Boolean(draft?.candidate && !draft.candidate.conflict && !candidateNeedsPageTarget(draft) &&
+    version === activeDraftVersion(draft));
+}
+
 function renderActiveDraftStrip() {
   const result = state.lastResult;
   const candidate = result?.candidate;
+  const needsPageTarget = candidateNeedsPageTarget(result);
   els.candidateStrip.hidden = !candidate;
-  els.candidateLabel.textContent = candidate?.conflict ? 'Draft changed. Review before applying.' : 'Changes ready for review';
-  els.btnApplyCandidate.hidden = candidate?.mode === 'manual' && candidate.pageCount > (result.pageTarget ?? 1);
+  els.candidateLabel.textContent = 'Changes ready for review';
+  if (candidate?.conflict) els.candidateLabel.textContent = 'Draft changed. Review before applying.';
+  else if (needsPageTarget) els.candidateLabel.textContent = 'Choose a page target in Preview.';
+  els.btnApplyCandidate.hidden = needsPageTarget;
   els.btnApplyCandidate.disabled = Boolean(candidate?.conflict || state.mutatingCandidate || state.activeAbortController);
   els.btnDiscardCandidate.disabled = Boolean(state.mutatingCandidate || state.activeAbortController);
   if (!result) {
@@ -1286,7 +1298,12 @@ function renderActiveDraftStrip() {
   }
   const { pdf, tex } = draftViewAssets(result, state.viewingVersion);
   els.btnOpenPreview.hidden = !pdf && !tex;
-  els.btnSavePdf.hidden = !pdf;
+  const savesCandidate = canSaveCandidatePdf(result, state.viewingVersion);
+  els.btnSavePdf.hidden = !pdf && !savesCandidate;
+  els.btnSavePdf.disabled = state.mutatingCandidate || (savesCandidate && Boolean(state.activeAbortController));
+  els.btnSavePdf.textContent = 'Save PDF';
+  if (savesCandidate) els.btnSavePdf.textContent = 'Save & Download PDF';
+  else if (candidate) els.btnSavePdf.textContent = `Save v${state.viewingVersion} PDF`;
   els.btnGenerate.textContent = 'Regenerate Fresh';
   els.draftStrip.hidden = false;
   const viewedRevision = revisions.find(({ version }) => version === state.viewingVersion);
@@ -1376,27 +1393,48 @@ async function changePageTarget() {
   }
 }
 
-async function changeCandidate(action) {
+async function changeCandidate(action, { download = false } = {}) {
   const draft = state.lastResult;
   const candidate = draft?.candidate;
   if (!candidate || state.mutatingCandidate || state.activeAbortController) return;
+  if (action === 'apply' && (candidate.conflict || candidateNeedsPageTarget(draft))) return;
   const serverUrl = currentResumeServerUrl();
   const token = state.sessionToken;
+  const isCurrentDraft = () => token === state.sessionToken &&
+    serverUrl === currentResumeServerUrl() && sameDraftIdentity(draft, state.lastResult);
   state.mutatingCandidate = true;
   renderActiveDraftStrip();
   try {
     const result = await candidateAction(serverUrl, draft.resumeId, action, { candidateId: candidate.id });
-    if (token !== state.sessionToken || !sameDraftIdentity(draft, state.lastResult)) return;
-    if (action === 'apply') {
-      await applyDraftResult(result.draft, serverUrl, { mySessionToken: token, intent: 'edit' });
-    } else {
+    if (action === 'discard') {
+      if (!isCurrentDraft()) return;
       state.lastResult = { ...state.lastResult, candidate: null };
       await persistActiveSession();
       await publishPreviewSession({ result: state.lastResult, status: 'ready' });
+      return;
+    }
+
+    const { revision } = result;
+    if (!sameDraftIdentity(draft, result.draft) || !Number.isSafeInteger(revision?.version) || revision.version < 1) {
+      throw new Error('Could not verify the saved revision. Open Preview to check the draft.');
+    }
+    const url = `${serverUrl}${resumeFilePath(draft.resumeId, 'pdf', revision.version)}`;
+    const filename = revision.pdfFilename || result.draft.pdfFilename;
+    const folder = await autoExportPdf(url, filename, { notifyFailure: !download });
+    if (download && folder?.saved) {
+      showToast(`Saved ${folder.filename} to "${folder.folderName}".`, 'success');
+    } else if (download) {
+      await triggerSaveAsDialog(url, filename, `Saved revision v${revision.version}. Could not download the PDF.`);
+    }
+
+    if (isCurrentDraft()) {
+      await applyDraftResult({ ...result.draft, candidate: result.candidate }, serverUrl, {
+        mySessionToken: token, intent: 'edit', exportToFolder: false,
+      });
     }
   } catch (error) {
     showToast(error.message, 'error');
-    void refreshActiveResume();
+    if (isCurrentDraft()) void refreshActiveResume();
   } finally {
     state.mutatingCandidate = false;
     renderActiveDraftStrip();
@@ -1734,6 +1772,7 @@ async function showReviewRequestError(msg, response, data, feedback) {
 async function applyDraftResult(donePayload, baseUrl, {
   mySessionToken = state.sessionToken,
   intent = 'edit',
+  exportToFolder = intent === 'edit' || (intent === 'generate' && activeDraftVersion(donePayload) === 1),
   existingMessage = null,
   remainingConfirmToken = '',
   remainingOverflowEditable = false,
@@ -1759,9 +1798,9 @@ async function applyDraftResult(donePayload, baseUrl, {
   updateJobDisplay();
   renderActiveDraftStrip();
 
-  const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, activeDraftVersion(donePayload))}`;
-  const folderExport = intent === 'generate' && activeDraftVersion(donePayload) === 1
-    ? await autoExportDraft(baseUrl, donePayload, 1) : null;
+  const version = activeDraftVersion(donePayload);
+  const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, version)}`;
+  const folderExport = exportToFolder ? await autoExportDraft(baseUrl, donePayload, version) : null;
 
   if (state.sessionToken !== mySessionToken) return;
 
@@ -2617,12 +2656,12 @@ function setBusy(busy) {
   els.editorContextNote.hidden = !restriction;
 }
 
-async function triggerSaveAsDialog(url, filename) {
+async function triggerSaveAsDialog(url, filename, failureMessage = 'Could not save the PDF.') {
   try {
     const pdf = await fetchPdf(new URL(url).origin, url);
     await savePdfAs(pdf, filename);
   } catch (error) {
-    showToast(`Save PDF: ${error.message}`, 'error');
+    showToast(`${failureMessage} ${error.message}`, 'error');
     return false;
   }
   return true;
@@ -2649,7 +2688,12 @@ async function savePdfToSelectedFolder(downloadUrl, filename, { interactive = fa
   return { saved: true, ...file };
 }
 
-async function autoExportDraft(serverUrl, draft, version) {
+function autoExportDraft(serverUrl, draft, version) {
+  const path = draft.resumeId ? resumeFilePath(draft.resumeId, 'pdf', version) : draftPdfPath(draft, version);
+  return autoExportPdf(`${serverUrl}${path}`, draft.pdfFilename);
+}
+
+async function autoExportPdf(url, filename, { notifyFailure = true } = {}) {
   if (!state.folder?.handle && isFolderPickerSupported()) {
     const seq = state.folderSeq;
     const folder = await getSavedFolder();
@@ -2660,11 +2704,11 @@ async function autoExportDraft(serverUrl, draft, version) {
   }
   if (!state.folder?.handle) return null;
   try {
-    const saved = await savePdfToSelectedFolder(`${serverUrl}${draftPdfPath(draft, version)}`, draft.pdfFilename);
-    if (!saved.saved) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
+    const saved = await savePdfToSelectedFolder(url, filename);
+    if (!saved.saved && notifyFailure) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
     return saved;
   } catch {
-    showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
+    if (notifyFailure) showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
     return { saved: false };
   }
 }
@@ -2687,7 +2731,16 @@ async function saveCurrentPdf(result = state.lastResult, version = state.viewing
   await triggerSaveAsDialog(url, result.pdfFilename);
 }
 
-async function openPreviewFromGesture() {
+async function saveDraftPdf() {
+  if (state.mutatingCandidate) return;
+  if (canSaveCandidatePdf(state.lastResult, state.viewingVersion)) {
+    await changeCandidate('apply', { download: true });
+    return;
+  }
+  await saveCurrentPdf();
+}
+
+async function openPreviewFromGesture(version = state.viewingVersion) {
   if (!chrome.runtime?.id) {
     showToast('Extension reloaded — close and reopen the side panel.', 'error');
     return;
@@ -2696,12 +2749,12 @@ async function openPreviewFromGesture() {
     showToast('Generate a resume or load one from Resumes first.', 'info');
     return;
   }
-  const { pdf, tex } = draftViewAssets(state.lastResult, state.viewingVersion);
+  const { pdf, tex } = draftViewAssets(state.lastResult, version);
   if (!pdf && !tex) return;
   try {
     const res = await publishPreviewSession({
       result: state.lastResult,
-      viewingVersion: state.viewingVersion,
+      viewingVersion: version,
       status: 'ready',
       openWindow: true,
       focusWindow: true,
@@ -3448,14 +3501,23 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
       return;
     }
     if (!isTrackableWebUrl(tab.url)) {
-      parkJobCapture(tabId, 'This tab cannot be read. Paste a job description to start.');
+      const hint = 'This tab cannot be read. Paste a job description to start.';
+      parkJobCapture(tabId, hint);
+      if (explicit) showToast(hint);
       return;
     }
     if (tab.pendingUrl && tab.pendingUrl !== tab.url) return;
     const canRead = await canReadJobTab(tab);
     if (!isCurrent()) return;
     if (!canRead) {
-      parkJobCapture(tabId);
+      let setting = '';
+      if (jobBoardPattern(tab.url)) setting = 'Allow job boards';
+      else if (customCareersSite(tab.url)) setting = 'Allow this site';
+      const hint = setting
+        ? `Click the Paint It Black toolbar icon, paste the description, or open Settings and choose ${setting}.`
+        : 'Click the Paint It Black toolbar icon on the job tab, or paste the description.';
+      parkJobCapture(tabId, hint);
+      if (explicit) showToast(`Page access is needed. ${hint}`);
       return;
     }
     const extracted = await extractTabFields(tabId);
@@ -3477,7 +3539,9 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
     }
     await showJobSession(extracted, tab, { isCurrent });
   } catch {
-    if (isCurrent()) parkJobCapture(tabId);
+    if (!isCurrent()) return;
+    parkJobCapture(tabId);
+    if (explicit) showToast('Could not read this tab. Use the Paint It Black toolbar icon or paste the description.');
   }
 }
 
@@ -3567,7 +3631,9 @@ function wireEvents() {
   els.draftPageBadge.addEventListener('change', changePageTarget);
   els.btnSwitchRun.addEventListener('click', () => { void switchToRun(); });
   els.btnStopRun.addEventListener('click', () => { void stopActiveRun(); });
-  els.btnPreviewCandidate.addEventListener('click', () => { void openPreviewFromGesture(); });
+  els.btnPreviewCandidate.addEventListener('click', () => {
+    void openPreviewFromGesture(activeDraftVersion(state.lastResult));
+  });
   els.btnApplyCandidate.addEventListener('click', () => { void changeCandidate('apply'); });
   els.btnDiscardCandidate.addEventListener('click', () => { void changeCandidate('discard'); });
   installClosedByFallback();
@@ -3650,10 +3716,8 @@ function wireEvents() {
   });
 
   els.btnGenerate.addEventListener('click', handleOneClickGenerate);
-  els.btnOpenPreview.addEventListener('click', openPreviewFromGesture);
-  els.btnSavePdf.addEventListener('click', async () => {
-    await saveCurrentPdf();
-  });
+  els.btnOpenPreview.addEventListener('click', () => { void openPreviewFromGesture(); });
+  els.btnSavePdf.addEventListener('click', saveDraftPdf);
 
   els.btnRestoreRevision.addEventListener('click', async () => {
     if (state.activeAbortController || !canRestoreViewingRevision()) return;

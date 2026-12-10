@@ -110,9 +110,8 @@ function headerRange(source) {
 function plainLatexText(value) {
   return value
     .replace(/\\begin\s*\{[^}]*\}|\\end\s*\{[^}]*\}/g, '')
-    .replace(/\\([%_#&$])/g, '$1')
-    .replace(/\\[A-Za-z@]+\*?(?:\[[^\]]*\])?/g, '')
-    .replace(/[{}]/g, '')
+    .replace(/\\([A-Za-z@]+)\*?(?:\[[^\]]*\])?|\\([%_#&${}])|[{}]/g,
+      (_, command, literal) => literal ?? TEX_TEXT_SYMBOLS.get(command) ?? '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -300,9 +299,75 @@ const TEX_LITERAL_ESCAPE = {
   '#': '\\#', '_': '\\_', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}',
   '<': '\\textless{}', '>': '\\textgreater{}', '|': '\\textbar{}',
 };
+const TEX_TEXT_SYMBOLS = new Map(Object.entries(TEX_LITERAL_ESCAPE)
+  .filter(([, escaped]) => escaped.startsWith('\\text'))
+  .map(([symbol, escaped]) => [escaped.slice(1, -2), symbol]));
 
 function latexLiteral(text) {
   return text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\\{}$&%#_~^<>|]/g, (character) => TEX_LITERAL_ESCAPE[character]);
+}
+
+function latexUriLiteral(text) {
+  // Hyperref normalizes the URL argument separately from the printed label.
+  // Keep URI punctuation literal where possible and protect TeX syntax even
+  // when the link is nested in a command argument.
+  return text.replace(/[\\{}^<>|"\x60\u0000-\u0020\u007f]|%(?![a-f0-9]{2})/gi, encodeURIComponent)
+    .replace(/[%#&]/g, (character) => '\\' + character);
+}
+
+function linkArguments(source) {
+  const structure = stripLatexComments(source, { maskLiterals: true });
+  const targets = [];
+  const commands = /\\(?:[A-Za-z@]+|[^\r\n])/g;
+  for (let match; (match = commands.exec(structure));) {
+    const command = match[0];
+    if (!['\\href', '\\url', '\\nolinkurl'].includes(command)) continue;
+    const argument = /^(?:\s*\[[^\]\n]*\])?\s*\{/.exec(structure.slice(commands.lastIndex));
+    if (!argument) continue;
+    const target = groupAt(source, commands.lastIndex + argument[0].length - 1);
+    if (!target) continue;
+    targets.push({ ...target, commandStart: match.index, hidden: command === '\\href' });
+    commands.lastIndex = target.end + 1;
+  }
+  return targets;
+}
+
+function restoreLinkTarget(argument, redaction) {
+  if (!/PBPRIVATE\d+END/i.test(argument)) return argument;
+  // Never substitute private text into a model-authored destination prefix,
+  // path or query. Only whole contact links can receive a private value.
+  const match = /^(mailto:)?(PBPRIVATE\d+END)$/i.exec(argument.trim());
+  if (!match) return null;
+  const [, scheme = '', token] = match;
+  const value = redaction.restoreText(token);
+  if (value === token) return null;
+  const isWholeValue = (pattern) => [...value.matchAll(pattern)].some(([found]) => found === value);
+  if (!isWholeValue(EMAIL) && (scheme || ![CONTACT_URL, PROFILE].some(isWholeValue))) return null;
+  return scheme + latexUriLiteral(value);
+}
+
+function restorePdfContacts(source, redaction) {
+  const uncommented = stripLatexComments(source);
+  const restoreText = (value) => redaction.restoreText(value, latexLiteral);
+  let latex = '';
+  let visible = '';
+  let copied = 0;
+  for (const { start, end, commandStart, hidden } of linkArguments(source)) {
+    latex += restoreText(source.slice(copied, commandStart));
+    visible += restoreText(uncommented.slice(copied, commandStart));
+    const argument = source.slice(start, end);
+    const target = restoreLinkTarget(argument, redaction);
+    if (target !== null) {
+      latex += source.slice(commandStart, start) + target + '}';
+      if (!hidden) visible += ' ' + restoreText(argument) + ' ';
+    }
+    // For a rejected \href, leave its label as normal, visible TeX text.
+    copied = end + 1;
+  }
+  return {
+    latex: latex + restoreText(source.slice(copied)),
+    visible: plainLatexText(visible + restoreText(uncommented.slice(copied))).toLowerCase(),
+  };
 }
 
 // PDF text has no stable template slots. Keep recognizable identity and
@@ -336,9 +401,11 @@ export function createPdfImportPrivacy(text) {
   return {
     text: redaction.sanitizeText(projected.join('\n')),
     projectLatex: redaction.sanitizeText,
+    referenceSections: references.length,
+    referenceParagraphs: references.reduce((count, { lines: entries }) => count + entries.length, 0),
     restoreLatex(latex) {
-      const restored = redaction.restoreText(latex.replaceAll(PDF_REFERENCE_PLACEHOLDER, ''), latexLiteral);
-      const visible = plainLatexText(restored).toLowerCase();
+      const source = latex.replaceAll(PDF_REFERENCE_PLACEHOLDER, '');
+      const { latex: restored, visible } = restorePdfContacts(source, redaction);
       const missingContact = [...contact].filter((value) => !visible.includes(value.toLowerCase()));
       const headerLatex = missingContact.length
         ? '\n\\begin{center}\\small ' + missingContact.map(latexLiteral).join(' \\quad ') + '\\end{center}\n'

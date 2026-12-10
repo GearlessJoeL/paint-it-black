@@ -598,9 +598,10 @@ if (import.meta.url === entryHref) {
     console.log(`[resume-tailor] Resume repository: ${config.resumeRepoDir}`);
     console.log(`[resume-tailor] Antigravity CLI:   ${config.agyBin}`);
     if (process.argv.includes('--pair')) {
-      const origin = `http://127.0.0.1:${server.address().port}`;
+      const { port } = server.address();
+      const origin = `http://127.0.0.1:${port}`;
       const code = createManualPairingCode({ dataDir: config.dataDir, origin });
-      console.log(`[resume-tailor] One-time code for ${origin} (expires in five minutes): ${code}`);
+      console.log(`[resume-tailor] One-time code for loopback port ${port} (expires in five minutes): ${code}`);
     }
   });
 }
