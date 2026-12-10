@@ -5,7 +5,8 @@ import path from 'node:path';
 import { URL, pathToFileURL } from 'node:url';
 import { buildToolEnv, listMasterResumes, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
-import { ExperienceLibrary, ExperienceLibraryError } from './experience-library.mjs';
+import { formatExperienceWithAgent } from './experience-formatter.mjs';
+import { ExperienceLibrary, ExperienceLibraryError, experienceTargets } from './experience-library.mjs';
 import { createManualTexCompiler } from './manual-tex-compiler.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
@@ -208,6 +209,35 @@ export function createCompanionServer({ config: customConfig, registry: customRe
           return experienceLibrary.mutate(masterPath, masterTex, body);
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/experiences/format') {
+        requireExperienceJson(req);
+        const body = await readJsonBody(req, 16 * 1024);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            typeof body.master !== 'string' || typeof body.targetKey !== 'string' ||
+            typeof body.text !== 'string' || (body.resumeId !== undefined && typeof body.resumeId !== 'string')) {
+          throw new ExperienceLibraryError('Select a resume target and enter an experience note before formatting.');
+        }
+        const { masterTex } = body.resumeId === undefined
+          ? await readExperienceMaster(config, body.master, { editing: true })
+          : await libraryRoutes.readExperienceMaster(body.resumeId, body.master);
+        const target = experienceTargets(masterTex).find(({ key }) => key === body.targetKey);
+        if (!target) throw new ExperienceLibraryError('Choose an available resume target.');
+        const abort = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+        const result = await formatExperienceWithAgent(registry, {
+          text: body.text,
+          target,
+          agentId: body.agentId,
+          model: body.model,
+          effort: body.effort,
+          apiProvider: body.apiProvider,
+          apiKey: body.apiKey,
+          apiBaseUrl: body.apiBaseUrl,
+        }, AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]));
+        if (!res.destroyed) sendJson(res, 200, result);
         return;
       }
 

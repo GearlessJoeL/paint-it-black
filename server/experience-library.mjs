@@ -208,8 +208,12 @@ export class ExperienceLibraryError extends Error {
   }
 }
 
-function entryView({ id, text, targetKey, source, wordingMode }) {
-  return { id, text, targetKey, source, ...(wordingMode ? { wordingMode } : {}) };
+function entryView({ id, text, targetKey, source, wordingMode, formattedText }) {
+  return {
+    id, text, targetKey, source,
+    ...(wordingMode ? { wordingMode } : {}),
+    ...(formattedText ? { formattedText } : {}),
+  };
 }
 
 function effectiveTarget(targets, key) {
@@ -248,7 +252,8 @@ export class ExperienceLibrary {
     if (!Number.isSafeInteger(profile.version) || profile.version < 0 || !Array.isArray(profile.entries) ||
         profile.entries.some((entry) => !entry || typeof entry.id !== 'string' ||
           typeof entry.text !== 'string' || typeof entry.targetKey !== 'string' || !SOURCES.has(entry.source) ||
-          (entry.wordingMode !== undefined && !WORDING_MODES.has(entry.wordingMode)))) {
+          (entry.wordingMode !== undefined && !WORDING_MODES.has(entry.wordingMode)) ||
+          (entry.formattedText !== undefined && typeof entry.formattedText !== 'string'))) {
       throw new ExperienceLibraryError('Could not read the saved experiences for this resume.', 500);
     }
     return profile;
@@ -301,6 +306,9 @@ export class ExperienceLibrary {
       input[field] !== undefined && typeof input[field] !== 'string')) {
       throw new ExperienceLibraryError('Provide valid experience edit fields.');
     }
+    if (input.formattedText !== undefined && input.formattedText !== null && typeof input.formattedText !== 'string') {
+      throw new ExperienceLibraryError('Provide valid experience edit fields.');
+    }
     if (input.wordingMode !== undefined && !WORDING_MODES.has(input.wordingMode)) {
       throw new ExperienceLibraryError('Choose polished or exact resume wording.');
     }
@@ -316,7 +324,7 @@ export class ExperienceLibrary {
       const { entries } = profile;
       const index = entries.findIndex(({ id }) => id === input.id);
       if (input.action === 'remove') {
-        if (['candidateId', 'text', 'targetKey', 'source', 'wordingMode'].some((field) => input[field] !== undefined)) {
+        if (['candidateId', 'text', 'targetKey', 'source', 'wordingMode', 'formattedText'].some((field) => input[field] !== undefined)) {
           throw new ExperienceLibraryError('Choose whether to save or remove an experience.');
         }
         if (index < 0) throw new ExperienceLibraryError('The saved experience was not found.', 404);
@@ -344,6 +352,13 @@ export class ExperienceLibrary {
         const saved = { id: old?.id ?? randomUUID(), text, targetKey, source };
         const wordingMode = input.wordingMode ?? old?.wordingMode;
         if (wordingMode) saved.wordingMode = wordingMode;
+        if (wordingMode !== 'exact') {
+          if (typeof input.formattedText === 'string' && input.formattedText.trim()) {
+            saved.formattedText = textForSave(input.formattedText);
+          } else if (input.formattedText === undefined && old?.formattedText && old.text === text && old.targetKey === targetKey) {
+            saved.formattedText = old.formattedText;
+          }
+        }
         const candidateId = old?.candidateId ?? candidate?.id;
         if (candidateId) saved.candidateId = candidateId;
         if (old) entries[index] = saved;

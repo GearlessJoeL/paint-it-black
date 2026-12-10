@@ -170,7 +170,8 @@ export function overlayExperience({ entries, masterLatex, latex, companyName, jo
 
 export function matchesSavedExperience(entry, snapshot) {
   return entry.id === snapshot.id && entry.targetKey === snapshot.targetKey && entry.text === snapshot.text &&
-    experienceWordingMode(entry) === experienceWordingMode(snapshot);
+    experienceWordingMode(entry) === experienceWordingMode(snapshot) &&
+    (entry.formattedText || '') === (snapshot.formattedText || '');
 }
 
 export function experienceProvenance(usage) {

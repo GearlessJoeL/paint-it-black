@@ -31,7 +31,9 @@ export function experienceWordingMode(entry) {
 }
 
 export function experienceResumeWording(entry, target = {}) {
-  return experienceWordingMode(entry) === 'exact' ? entry.text.trim() : formatExperienceWording(entry.text, target);
+  if (experienceWordingMode(entry) === 'exact') return entry.text.trim();
+  if (typeof entry.formattedText === 'string' && entry.formattedText.trim()) return entry.formattedText.trim();
+  return formatExperienceWording(entry.text, target);
 }
 
 export function formatExperienceWording(text, { organization = '', sampleText = '' } = {}) {

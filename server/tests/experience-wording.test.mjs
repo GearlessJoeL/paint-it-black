@@ -15,4 +15,10 @@ test('format saved notes locally without changing who did the work or attributin
   assert.equal(formatExperienceWording('At peak demand, coordinated deliveries.', role), 'At peak demand, coordinated deliveries.');
   assert.equal(formatExperienceWording('i used python to build dashboards and authored docs.', role), 'Used Python to build dashboards and authored docs.');
   assert.equal(formatExperienceWording('Measured disk I/O latency.', role), 'Measured disk I/O latency.');
+  assert.equal(experienceResumeWording({
+    text: note, wordingMode: 'polish', formattedText: 'Tracked 12 daily orders in Excel.',
+  }, role), 'Tracked 12 daily orders in Excel.');
+  assert.equal(experienceResumeWording({
+    text: note, wordingMode: 'exact', formattedText: 'Tracked 12 daily orders in Excel.',
+  }, role), note);
 });

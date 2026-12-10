@@ -1585,6 +1585,25 @@
     background: var(--bg-canvas);
   }
 
+  #experience-formatted {
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-input);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    line-height: 1.45;
+    resize: vertical;
+  }
+
+  .experience-wording-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+
   #experiences-scope,
   #experiences-status {
     overflow-wrap: anywhere;
