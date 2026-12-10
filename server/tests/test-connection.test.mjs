@@ -9,7 +9,7 @@ import { DirectApiAdapter } from '../agents/api-key.mjs';
 import { AntigravityCliAdapter } from '../agents/antigravity.mjs';
 import { CodexCliAdapter } from '../agents/codex.mjs';
 import { AgentRegistry } from '../agents/registry.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { COMPANION_EXTENSION_ORIGIN, createCompanionServer, fetch } from './companion-http-fixture.mjs';
 
 async function listen(t, server) {
   server.listen(0, '127.0.0.1');
@@ -23,7 +23,7 @@ async function connectRoute(t, adapter) {
   const companionUrl = await listen(t, server);
   return (settings, signal) => fetch(`${companionUrl}/api/test-connection`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: 'chrome-extension://test-extension' },
+    headers: { 'Content-Type': 'application/json', Origin: COMPANION_EXTENSION_ORIGIN },
     body: JSON.stringify(settings),
     signal,
   });
@@ -168,6 +168,8 @@ if (args[0] === 'models') {
   console.log(fs.readFileSync(process.env.TEST_PLUGINS, 'utf8'));
 } else {
   fs.writeFileSync(process.env.TEST_INVOCATION, JSON.stringify(args));
+  const input = JSON.parse(fs.readFileSync(0, 'utf8').trim());
+  if (input.event !== 'user' || !input.message?.content.includes('connection test')) throw new Error('Expected connection prompt on stdin');
   const model = args[args.indexOf('--model') + 1];
   const options = JSON.parse(args[args.indexOf('--settings') + 1]);
   if ('hooks' in options || model === 'incompatible-cli') {
@@ -206,6 +208,9 @@ if (args[0] === 'models') {
   const options = JSON.parse(args[args.indexOf('--settings') + 1]);
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-hydrogen-xhigh');
   assert.equal(args[args.indexOf('--print-timeout') + 1], '75s');
+  assert.equal(args[args.indexOf('--input-format') + 1], 'stream-json');
+  assert.ok(args.includes('--print='));
+  assert.equal(args.some((arg) => arg.includes('connection test')), false);
   assert.ok(args.includes('--sandbox'));
   assert.ok(args.includes('--disable-slash-commands'));
   assert.equal(options.toolPermission, 'strict');

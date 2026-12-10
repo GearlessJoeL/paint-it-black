@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { DirectApiAdapter } from '../agents/api-key.mjs';
 import { AgentRegistry } from '../agents/registry.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { COMPANION_EXTENSION_ORIGIN, createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
 
 const NAME = 'Lucía Rivera';
@@ -108,7 +108,7 @@ test('a discovered and tested backend tailors a bilingual resume without disclos
   const companionUrl = await listen(t, server);
   const post = (endpoint, body) => fetch(companionUrl + endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: 'chrome-extension://fixture' },
+    headers: { 'Content-Type': 'application/json', Origin: COMPANION_EXTENSION_ORIGIN },
     body: JSON.stringify(body),
   });
 

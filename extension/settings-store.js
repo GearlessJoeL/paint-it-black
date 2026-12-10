@@ -8,7 +8,7 @@ export const DEFAULT_SETTINGS = {
   apiKey: '',
   apiBaseUrl: '',
   masterResume: 'auto',
-  autoSaveAs: true,
+  autoSaveAs: false,
   fastMode: true,
 };
 
@@ -22,6 +22,15 @@ export const API_PROVIDER_LABELS = {
 
 export function normalizeServerUrl(url) {
   return String(url || DEFAULT_SETTINGS.serverUrl).trim().replace(/\/+$/, '');
+}
+
+export function sameApiDestination(left, right) {
+  if (left.apiProvider !== right.apiProvider) return false;
+  const endpoint = ({ apiBaseUrl }) => {
+    const value = String(apiBaseUrl || '').trim();
+    try { return new URL(value).origin; } catch { return value; }
+  };
+  return endpoint(left) === endpoint(right);
 }
 
 export function settingsWithDefaults(stored) {
@@ -84,6 +93,20 @@ export async function saveSettings(update) {
       if (toLocal !== (current.apiProvider === 'local')) switchApiConnection(current, next, patch, toLocal);
       else if (!Object.hasOwn(patch, 'customModel')) next.customModel = '';
       if (next.agentId === 'api' && !Object.hasOwn(patch, 'model')) next.model = '';
+    }
+    const previousConnection = current.apiProvider === next.apiProvider ? current
+      : next.apiProvider === 'local' ? getLocalApiSettings(current)
+      : current.apiProvider === 'local' ? getHostedApiSettings(current) : current;
+    if (next.apiKey && [previousConnection.apiKey, current.apiKey].includes(next.apiKey) &&
+        !sameApiDestination(previousConnection, next)) {
+      next.apiKey = '';
+    }
+    for (const connection of ['hostedApi', 'localApi']) {
+      const previous = current[connection];
+      const updated = next[connection];
+      if (previous?.apiKey && updated?.apiKey === previous.apiKey && !sameApiDestination(previous, updated)) {
+        next[connection] = { ...updated, apiKey: '' };
+      }
     }
     await chrome.storage.local.set({ settings: next });
     return next;

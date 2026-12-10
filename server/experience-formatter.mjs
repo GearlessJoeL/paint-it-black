@@ -1,15 +1,14 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { AntigravityIsolationError } from './agents/private-resume.mjs';
+import { requestBackendSettings, runPrivateResumeModel } from './agents/private-run.mjs';
 import { ExperienceLibraryError } from './experience-library-error.mjs';
 import { validateExperienceRewrite } from './experience-rewrite.mjs';
+import { createResumePrivacy } from './resume-privacy.mjs';
 
 export { validateExperienceRewrite } from './experience-rewrite.mjs';
 
 const MAX_TEXT = 1200;
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
-const SETTING_FIELDS = ['agentId', 'model', 'effort', 'apiProvider', 'apiKey', 'apiBaseUrl'];
+const SETTING_FIELDS = ['agentId', 'model', 'effort', 'apiProvider', 'apiKey', 'apiBaseUrl', 'inferencePolicy'];
 const API_PROVIDERS = new Set(['openai', 'openrouter', 'anthropic', 'gemini', 'local']);
 
 const FORMAT_EXPERIENCE_SCHEMA = {
@@ -71,6 +70,7 @@ function backendFailureMessage(error, agentId) {
   const isApi = agentId === 'api';
   const isAgy = agentId === 'antigravity';
   const detail = String(error?.message || '');
+  if (['LOCAL_INFERENCE_UNVERIFIED', 'API_DESTINATION_CHANGED'].includes(error?.code)) return detail;
   if (error instanceof AntigravityIsolationError) return error.message;
   if (error?.code === 'AUTH_REQUIRED' || /\b(HTTP (401|403)|unauthori[sz]ed|unauthenticated|not signed in)\b/i.test(detail)) {
     if (isApi) return 'The API rejected the credentials. Check the API key in Settings.';
@@ -107,7 +107,7 @@ export async function formatExperienceWithAgent(registry, input, signal) {
   }
   const text = validateInputText(input.text);
   const {
-    agentId = '', model = '', effort = '', apiProvider = '', apiKey = '', apiBaseUrl = '', target = {},
+    agentId = '', model = '', effort = '', apiProvider = '', target = {}, masterTex = '',
   } = input;
 
   const agent = registry?.get?.(agentId);
@@ -123,41 +123,21 @@ export async function formatExperienceWithAgent(registry, input, signal) {
   }
 
   signal?.throwIfAborted();
-  const prompt = buildPrompt(text, target);
-  const options = {
-    prompt,
-    schema: FORMAT_EXPERIENCE_SCHEMA,
-    model,
-    effort,
-    ...(signal ? { signal } : {}),
-  };
-
+  const privacy = createResumePrivacy(masterTex);
   let response;
-  if (agentId === 'api') {
-    try {
-      response = await agent.runStructuredPrompt({
-        ...options,
-        apiConfig: { provider: apiProvider, apiKey, baseUrl: apiBaseUrl },
-      });
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw new ExperienceLibraryError(backendFailureMessage(error, agentId), 502);
-    }
-  } else {
-    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-it-black-experience-format-'));
-    try {
-      signal?.throwIfAborted();
-      response = await agent.runStructuredPrompt({ ...options, cwd, privateResume: true });
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw new ExperienceLibraryError(backendFailureMessage(error, agentId), 502);
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true }).catch(() => {});
-    }
+  try {
+    response = await runPrivateResumeModel(agent, {
+      agentId, prompt: privacy.sanitizeText(buildPrompt(text, target)), schema: FORMAT_EXPERIENCE_SCHEMA,
+      model, effort, signal, apiConfig: requestBackendSettings(input),
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new ExperienceLibraryError(backendFailureMessage(error, agentId), 502);
   }
 
   signal?.throwIfAborted();
-  const formatted = cleanFormattedText(response?.data?.formatted);
+  const projected = cleanFormattedText(response?.data?.formatted);
+  const formatted = cleanFormattedText(privacy.restoreText(projected));
   validateExperienceRewrite({ text, formatted, target });
   return { formatted };
 }

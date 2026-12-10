@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { COMPANION_EXTENSION_ORIGIN, createCompanionServer, fetch } from './companion-http-fixture.mjs';
 
 const SLOTLESS_SAMPLE_TEX = `\\documentclass[11pt,letterpaper]{article}
 \\begin{document}
@@ -178,12 +178,12 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
 
     // 2. Chrome extension origin health check succeeds
     const healthRes = await fetch(`${baseUrl}/api/health`, {
-      headers: { Origin: 'chrome-extension://testextensionid' },
+      headers: { Origin: COMPANION_EXTENSION_ORIGIN },
     });
     assert.equal(healthRes.status, 200);
     assert.equal(
       healthRes.headers.get('access-control-allow-origin'),
-      'chrome-extension://testextensionid',
+      COMPANION_EXTENSION_ORIGIN,
     );
     const health = await healthRes.json();
     assert.equal(health.status, 'ok');
@@ -197,7 +197,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Origin: 'chrome-extension://testextensionid',
+        Origin: COMPANION_EXTENSION_ORIGIN,
       },
       body: JSON.stringify({ agentId: 'antigravity' }),
     });
@@ -208,7 +208,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Origin: 'chrome-extension://testextensionid',
+        Origin: COMPANION_EXTENSION_ORIGIN,
       },
       body: JSON.stringify({
         companyName: 'Canada',
@@ -248,7 +248,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
     assert.equal(dlRes.headers.get('content-type'), 'application/pdf');
     assert.match(
       dlRes.headers.get('content-disposition') || '',
-      /filename="resume-stripe-backend-engineer-intern\.pdf"/,
+      /filename="resume-stripe-backend-engineer-intern-v1\.pdf"/,
     );
     const dlBytes = Buffer.from(await dlRes.arrayBuffer());
     assert.equal(dlBytes.subarray(0, 5).toString('ascii'), '%PDF-');
@@ -266,7 +266,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Origin: 'chrome-extension://testextensionid',
+        Origin: COMPANION_EXTENSION_ORIGIN,
       },
       body: JSON.stringify({
         folderSlug: result.folderSlug,
@@ -292,14 +292,15 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
     assert.equal(v1PdfRes.status, 200);
     assert.equal(Buffer.from(await v1PdfRes.arrayBuffer()).subarray(0, 5).toString('ascii'), '%PDF-');
 
-    // 9. Verify restoring v1 updates active resume.tex back to v1
+    // 9. Restoring v1 appends its bytes as a new latest revision.
     const restoreRes = await fetch(
       `${baseUrl}/api/tailored/${result.folderSlug}/revisions/1/restore`,
       { method: 'POST' },
     );
     assert.equal(restoreRes.status, 200);
     const restored = await restoreRes.json();
-    assert.equal(restored.activeVersion, 1);
+    assert.equal(restored.activeVersion, 3);
+    assert.equal(restored.revisions.at(-1).restoredFrom, 1);
     const restoredTex = await fs.readFile(result.texPath, 'utf8');
     assert.match(restoredTex, /Highlights of Qualifications/);
 
@@ -308,7 +309,7 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Origin: 'chrome-extension://testextensionid',
+        Origin: COMPANION_EXTENSION_ORIGIN,
       },
       body: JSON.stringify({
         message: 'What skills am I missing for this job?',
@@ -323,12 +324,12 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
     assert.match(chatEv.data.reply, /Ruby/);
     assert.equal(qaEvents.find((e) => e.event === 'done'), undefined);
 
-    // 11. Verify POST /api/chat Edit intent modifies resume, compiles 1-page PDF, and creates v3
+    // 11. Verify POST /api/chat Edit compiles and creates the next revision.
     const editRes = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Origin: 'chrome-extension://testextensionid',
+        Origin: COMPANION_EXTENSION_ORIGIN,
       },
       body: JSON.stringify({
         message: 'Rename the Technical Skills section to Core Technical Skills',
@@ -340,10 +341,10 @@ test('Companion server tailors, auto-repairs 2-page overflow, archives in WSL, a
     const editDone = editEvents.find((e) => e.event === 'done');
     assert.ok(editDone, 'Expected done event for chat edit');
     assert.equal(editDone.data.intent, 'edit');
-    assert.equal(editDone.data.activeVersion, 3);
+    assert.equal(editDone.data.activeVersion, 4);
     assert.equal(editDone.data.pageCount, 1);
-    const v3Tex = await fs.readFile(result.texPath, 'utf8');
-    assert.match(v3Tex, /Core Technical Skills/);
+    const editedTex = await fs.readFile(result.texPath, 'utf8');
+    assert.match(editedTex, /Core Technical Skills/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpRepo, { recursive: true, force: true });

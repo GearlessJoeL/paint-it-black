@@ -65,18 +65,20 @@ Pin Paint It Black to your toolbar for easy access.
 
 In the extension's **Setup & Settings** page, choose how to run the AI:
 
-- **Local agent:** Install and sign in to Codex, Claude Code, or Antigravity on the system running the companion. Then select it in Chrome.
+- **CLI subscription:** Install and sign in to Codex, Claude Code, or Antigravity on the system running the Companion. These CLIs can use hosted inference.
 - **API key:** Choose **API key / local endpoint**, select OpenAI, OpenRouter, Anthropic, or Gemini, and paste your key. The **Model** field can use the provider default or a model ID you enter.
-- **Local endpoint:** Select **Local endpoint** and enter the URL and port of your running model server. Ollama on its default port works with the URL left blank. Choose a model discovered from the server or enter its ID manually.
+- **Local endpoint:** Enter the address of your OpenAI-compatible model server. For **On this device**, configure `PAINT_IT_BLACK_OLLAMA_ORIGIN=http://127.0.0.1:11434` for the Companion, disable Ollama cloud features, and select an installed model. Settings distinguish verified on-device inference from other endpoints.
 
 Optionally choose a **Reasoning effort** level and click **Test connection** to verify your backend. Under **Your resume**, you can set a custom **Resume archive folder** with **Browse…** (or by entering a local path) before importing.
 
 Choose a text-based PDF or self-contained `.tex` file and click **Import my resume**.
-A PDF sends its extracted text to the selected backend for conversion to editable
-LaTeX. A `.tex` file compiles locally. Click **Review imported PDF** to check the
-one-page result before you start tailoring.
+A PDF uses the selected backend for conversion to editable LaTeX. The Companion
+masks recognized contact details before conversion. A `.tex` file compiles locally.
+Click **Review imported PDF**, then **Use this resume** when it is ready.
 
 If the setup page opened before the installer finished, click **Reconnect**.
+For a manual start without Native Messaging, run `npm start -- --pair` and enter
+the one-time terminal code in Setup.
 
 <details>
 <summary>See the setup screenshot</summary>
@@ -88,25 +90,26 @@ If the setup page opened before the installer finished, click **Reconnect**.
 ## Tailor a resume
 
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
-Review the draft, ask for edits in the sidebar, and click **Save PDF** when it's ready.
-During the same Chrome session, returning to a job posting restores its chat, unsent
-message, and selected resume version. The sidebar finishes any running request before
-switching jobs.
+The first result is saved locally. Click **Save PDF** or set a Direct save folder
+to export it automatically. Allow automatic capture for common job boards or a
+specific careers site in Settings. On other tabs, invoke the toolbar, shortcut,
+or context menu again, or paste the job description.
 
 In chat, ask to rewrite a summary or bullet, add, delete, or reorder bullets, rewrite
 skills, or apply `**bold**` formatting. Before saving, the sidebar shows a
-before/after preview card where you can edit wording inline, check specific items to
-apply, shorten bullets in-card if an edit exceeds one page, click **Apply to resume**,
-or **Discard** the draft. Use **Save experience** when offered to save a verified
-fact for explicit reuse later.
+review where you can edit wording inline, select changes, shorten bullets to fit,
+apply, or discard the preview. Pending previews stay available after closing the
+panel. Use **Save experience** when offered to save a verified fact for explicit
+reuse later.
 
-Open **Preview** to inspect the one-page PDF, or toggle **TeX** in the Resume Viewer
-to edit the LaTeX source directly, run **Render PDF** locally, and click **Save new
-revision**.
+Open **Preview** to inspect the PDF or toggle **TeX** to edit the LaTeX source and
+render it locally. The **Page target** sets the limit for assisted edits. You can
+keep that target and save a longer manual render. Use **Save & Download PDF** to
+apply and export the preview in one action.
 
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
-**Quick View** previews the PDF in the list. **Retrieve** opens the selected resume
-in the main editor, where you can save a PDF when needed. **Delete** permanently
+**Quick View** opens the PDF viewer. **Open in Editor** switches to the selected
+resume. **Restore as Latest** adds an older version to the same history. **Delete** permanently
 removes the selected archive and its versions after confirmation. Open **Settings →
 Set up & Advanced settings** to switch master resumes, change the **Resume archive
 folder**, or toggle **Resume preferences** (**Open Save As when a new PDF is generated**
@@ -140,15 +143,15 @@ preserve the content you saw at the time.
 ```mermaid
 flowchart TD
     Posting["Job posting in Chrome"] --> Panel["Side panel"]
-    Panel <-->|"Local HTTP"| Companion["Local companion · port 8787"]
-    Panel -. Wake when needed .-> Wake["Chrome Native Messaging"]
+    Panel <-->|"Authenticated local HTTP"| Companion["Local companion · port 8787"]
+    Panel -. Pair and wake .-> Wake["Chrome Native Messaging"]
     Wake -.-> Companion
     Master["Master resume and tailoring rules"] --> Companion
     Companion <-->|"Prompt and edits"| AI["Selected AI agent or API"]
     Companion <-->|"Review and explicit reuse"| Memory["Local experience library"]
-    Companion --> Apply["Validate edits and fit to one page"]
+    Companion --> Apply["Validate edits and fit to the page target"]
     Apply --> Compile["Compile with LaTeX"]
-    Compile --> Archive["Local PDF and revision history"]
+    Compile --> Archive["Verified PDF and local revision history"]
     Archive -->|"PDF via companion"| Preview["Chrome preview and Save PDF"]
 ```
 

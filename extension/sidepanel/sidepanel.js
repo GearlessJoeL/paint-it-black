@@ -11,9 +11,17 @@ import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-
 import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
+import { companionFetch } from '../companion-client.js';
+import { fetchPdf, savePdfAs } from '../pdf-files.js';
+import { candidateAction } from '../resume-candidates.js';
 import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { wireResumeLibrary } from './resume-library.js';
 import { displayUrlHost, safeHttpUrl } from './resume-positions.js';
+import { describeBackendRoute, inferencePolicyFor, modelEndpointOrigin } from '../shared/backend-route.js';
+import {
+  CUSTOM_CAREERS_ORIGINS_KEY, allowCustomCareersSite, customCareersSite,
+  customCareersSiteAllowed, jobBoardPattern, removeCustomCareersSite, wireJobBoardPermission,
+} from '../shared/job-permissions.js';
 import {
   RESUME_REVISION_COMMITTED_KEY,
   activeDraftVersion,
@@ -78,12 +86,12 @@ const state = {
   localModelRequest: null,
   localModelResult: null,
   activeAbortController: null,
+  activeRun: null,
+  mutatingCandidate: false,
   browsingResumes: false,
   resumeId: '',
   resumeServerUrl: '',
   archiveTabUrl: '',
-  inlineResumeOpen: false,
-  inlineResumeRequest: null,
   lastResult: null,
   viewingVersion: null,
   messages: [], // { role: 'user'|'assistant', text, intent?, result?, missingKeywords?, impactGaps? }
@@ -92,6 +100,14 @@ const state = {
   navDebounceTimer: null,
   navRetryTimer: null,
   navCheckSeq: 0,
+  capture: { status: 'checking', tabId: null },
+  manualJobTabId: null,
+  manualJobTabUrl: '',
+  archiveTabId: null,
+  capturedSourceKey: '',
+  confirmedCaptureDigest: '',
+  tabNavigationTimes: new Map(),
+  gestureCaptureOrigins: new Map(),
   initializing: true,
   toastReturnFocusEl: null,
   toastTimer: null,
@@ -109,7 +125,10 @@ const els = {
   btnRetryHealth: document.getElementById('btn-retry-health'),
 
   jobHeadline: document.getElementById('job-headline'),
-  filenamePreview: document.getElementById('filename-preview-text'),
+  jobCaptureSource: document.getElementById('job-capture-source'),
+  jobCaptureHint: document.getElementById('job-capture-hint'),
+  btnPasteJob: document.getElementById('btn-paste-job'),
+  btnAcceptJobCapture: document.getElementById('btn-accept-job-capture'),
   jdCountBadge: document.getElementById('jd-count-badge'),
   btnOpenJobUrl: document.getElementById('btn-open-job-url'),
   btnExtractTab: document.getElementById('btn-extract-tab'),
@@ -124,8 +143,18 @@ const els = {
   btnSavePdf: document.getElementById('btn-save-pdf'),
   draftStrip: document.getElementById('draft-strip'),
   draftPageBadge: document.getElementById('draft-page-badge'),
+  draftPageCount: document.getElementById('draft-page-count'),
   revisionBar: document.getElementById('revision-bar'),
   btnRestoreRevision: document.getElementById('btn-restore-revision'),
+  runStrip: document.getElementById('run-strip'),
+  runLabel: document.getElementById('run-label'),
+  btnSwitchRun: document.getElementById('btn-switch-run'),
+  btnStopRun: document.getElementById('btn-stop-run'),
+  candidateStrip: document.getElementById('draft-candidate-strip'),
+  candidateLabel: document.getElementById('draft-candidate-label'),
+  btnPreviewCandidate: document.getElementById('btn-preview-candidate'),
+  btnApplyCandidate: document.getElementById('btn-apply-candidate'),
+  btnDiscardCandidate: document.getElementById('btn-discard-candidate'),
 
   chatToolbar: document.getElementById('chat-toolbar'),
   clearChatHint: document.getElementById('clear-chat-hint'),
@@ -136,21 +165,23 @@ const els = {
   btnStop: document.getElementById('btn-stop'),
   btnPickFolderInline: document.getElementById('btn-pick-folder-inline'),
   btnModelInline: document.getElementById('btn-model-inline'),
+  modelDestination: document.getElementById('model-destination'),
+  modelName: document.getElementById('model-name'),
   btnClearChat: document.getElementById('btn-clear-chat'),
 
   editorJobStrip: document.getElementById('editor-job-strip'),
   editorChat: document.getElementById('editor-chat'),
   editorContextNote: document.getElementById('editor-context-note'),
-  editorInlinePreview: document.getElementById('editor-inline-preview'),
-  editorInlineVersion: document.getElementById('editor-inline-version'),
-  editorInlineStatus: document.getElementById('editor-inline-status'),
-  editorInlineStage: document.getElementById('editor-inline-stage'),
-  btnCloseInlinePreview: document.getElementById('btn-close-inline-preview'),
   resumeActionDialog: document.getElementById('resume-action-dialog'),
 
   settingsDialog: document.getElementById('settings-dialog'),
   btnAdvancedSettings: document.getElementById('btn-advanced-settings'),
   agentSelect: document.getElementById('agent-select'),
+  backendDisclosure: document.getElementById('backend-disclosure'),
+  btnAtsPermission: document.getElementById('btn-ats-permission'),
+  atsPermissionStatus: document.getElementById('ats-permission-status'),
+  btnCustomSitePermission: document.getElementById('btn-custom-site-permission'),
+  customSitePermissionStatus: document.getElementById('custom-site-permission-status'),
   cliModelField: document.getElementById('cli-model-field'),
   modelSelect: document.getElementById('model-select'),
   modelDiscoveryHint: document.getElementById('model-discovery-hint'),
@@ -159,6 +190,7 @@ const els = {
   apiModelInput: document.getElementById('api-model-input'),
   apiModelHint: document.getElementById('api-model-hint'),
   localApiFields: document.getElementById('local-api-fields'),
+  localOnlyInference: document.getElementById('local-only-inference'),
   localApiBaseUrl: document.getElementById('local-api-base-url'),
   localApiKey: document.getElementById('local-api-key'),
   btnRefreshLocalModels: document.getElementById('btn-refresh-local-models'),
@@ -182,45 +214,6 @@ const apiModelPicker = createApiModelPicker({
   back: document.getElementById('api-model-back'),
 });
 
-const TITLE_NOISE_RE =
-  /\s*[\(\[]\s*(?:remote(?:\s+work)?|hybrid|on[-\s]?site|canada|usa?|uk|toronto|vancouver|montreal|ontario|north\s+america|req(?:uisition)?\s*#?\s*\w+|job\s*id\s*[:#]?\s*\w+|\d{4})[^)\]]*[\)\]]/gi;
-
-const TITLE_TRAILING_NOISE_RE =
-  /(?:[-–—|,\s]+(?:remote(?:\s+work)?|hybrid|on[-\s]?site|canada|toronto|ontario|usa?|united\s+states))+$/i;
-
-function slugifyClient(raw, fallback, maxLen, { stripCorp = false, stripTitleNoise = false } = {}) {
-  let value = String(raw || '').trim();
-  if (!value) return fallback;
-  if (stripTitleNoise) {
-    value = value.replace(TITLE_NOISE_RE, '').replace(TITLE_TRAILING_NOISE_RE, '').trim();
-  }
-  value = value
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/&/g, ' and ')
-    .replace(/\+/g, ' plus ')
-    .replace(/#/g, ' sharp ');
-  if (stripCorp) {
-    value = value.replace(
-      /\b(inc\.?|incorporated|corp\.?|corporation|ltd\.?|limited|llc|plc|co\.?|company|technologies|labs?)\s*$/i,
-      '',
-    );
-  }
-  let slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .replace(/-{2,}/g, '-');
-  if (!slug) return fallback;
-  if (slug.length > maxLen) {
-    const truncated = slug.slice(0, maxLen);
-    const lastDash = truncated.lastIndexOf('-');
-    slug = lastDash >= Math.floor(maxLen * 0.5) ? truncated.slice(0, lastDash) : truncated;
-    slug = slug.replace(/-+$/g, '');
-  }
-  return slug || fallback;
-}
-
 function isMacClient() {
   const plat = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
   return /mac/i.test(plat);
@@ -236,6 +229,8 @@ function normalizeJobUrl(rawUrl) {
   if (!/^https?:\/\//i.test(input)) return input;
   try {
     const u = new URL(input);
+    u.username = '';
+    u.password = '';
     for (const key of [...u.searchParams.keys()]) {
       if (TRACKING_QUERY_PARAMS.has(key.toLowerCase()) || key.toLowerCase().startsWith('utm_')) {
         u.searchParams.delete(key);
@@ -253,11 +248,15 @@ function normalizeJobUrl(rawUrl) {
 }
 
 function updateJobDisplay() {
+  const { status, source, hint } = state.capture;
+  const parked = status === 'parked' || status === 'checking';
   const company = els.companyInput.value.trim();
   const title = els.jobTitleInput.value.trim();
   const jdLen = els.jdTextarea.value.trim().length;
 
-  if (company && title) {
+  if (parked) {
+    els.jobHeadline.textContent = status === 'checking' ? 'Checking the active tab…' : 'No job loaded for this tab';
+  } else if (company && title) {
     els.jobHeadline.textContent = `${company} · ${title}`;
   } else if (title) {
     els.jobHeadline.textContent = title;
@@ -266,18 +265,22 @@ function updateJobDisplay() {
   } else if (jdLen > 0) {
     els.jobHeadline.textContent = 'Job loaded (auto-detect company & title)';
   } else {
-    els.jobHeadline.textContent = 'Open a job tab or click Edit to paste JD';
+    els.jobHeadline.textContent = status === 'manual' ? 'Pasted job' : 'Job details';
   }
+  els.jobHeadline.title = els.jobHeadline.textContent;
 
-  if (state.lastResult?.pdfFilename && !state.companyManual && !state.jobTitleManual) {
-    els.filenamePreview.textContent = state.lastResult.pdfFilename;
-  } else {
-    const companySlug = company ? slugifyClient(company, '<auto>', 36, { stripCorp: true }) : '<auto>';
-    const titleSlug = title ? slugifyClient(title, '<auto>', 48, { stripTitleNoise: true }) : '<auto>';
-    els.filenamePreview.textContent = `resume-${companySlug}-${titleSlug}.pdf`;
-  }
+  const edited = status === 'ready' && state.jobDescriptionManual && !state.capture.selected;
+  els.jobCaptureSource.textContent = parked ? '' :
+    edited ? 'Edited description' : source || (status === 'archive' ? 'From Resumes' : 'Pasted description');
+  els.jobCaptureHint.textContent = hint || '';
+  els.jobCaptureHint.hidden = !hint;
+  els.btnPasteJob.hidden = !parked || Boolean(state.activeAbortController);
+  els.btnToggleJobEdit.hidden = parked;
+  els.btnAcceptJobCapture.hidden = status !== 'review';
+  els.btnAcceptJobCapture.disabled = jdLen < 30;
+  els.jdCountBadge.hidden = parked || !jdLen;
   els.jdCountBadge.textContent = `${jdLen.toLocaleString()} chars`;
-  const sourceUrl = safeHttpUrl(state.sourceUrl);
+  const sourceUrl = parked ? '' : safeHttpUrl(state.sourceUrl);
   els.btnOpenJobUrl.hidden = !sourceUrl;
   if (sourceUrl) {
     const host = displayUrlHost(sourceUrl);
@@ -285,6 +288,27 @@ function updateJobDisplay() {
   } else {
     els.btnOpenJobUrl.title = 'Open job post';
   }
+}
+
+function setJobEditorOpen(open) {
+  els.jobEditor.hidden = !open;
+  els.btnToggleJobEdit.setAttribute('aria-expanded', String(open));
+}
+
+function setJobCapture(capture) {
+  state.capture = capture;
+  if (capture.status === 'review') setJobEditorOpen(true);
+  else if (['checking', 'parked'].includes(capture.status)) setJobEditorOpen(false);
+  updateJobDisplay();
+  setBusy(Boolean(state.activeAbortController));
+}
+
+function canGenerateForCapture() {
+  return ['ready', 'manual'].includes(state.capture.status) && els.jdTextarea.value.trim().length >= 30;
+}
+
+function canChatForCapture() {
+  return ['ready', 'manual', 'archive'].includes(state.capture.status);
 }
 
 function announceScreenReader(text) {
@@ -453,7 +477,11 @@ async function persistActiveSession() {
       resumeId: state.resumeId,
       resumeServerUrl: state.resumeServerUrl,
       archiveTabUrl: state.archiveTabUrl,
-      inlineResumeOpen: state.inlineResumeOpen,
+      archiveTabId: state.archiveTabId,
+      manualJobTabId: state.manualJobTabId,
+      manualJobTabUrl: state.manualJobTabUrl,
+      capturedSourceKey: state.capturedSourceKey,
+      confirmedCaptureDigest: state.confirmedCaptureDigest,
       lastResult: state.lastResult,
       viewingVersion: state.viewingVersion,
       composerText: els.chatInput.value,
@@ -488,8 +516,11 @@ function resetSession() {
   state.resumeId = '';
   state.resumeServerUrl = '';
   state.archiveTabUrl = '';
-  state.inlineResumeOpen = false;
-  clearInlineResumePreview();
+  state.archiveTabId = null;
+  state.manualJobTabId = null;
+  state.manualJobTabUrl = '';
+  state.capturedSourceKey = '';
+  state.confirmedCaptureDigest = '';
   state.lastResult = null;
   state.viewingVersion = null;
   state.messages = [];
@@ -573,7 +604,6 @@ function applyDraftRevision(update, options) {
   if (!draft) return false;
   Object.assign(state, draft);
   renderActiveDraftStrip();
-  if (state.inlineResumeOpen) void renderInlineResumePreview();
   return true;
 }
 
@@ -588,7 +618,7 @@ async function refreshActiveResume() {
     const committed = saved[RESUME_REVISION_COMMITTED_KEY];
     if (committed && applyDraftRevision(committed)) void applyResumeRevisionCommitToSessions(committed).catch(() => {});
     const { lastResult } = state;
-    const response = await fetch(`${serverUrl}/api/resumes/${encodeURIComponent(resumeId)}`, {
+    const response = await companionFetch(serverUrl, `/api/resumes/${encodeURIComponent(resumeId)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
       cache: 'no-store', signal: AbortSignal.timeout(5000),
     });
@@ -624,56 +654,31 @@ function draftViewAssets(result, version) {
   };
 }
 
-function clearInlineResumePreview() {
-  state.inlineResumeRequest?.abort();
-  state.inlineResumeRequest = null;
-  els.editorInlinePreview.hidden = true;
-  els.editorInlineStage.replaceChildren();
-}
-
-async function renderInlineResumePreview() {
-  clearInlineResumePreview();
-  if (!state.inlineResumeOpen || state.browsingResumes || !state.lastResult) return;
-
-  const version = state.viewingVersion || activeDraftVersion(state.lastResult);
-  const { pdf, tex } = draftViewAssets(state.lastResult, version);
-  els.editorInlinePreview.hidden = false;
-  els.editorInlineVersion.textContent = `v${version}${tex && !pdf ? ' · LaTeX' : ''}`;
-  els.editorInlineStatus.removeAttribute('data-error');
-  if (!pdf && !tex) {
-    els.editorInlineStatus.textContent = 'No local preview is available for this revision.';
-    return;
+async function openLibraryPreview({ serverUrl, result, viewingVersion } = {}) {
+  if (!chrome.runtime?.id) {
+    throw new Error('Extension reloaded — close and reopen the side panel.');
   }
-
-  const controller = new AbortController();
-  state.inlineResumeRequest = controller;
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
-  const url = `${currentResumeServerUrl()}${pdf || tex}`;
-  els.editorInlineStatus.textContent = pdf ? 'Rendering PDF…' : 'Loading LaTeX…';
-  try {
-    if (pdf) {
-      const { renderPdfPreview } = await import('./pdf-preview.js');
-      signal.throwIfAborted();
-      await renderPdfPreview({ pdfUrl: url, containerEl: els.editorInlineStage, signal, forceReload: true });
-    } else {
-      const response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const source = await response.text();
-      signal.throwIfAborted();
-      const pre = document.createElement('pre');
-      pre.textContent = source;
-      els.editorInlineStage.append(pre);
-    }
-    signal.throwIfAborted();
-    els.editorInlineStatus.textContent = '';
-  } catch (error) {
-    if (!controller.signal.aborted) {
-      els.editorInlineStatus.setAttribute('data-error', '');
-      els.editorInlineStatus.textContent = `Could not load the resume preview. ${error.message}`;
-    }
-  } finally {
-    if (state.inlineResumeRequest === controller) state.inlineResumeRequest = null;
+  const normalizedUrl = normalizeServerUrl(serverUrl || state.settings.serverUrl);
+  const nextSession = {
+    serverUrl: normalizedUrl,
+    ownerWindowId: state.hostWindowId,
+    ownerSessionKey: crypto.randomUUID(),
+    result,
+    viewingVersion: viewingVersion || activeDraftVersion(result),
+    status: 'ready',
+    progress: 100,
+    statusMessage: '',
+    revisionNonce: Date.now(),
+  };
+  await navigator.locks.request('paint-it-black-preview-session', async () => {
+    await chrome.storage.session.set({ previewSession: nextSession });
+    if (result) await chrome.storage.local.set({ lastPreviewSession: nextSession });
+  });
+  const res = await openOrFocusPreviewWindowDirect({ focus: true });
+  if (!res?.ok) {
+    throw new Error(res?.error || 'Could not open preview window');
   }
+  return res;
 }
 
 function getActiveAgentDisplayName() {
@@ -712,7 +717,6 @@ function renderComposerPills() {
   } else {
     els.btnPickFolderInline.textContent = 'Folder: Save As';
   }
-  const agentName = getActiveAgentDisplayName();
   const effectiveModel = getEffectiveModel();
   const activeAgent = state.health?.agents?.find((a) => a.id === state.settings.agentId);
   const activeModels = (state.settings.agentId === 'api'
@@ -722,14 +726,24 @@ function renderComposerPills() {
   let modelLabel =
     effectiveModel === 'cli-default'
       ? 'CLI default'
-      : matchedModel?.label || effectiveModel || (state.settings.agentId === 'antigravity' ? 'Auto Fast' : 'default');
+      : matchedModel?.label || effectiveModel ||
+        (state.settings.agentId === 'antigravity' ? 'Auto Fast' :
+          state.settings.agentId === 'api' ? 'Provider default' : 'CLI default');
   if (state.settings.agentId === 'antigravity' && state.settings.effort && effectiveModel !== 'cli-default') {
     const supportsEffort = !matchedModel || !Array.isArray(matchedModel.efforts) || matchedModel.efforts.length > 0;
     if (supportsEffort) {
       modelLabel = `${modelLabel} (${state.settings.effort})`;
     }
   }
-  els.btnModelInline.textContent = `${agentName} · ${modelLabel}`;
+  const route = describeBackendRoute({
+    ...state.settings,
+    apiBaseUrl: state.settings.apiBaseUrl || activeAgent?.providers?.[state.settings.apiProvider]?.configuredEndpointOrigin,
+    onDeviceVerified: state.health?.inferenceRouting?.onDeviceVerified === true,
+  });
+  els.modelDestination.textContent = route.label;
+  els.modelName.textContent = modelLabel;
+  els.btnModelInline.title = `${route.label} · ${modelLabel}. ${route.detail}`;
+  els.btnModelInline.setAttribute('aria-label', `AI destination ${route.label}, model ${modelLabel}. Change settings`);
   els.chatToolbar.hidden = state.messages.length === 0;
   updateComposerExperienceAction();
 }
@@ -859,6 +873,7 @@ function selectedBackend(settings) {
 function localConnectionDraft() {
   return {
     apiProvider: 'local',
+    inferencePolicy: els.localOnlyInference.checked ? 'local-only' : '',
     apiBaseUrl: els.localApiBaseUrl.value.trim().replace(/\/+$/, ''),
     apiKey: els.localApiKey.value.trim(),
   };
@@ -927,7 +942,11 @@ async function refreshLocalModels() {
   const render = () => renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
   render();
   try {
-    const models = await discoverLocalModels({ serverUrl, baseUrl: apiBaseUrl, apiKey, signal: request.signal });
+    const models = await discoverLocalModels({
+      serverUrl, baseUrl: apiBaseUrl, apiKey,
+      inferencePolicy: localConnectionDraft().inferencePolicy,
+      signal: request.signal,
+    });
     if (state.localModelRequest === request) state.localModelResult = { models };
   } catch (error) {
     if (state.localModelRequest === request) state.localModelResult = { error: error.message };
@@ -1033,20 +1052,27 @@ function renderAgentsAndModels(agents = []) {
     els.agentSelect.value = activeAgentVal;
   }
   renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', activeModelVal, activeEffortVal);
+  renderBackendDisclosure();
 }
 
-function triggerServerWarmup() {
-  if ((state.settings.agentId || 'antigravity') !== 'antigravity') return;
-  const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-  fetch(`${baseUrl}/api/warmup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      agentId: 'antigravity',
-      model: state.settings.model || '',
-      effort: state.settings.effort || '',
-    }),
-  }).catch(() => {});
+function renderBackendDisclosure() {
+  const choice = els.agentSelect.value;
+  const api = choice === 'local' ? localConnectionDraft() : getHostedApiSettings(state.settings);
+  const configuredOrigin = state.health?.agents?.find((agent) => agent.id === 'api')
+    ?.providers?.[api.apiProvider]?.configuredEndpointOrigin;
+  const route = describeBackendRoute({
+    agentId: isApiSelection(choice) ? 'api' : choice,
+    ...api,
+    apiBaseUrl: api.apiBaseUrl || configuredOrigin,
+    onDeviceVerified: choice === 'local' &&
+      api.apiBaseUrl === getLocalApiSettings(state.settings).apiBaseUrl &&
+      state.health?.inferenceRouting?.onDeviceVerified === true,
+  });
+  const credentialHint = isApiSelection(choice) && configuredOrigin && !api.apiBaseUrl && api.apiKey
+    ? (choice === 'local' ? ' Enter the endpoint URL to use your API key with this address.'
+      : ' Enter the endpoint URL in Advanced settings to use your API key with this address.')
+    : '';
+  els.backendDisclosure.textContent = `${route.detail}${credentialHint} Requests may include the job description, relevant resume evidence, and your message.`;
 }
 
 function applyHealthResponse(health) {
@@ -1099,6 +1125,10 @@ function applyHealthResponse(health) {
     return false;
   }
   if (activeAgent?.id === 'api') {
+    if (inferencePolicyFor(state.settings) && !health.inferenceRouting?.onDeviceVerified) {
+      setConnectionStatus('offline', 'Local check needed', 'Connect a verified on-device Ollama server or change the AI backend in Settings.');
+      return false;
+    }
     if (apiReady) {
       setConnectionStatus('ready', 'Ready');
       return true;
@@ -1140,8 +1170,10 @@ async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } 
   setConnectionStatus('checking', 'Checking…');
 
   const fetchHealth = async () => {
-    const qs = forceRefresh ? '?refresh=1' : '';
-    const res = await fetch(`${baseUrl}/api/health${qs}`, { cache: 'no-store' });
+    const query = new URLSearchParams();
+    if (forceRefresh) query.set('refresh', '1');
+    if (inferencePolicyFor(state.settings)) query.set('inferencePolicy', 'local-only');
+    const res = await companionFetch(baseUrl, `/api/health${query.size ? `?${query}` : ''}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   };
@@ -1167,6 +1199,7 @@ async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } 
 }
 
 async function reconnectLocalClients({ silent = false } = {}) {
+  if (inferencePolicyFor(state.settings)) return checkServerHealth({ forceRefresh: true });
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
   const checkId = ++state.healthCheckId;
   els.btnReconnect.disabled = true;
@@ -1174,7 +1207,7 @@ async function reconnectLocalClients({ silent = false } = {}) {
   setConnectionStatus('checking', 'Reconnecting…');
 
   const callReconnect = async () => {
-    const res = await fetch(`${baseUrl}/api/reconnect`, {
+    const res = await companionFetch(baseUrl, '/api/reconnect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1185,7 +1218,7 @@ async function reconnectLocalClients({ silent = false } = {}) {
       cache: 'no-store',
     });
     if (res.status === 404) {
-      const fallback = await fetch(`${baseUrl}/api/health?refresh=1`, { cache: 'no-store' });
+      const fallback = await companionFetch(baseUrl, '/api/health?refresh=1', { cache: 'no-store' });
       if (!fallback.ok) throw new Error(`HTTP ${fallback.status}`);
       return fallback.json();
     }
@@ -1231,6 +1264,12 @@ async function reconnectLocalClients({ silent = false } = {}) {
 
 function renderActiveDraftStrip() {
   const result = state.lastResult;
+  const candidate = result?.candidate;
+  els.candidateStrip.hidden = !candidate;
+  els.candidateLabel.textContent = candidate?.conflict ? 'Draft changed. Review before applying.' : 'Changes ready for review';
+  els.btnApplyCandidate.hidden = candidate?.mode === 'manual' && candidate.pageCount > (result.pageTarget ?? 1);
+  els.btnApplyCandidate.disabled = Boolean(candidate?.conflict || state.mutatingCandidate || state.activeAbortController);
+  els.btnDiscardCandidate.disabled = Boolean(state.mutatingCandidate || state.activeAbortController);
   if (!result) {
     els.btnOpenPreview.hidden = true;
     els.btnSavePdf.hidden = true;
@@ -1254,8 +1293,15 @@ function renderActiveDraftStrip() {
   const pageCount = viewedRevision?.pageCount ?? result.pageCount;
   const overfullCount = viewedRevision?.overfullHboxCount ?? result.overfullHboxCount ?? 0;
   const warn = overfullCount > 0 ? ` · ${overfullCount} overfull` : '';
-  els.draftPageBadge.textContent = pdf ? `${pageCount ?? 1}p${warn}` : tex ? 'LaTeX only' : 'No preview';
-  els.draftPageBadge.classList.toggle('is-warn', Boolean(pdf && pageCount !== 1));
+  const pageTarget = result.pageTarget ?? 1;
+  els.draftPageCount.textContent = pdf ? `${pageCount ?? 1}p${warn}` : tex ? 'LaTeX only' : 'No preview';
+  els.draftPageCount.classList.toggle('is-warn', Boolean(pdf && pageCount > pageTarget));
+  els.draftPageBadge.hidden = Boolean(result.readOnly || !result.resumeId);
+  els.draftPageBadge.disabled = Boolean(state.activeAbortController || state.viewingVersion !== activeVersion);
+  const targets = [...new Set([1, 2, pageTarget, pageCount].filter((number) => Number.isInteger(number) && number > 0))];
+  els.draftPageBadge.replaceChildren(...targets.map((number) => new Option(
+    number === 1 ? '1-page target' : `${number} pages allowed`, String(number), false, number === pageTarget,
+  )));
 
   els.revisionBar.replaceChildren();
   for (const rev of revisions) {
@@ -1270,10 +1316,6 @@ function renderActiveDraftStrip() {
       renderActiveDraftStrip();
       await persistActiveSession();
       if (state.sessionToken !== token || state.viewingVersion !== rev.version) return;
-      if (state.inlineResumeOpen) {
-        void renderInlineResumePreview();
-        return;
-      }
       const { pdf, tex } = draftViewAssets(state.lastResult, rev.version);
       if (!pdf && !tex) return;
       await publishPreviewSession({
@@ -1287,7 +1329,7 @@ function renderActiveDraftStrip() {
 
   els.btnRestoreRevision.hidden = !canRestoreViewingRevision();
   if (!els.btnRestoreRevision.hidden) {
-    els.btnRestoreRevision.textContent = `Use v${state.viewingVersion}`;
+    els.btnRestoreRevision.textContent = 'Restore as Latest';
   }
   setBusy(Boolean(state.activeAbortController));
 }
@@ -1304,7 +1346,61 @@ function editorRestriction() {
   if (result?.readOnly) return 'This archived resume is read-only. Refresh the job tab to start a new draft.';
   if (!result || !state.viewingVersion || state.viewingVersion === activeDraftVersion(result)) return '';
   const current = `Return to v${activeDraftVersion(result)} to edit`;
-  return canRestoreViewingRevision() ? `${current}, or use v${state.viewingVersion} as active.` : `${current}.`;
+  return canRestoreViewingRevision() ? `${current} in chat, or restore v${state.viewingVersion} as latest.` : `${current}.`;
+}
+
+async function changePageTarget() {
+  const draft = state.lastResult;
+  if (!draft?.resumeId || draft.readOnly) return;
+  const serverUrl = currentResumeServerUrl();
+  const pageTarget = Number(els.draftPageBadge.value);
+  els.draftPageBadge.disabled = true;
+  try {
+    const response = await companionFetch(serverUrl, `/api/resumes/${draft.resumeId}/page-target`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageTarget, baseVersion: activeDraftVersion(draft) }),
+    });
+    const updated = await response.json();
+    if (!response.ok) throw new Error(updated.error || 'Could not set the page target.');
+    if (state.lastResult === draft && currentResumeServerUrl() === serverUrl) {
+      const candidate = draft.candidate && draft.candidate.mode !== 'manual' && updated.pageTarget !== draft.pageTarget
+        ? { ...draft.candidate, conflict: true } : draft.candidate;
+      state.lastResult = { ...draft, pageTarget: updated.pageTarget, candidate };
+      await persistActiveSession();
+      await publishPreviewSession({ result: state.lastResult, viewingVersion: state.viewingVersion, status: 'ready' });
+    }
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    renderActiveDraftStrip();
+  }
+}
+
+async function changeCandidate(action) {
+  const draft = state.lastResult;
+  const candidate = draft?.candidate;
+  if (!candidate || state.mutatingCandidate || state.activeAbortController) return;
+  const serverUrl = currentResumeServerUrl();
+  const token = state.sessionToken;
+  state.mutatingCandidate = true;
+  renderActiveDraftStrip();
+  try {
+    const result = await candidateAction(serverUrl, draft.resumeId, action, { candidateId: candidate.id });
+    if (token !== state.sessionToken || !sameDraftIdentity(draft, state.lastResult)) return;
+    if (action === 'apply') {
+      await applyDraftResult(result.draft, serverUrl, { mySessionToken: token, intent: 'edit' });
+    } else {
+      state.lastResult = { ...state.lastResult, candidate: null };
+      await persistActiveSession();
+      await publishPreviewSession({ result: state.lastResult, status: 'ready' });
+    }
+  } catch (error) {
+    showToast(error.message, 'error');
+    void refreshActiveResume();
+  } finally {
+    state.mutatingCandidate = false;
+    renderActiveDraftStrip();
+  }
 }
 
 /**
@@ -1510,7 +1606,7 @@ function appendSaveExperience(container, outcome) {
     button.disabled = true;
     feedback.textContent = 'Saving experience…';
     try {
-      const response = await fetch(`${normalizeServerUrl(state.settings.serverUrl)}/api/chat/experience`, {
+      const response = await companionFetch(normalizeServerUrl(state.settings.serverUrl), '/api/chat/experience', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'omit',
@@ -1643,6 +1739,7 @@ async function applyDraftResult(donePayload, baseUrl, {
   remainingOverflowEditable = false,
   remainingShortenTargets = [],
 } = {}) {
+  if (state.sessionToken !== mySessionToken) return;
   if (!sameDraftIdentity(state.lastResult, donePayload) || currentResumeServerUrl() !== baseUrl ||
       compareDraftRevisions(donePayload, state.lastResult) >= 0) {
     state.lastResult = donePayload;
@@ -1661,16 +1758,10 @@ async function applyDraftResult(donePayload, baseUrl, {
   state.jobTitleManual = false;
   updateJobDisplay();
   renderActiveDraftStrip();
-  if (state.inlineResumeOpen) void renderInlineResumePreview();
 
   const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, activeDraftVersion(donePayload))}`;
-  if (state.folder?.handle && state.folder.permission === 'granted') {
-    try {
-      await savePdfToSelectedFolder(fullDownloadUrl, donePayload.pdfFilename, { interactive: false });
-    } catch {
-      // non-fatal; user can still click Save PDF
-    }
-  }
+  const folderExport = intent === 'generate' && activeDraftVersion(donePayload) === 1
+    ? await autoExportDraft(baseUrl, donePayload, 1) : null;
 
   if (state.sessionToken !== mySessionToken) return;
 
@@ -1724,11 +1815,9 @@ async function applyDraftResult(donePayload, baseUrl, {
     progress: 100,
     statusMessage: '',
     bumpNonce: true,
-    openWindow: !state.browsingResumes && !state.inlineResumeOpen,
-    focusWindow: intent === 'generate',
   });
 
-  if (state.settings.autoSaveAs && intent === 'generate' && !state.browsingResumes) {
+  if (state.settings.autoSaveAs && !state.folder?.handle && !folderExport && intent === 'generate' && !state.browsingResumes) {
     await triggerSaveAsDialog(fullDownloadUrl, donePayload.pdfFilename);
   }
 }
@@ -1754,7 +1843,7 @@ async function runPreviewConfirm(msg, { repreviewOnLatest = false, feedback } = 
       if (body.extraShortens.some(({ text }) => !text.trim())) throw new Error('Enter wording for the selected bullet or choose Keep original.');
     }
     if (feedback) feedback.textContent = 'Checking one-page layout…';
-    const response = await fetch(`${baseUrl}/api/chat/preview-confirm`, {
+    const response = await companionFetch(baseUrl, '/api/chat/preview-confirm', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit', redirect: 'error',
       body: JSON.stringify(body), signal: AbortSignal.timeout(45_000),
     });
@@ -1798,7 +1887,7 @@ async function runDiscardConfirm(msg, feedback) {
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
   try {
     if (!msg.reviewUnavailable) {
-      const response = await fetch(`${baseUrl}/api/chat/discard-confirm`, {
+      const response = await companionFetch(baseUrl, '/api/chat/discard-confirm', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit', redirect: 'error',
         body: JSON.stringify({ token, sessionKey: state.sessionKey }),
         signal: AbortSignal.timeout(15_000),
@@ -2073,7 +2162,7 @@ function appendConfirmEditAction(container, msg) {
       ...(confirmable.length >= 2 && chosen.length < confirmable.length ? { selectedOperationIds: chosen } : {}),
     };
     try {
-      const response = await fetch(`${baseUrl}/api/chat/confirm-edit`, {
+      const response = await companionFetch(baseUrl, '/api/chat/confirm-edit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'omit',
@@ -2429,7 +2518,6 @@ function createMessageElement(msg) {
       }
       state.viewingVersion = messageVersion;
       renderActiveDraftStrip();
-      if (state.inlineResumeOpen) void renderInlineResumePreview();
       await openPreviewFromGesture();
     });
 
@@ -2504,13 +2592,20 @@ function appendStreamingPlaceholder(initialText) {
   };
 }
 
+function runInProgress() {
+  return state.activeRun && !['complete', 'failed', 'cancelled', 'interrupted'].includes(state.activeRun.state);
+}
+
 function setBusy(busy) {
-  const restriction = editorRestriction();
-  els.btnGenerate.disabled = busy || Boolean(restriction);
+  const editorNote = editorRestriction();
+  const restriction = editorNote || (!canChatForCapture() ? 'Load or review a job description to continue.' : '');
+  els.btnGenerate.disabled = busy || Boolean(runInProgress()) || Boolean(editorNote) || !canGenerateForCapture();
   els.btnSend.hidden = busy;
-  els.btnSend.disabled = Boolean(restriction);
+  els.btnSend.disabled = Boolean(runInProgress() || restriction);
   els.chatInput.readOnly = Boolean(restriction);
-  els.btnStop.hidden = !busy;
+  els.btnPasteJob.hidden = busy || !['checking', 'parked'].includes(state.capture.status);
+  els.btnAcceptJobCapture.disabled = busy || els.jdTextarea.value.trim().length < 30;
+  els.btnStop.hidden = !busy || Boolean(state.activeRun);
   els.btnRestoreRevision.disabled = busy;
   els.btnClearChat.disabled = busy;
   for (const button of els.revisionBar.querySelectorAll('button')) button.disabled = busy;
@@ -2523,35 +2618,55 @@ function setBusy(busy) {
 }
 
 async function triggerSaveAsDialog(url, filename) {
-  const resp = await chrome.runtime.sendMessage({
-    type: 'SAVE_PDF_AS',
-    url,
-    filename,
-  });
-  if (!resp?.ok) {
-    showToast(`Save As failed: ${resp?.error || 'Unknown error'}`, 'error');
+  try {
+    const pdf = await fetchPdf(new URL(url).origin, url);
+    await savePdfAs(pdf, filename);
+  } catch (error) {
+    showToast(`Save PDF: ${error.message}`, 'error');
     return false;
   }
   return true;
 }
 
 async function savePdfToSelectedFolder(downloadUrl, filename, { interactive = false } = {}) {
-  if (!state.folder?.handle) return { saved: false, reason: 'no-folder' };
+  const folder = state.folder;
+  if (!folder?.handle) return { saved: false, reason: 'no-folder' };
 
   if (interactive) {
-    const perm = await requestFolderPermission(state.folder.handle);
-    state.folder.permission = perm;
+    const perm = await requestFolderPermission(folder.handle);
+    if (state.folder !== folder) return { saved: false, reason: 'folder-changed' };
+    folder.permission = perm;
     renderFolderState();
     if (perm !== 'granted') return { saved: false, reason: 'denied' };
-  } else if (state.folder.permission !== 'granted') {
+  } else if (folder.permission !== 'granted') {
     return { saved: false, reason: 'permission-needed' };
   }
 
-  const res = await fetch(downloadUrl, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const buffer = await res.arrayBuffer();
-  await writePdfToFolder(state.folder.handle, filename, buffer);
-  return { saved: true, folderName: state.folder.name };
+  const pdf = await fetchPdf(new URL(downloadUrl).origin, downloadUrl);
+  const buffer = await pdf.arrayBuffer();
+  if (state.folder !== folder) return { saved: false, reason: 'folder-changed' };
+  const file = await writePdfToFolder(folder.handle, filename, buffer);
+  return { saved: true, ...file };
+}
+
+async function autoExportDraft(serverUrl, draft, version) {
+  if (!state.folder?.handle && isFolderPickerSupported()) {
+    const seq = state.folderSeq;
+    const folder = await getSavedFolder();
+    if (folder && state.folderSeq === seq && !state.folder?.handle) {
+      state.folder = folder;
+      renderFolderState();
+    }
+  }
+  if (!state.folder?.handle) return null;
+  try {
+    const saved = await savePdfToSelectedFolder(`${serverUrl}${draftPdfPath(draft, version)}`, draft.pdfFilename);
+    if (!saved.saved) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
+    return saved;
+  } catch {
+    showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
+    return { saved: false };
+  }
 }
 
 async function saveCurrentPdf(result = state.lastResult, version = state.viewingVersion) {
@@ -2562,7 +2677,8 @@ async function saveCurrentPdf(result = state.lastResult, version = state.viewing
     try {
       const folderRes = await savePdfToSelectedFolder(url, result.pdfFilename, { interactive: true });
       if (folderRes.saved) {
-        showToast(`Saved ${result.pdfFilename} to "${folderRes.folderName}".`, 'success');
+        showToast(`Saved ${folderRes.filename} to "${folderRes.folderName}".`, 'success');
+        return;
       }
     } catch (err) {
       showToast(`Folder save failed: ${err.message}`, 'error');
@@ -2613,13 +2729,87 @@ async function ensureServerAwake(baseUrl, progressHandle) {
   }
 }
 
-async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopup = false, retryAction = null }) {
+const runStorageKey = () => `paintItBlackRun:${state.hostWindowId}`;
+
+function setActiveRun(run) {
+  state.activeRun = run;
+  els.runStrip.hidden = !run;
+  els.runLabel.textContent = run ? `${run.label} · ${run.status || 'Working…'}` : '';
+  els.btnStopRun.hidden = !run || !['running', 'cancelling', undefined].includes(run.state);
+  els.btnStopRun.disabled = run?.state === 'cancelling';
+  setBusy(Boolean(state.activeAbortController));
+}
+
+async function stopActiveRun() {
+  const run = state.activeRun;
+  if (!run || run.state === 'cancelling') return;
+  try {
+    const response = await companionFetch(run.serverUrl, `/api/runs/${run.id}/cancel`, { method: 'POST' });
+    if (!response.ok) throw new Error('The Companion could not stop this run.');
+    if (!state.activeAbortController && state.activeRun === run) await resumeWindowRun();
+  } catch (error) {
+    showToast(error.message, 'error');
+  }
+}
+
+async function switchToRun() {
+  const run = state.activeRun;
+  if (!run) return;
+  if (state.sessionKey !== run.sessionKey && !state.activeAbortController) {
+    const saved = await readJobSession(run.jobUrl) || await readWindowSession(state.hostWindowId);
+    if (saved?.sessionKey !== run.sessionKey) {
+      showToast('Open this job from Resumes to view its result.', 'info');
+      return;
+    }
+    await replaceEditorSession(saved);
+  }
+  if (!state.activeAbortController) await resumeWindowRun();
+  if (state.lastResult && state.sessionKey === run.sessionKey) await openPreviewFromGesture();
+}
+
+async function resumeWindowRun() {
+  if (state.activeAbortController) return;
+  const key = runStorageKey();
+  const run = (await chrome.storage.session.get(key))[key];
+  if (!run) return;
+  setActiveRun(run);
+  if (state.sessionKey === run.sessionKey) {
+    await streamEndpoint({ endpoint: run.endpoint, initialStatus: 'Reconnecting to this run…', resumeRun: run });
+    return;
+  }
+  try {
+    const response = await companionFetch(run.serverUrl, `/api/runs/${run.id}`);
+    const status = response.ok && await response.json();
+    if (state.activeRun !== run) return;
+    if (status) {
+      setActiveRun({ ...run, state: status.state, status: status.state });
+      if (status.state === 'complete' && run.endpoint === '/api/tailor' && status.draft?.version === 1) {
+        const first = await companionFetch(run.serverUrl, `/api/resumes/${encodeURIComponent(status.draft.resumeId)}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: 1 }),
+        });
+        if (first.ok) await autoExportDraft(run.serverUrl, (await first.json()).draft, 1);
+      }
+    } else if (response.status === 404) {
+      await chrome.storage.session.remove(key);
+      setActiveRun(null);
+    }
+  } catch { /* The pinned run can be reconnected when the Companion returns. */ }
+}
+
+async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopup = false, retryAction = null, resumeRun = null }) {
   const mySessionToken = state.sessionToken;
-  const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-  const payload = state.resumeId ? { ...requestBody, resumeId: state.resumeId } : requestBody;
+  const baseUrl = resumeRun?.serverUrl || normalizeServerUrl(state.settings.serverUrl);
+  const run = resumeRun || {
+    id: crypto.randomUUID(), endpoint, serverUrl: baseUrl, sessionKey: state.sessionKey, jobUrl: state.jobSessionUrl,
+    label: [els.companyInput.value.trim(), els.jobTitleInput.value.trim()].filter(Boolean).join(' · ') || 'Current job',
+  };
+  const payload = { ...requestBody, ...(state.resumeId && { resumeId: state.resumeId }), runId: run.id,
+    ...(state.lastResult && { pageTarget: state.lastResult.pageTarget ?? 1 }),
+  };
   const progressHandle = appendStreamingPlaceholder(initialStatus);
   const abortController = new AbortController();
   let reconnect = false;
+  let finished = false;
   const handleTransportFailure = (error) => {
     abortController.signal.throwIfAborted();
     if (!(error instanceof TypeError)) throw error;
@@ -2627,10 +2817,12 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     throw new Error('Connection to the companion failed. Check its URL and make sure it is running.');
   };
   state.activeAbortController = abortController;
+  setActiveRun({ ...run, state: 'running', status: initialStatus });
   setBusy(true);
-  void persistActiveSession();
 
   try {
+    await chrome.storage.session.set({ [runStorageKey()]: run });
+    await persistActiveSession();
     if (notifyPopup && state.lastResult) {
       await publishPreviewSession({
         status: 'regenerating',
@@ -2641,7 +2833,9 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     await ensureServerAwake(baseUrl, progressHandle);
     if (state.sessionToken !== mySessionToken) return;
 
-    const response = await fetch(`${baseUrl}${endpoint}`, {
+    const response = await companionFetch(baseUrl, resumeRun ? `/api/runs/${run.id}/events` : endpoint, resumeRun ? {
+      signal: abortController.signal,
+    } : {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2651,6 +2845,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     if (state.sessionToken !== mySessionToken) return;
 
     if (!response.ok || !response.body) {
+      if (!resumeRun || response.status === 404) finished = true;
       let detail = `HTTP ${response.status}`;
       try {
         const errJson = await response.json();
@@ -2666,6 +2861,8 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     let buffer = '';
     let donePayload = null;
     let chatPayload = null;
+    let candidatePayload = null;
+    let runStatus = null;
     let streamError = null;
 
     const handleBlock = async (block) => {
@@ -2689,6 +2886,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
 
       if (eventName === 'stage') {
         progressHandle.update(data.progress, data.message);
+        setActiveRun({ ...run, state: 'running', status: data.message || 'Working…' });
         if (notifyPopup && state.lastResult && data.step !== 'done') {
           await publishPreviewSession({
             status: 'regenerating',
@@ -2700,6 +2898,10 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
         progressHandle.update(undefined, data.text);
       } else if (eventName === 'chat') {
         chatPayload = data;
+      } else if (eventName === 'candidate') {
+        candidatePayload = data.candidate;
+      } else if (eventName === 'run') {
+        runStatus = data;
       } else if (eventName === 'done') {
         donePayload = data;
       } else if (eventName === 'error') {
@@ -2721,6 +2923,24 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     if (buffer.trim()) await handleBlock(buffer);
     if (state.sessionToken !== mySessionToken) return;
 
+    finished = Boolean(streamError || donePayload || chatPayload || candidatePayload ||
+      (runStatus && !['running', 'cancelling'].includes(runStatus.state)));
+    if (!donePayload && runStatus?.draft?.resumeId) {
+      const recovered = await companionFetch(baseUrl, `/api/resumes/${runStatus.draft.resumeId}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      if (recovered.ok) donePayload = (await recovered.json()).draft;
+    }
+    candidatePayload ||= runStatus?.candidate;
+    if (runStatus?.state === 'cancelled') {
+      showToast('Stopped.', 'info');
+      if (notifyPopup) await publishPreviewSession({ status: 'ready' });
+      return;
+    }
+    if (runStatus?.state === 'interrupted' && !candidatePayload && !donePayload) {
+      throw new Error('The Companion restarted before finishing. Start the request again when ready.');
+    }
+
     if (streamError) {
       const err = new Error(streamError.message || 'Request failed');
       err.code = streamError.code;
@@ -2729,6 +2949,13 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     }
 
     progressHandle.remove();
+    if (candidatePayload && state.lastResult?.resumeId === candidatePayload.resumeId) {
+      state.lastResult = { ...state.lastResult, candidate: candidatePayload };
+      renderActiveDraftStrip();
+      await publishPreviewSession({ status: 'ready', result: state.lastResult, viewingVersion: activeDraftVersion(state.lastResult) });
+      await persistActiveSession();
+      if (!chatPayload) return;
+    }
 
     // Answers, confirmation previews, and clarification requests leave the current draft in place.
     if (chatPayload) {
@@ -2789,6 +3016,11 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       }
     }
   } finally {
+    progressHandle.remove();
+    if (finished && state.activeRun?.id === run.id) {
+      await chrome.storage.session.remove(runStorageKey()).catch(() => {});
+      setActiveRun(null);
+    }
     if (state.sessionToken === mySessionToken) {
       state.activeAbortController = null;
       setBusy(false);
@@ -2798,15 +3030,11 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
 }
 
 async function handleOneClickGenerate() {
-  if (state.activeAbortController || editorRestriction()) return;
+  if (state.activeAbortController || runInProgress() || editorRestriction() ||
+      !await validateActiveJobCapture({ generate: true }) || state.activeAbortController || runInProgress()) return;
+  const pending = state.lastResult?.candidate;
+  if (pending && !window.confirm('Replace the pending preview with a new draft?')) return;
   const jd = els.jdTextarea.value.trim();
-  if (jd.length < 30) {
-    els.jobEditor.hidden = false;
-    els.btnToggleJobEdit.setAttribute('aria-expanded', 'true');
-    els.jdTextarea.focus();
-    showToast('Open a job posting tab and refresh, or paste the job description.', 'error');
-    return;
-  }
 
   state.messages.push({
     role: 'user',
@@ -2815,12 +3043,15 @@ async function handleOneClickGenerate() {
   renderChatThread();
 
   await streamEndpoint({
-    endpoint: '/api/tailor',
+    endpoint: state.lastResult ? '/api/regenerate' : '/api/tailor',
     initialStatus: `Tailoring resume with ${getActiveAgentDisplayName()}…`,
     notifyPopup: Boolean(draftViewAssets(state.lastResult, state.viewingVersion).pdf),
     retryAction: { type: 'generate' },
     requestBody: {
       sessionKey: state.sessionKey,
+      ...(state.lastResult && { folderSlug: state.lastResult.folderSlug, mode: 'fresh',
+        feedback: 'Regenerate for this posting.', baseVersion: activeDraftVersion(state.lastResult) }),
+      ...(pending && { replacesCandidateId: pending.id }),
       companyName: els.companyInput.value.trim(),
       jobTitle: els.jobTitleInput.value.trim(),
       companyManual: state.companyManual,
@@ -2838,7 +3069,7 @@ async function handleOneClickGenerate() {
 
 async function handleChatSubmit(event, retry = null) {
   event.preventDefault();
-  if (state.activeAbortController || editorRestriction()) return;
+  if (state.activeAbortController || runInProgress() || editorRestriction()) return;
 
   if (state.lastResult?.resumeId) {
     try {
@@ -2851,7 +3082,9 @@ async function handleChatSubmit(event, retry = null) {
   }
 
   const text = (retry?.text || els.chatInput.value).trim();
-  if (!text) return;
+  if (!text || !await validateActiveJobCapture() || state.activeAbortController || runInProgress() || editorRestriction()) return;
+  const pending = state.lastResult?.candidate;
+  if (pending && !window.confirm('Replace the pending preview if this request changes the draft?')) return;
   const retryIndex = retry?.messageId
     ? state.messages.findIndex(({ role, id }) => role === 'user' && id === retry.messageId) : -1;
   const messageId = retryIndex >= 0 ? retry.messageId : crypto.randomUUID();
@@ -2884,6 +3117,7 @@ async function handleChatSubmit(event, retry = null) {
       message: text,
       history: priorHistory,
       folderSlug: state.lastResult?.folderSlug || '',
+      ...(pending && { replacesCandidateId: pending.id }),
       ...(Number.isSafeInteger(baseVersion) && baseVersion > 0 ? { baseVersion } : {}),
       companyName: els.companyInput.value.trim(),
       jobTitle: els.jobTitleInput.value.trim(),
@@ -2908,6 +3142,7 @@ function backendRequestSettings() {
     apiProvider: apiProvider || 'openai',
     apiKey: agentId === 'api' ? apiKey || '' : '',
     apiBaseUrl: agentId === 'api' ? apiBaseUrl || '' : '',
+    ...(inferencePolicyFor(state.settings) && { inferencePolicy: 'local-only' }),
   };
 }
 
@@ -2916,12 +3151,11 @@ function setEditorVisible(visible) {
   els.editorJobStrip.hidden = !visible;
   els.editorChat.hidden = !visible;
   if (!visible) {
-    clearInlineResumePreview();
     state.navCheckSeq += 1;
     clearTimeout(state.navDebounceTimer);
     clearTimeout(state.navRetryTimer);
-  } else {
-    void renderInlineResumePreview();
+  } else if (!state.activeAbortController) {
+    void checkActiveJobTab();
   }
 }
 
@@ -2937,11 +3171,15 @@ async function resetDraftKeepingJob() {
     companyManual: state.companyManual,
     jobTitleManual: state.jobTitleManual,
     jobDescriptionManual: state.jobDescriptionManual,
+    manualJobTabId: state.manualJobTabId,
+    manualJobTabUrl: state.manualJobTabUrl,
+    capturedSourceKey: state.capturedSourceKey,
+    confirmedCaptureDigest: state.confirmedCaptureDigest,
   };
   await replaceEditorSession(job, { keepOutgoing: false });
 }
 
-async function replaceEditorSession(session, { keepOutgoing = true } = {}) {
+async function replaceEditorSession(session, { keepOutgoing = true, openPreview = false, focusPreview = false } = {}) {
   if (keepOutgoing) void persistActiveSession();
   resetSession();
   restoreSavedSessionIntoState(session);
@@ -2951,7 +3189,9 @@ async function replaceEditorSession(session, { keepOutgoing = true } = {}) {
     await publishPreviewSession({
       status: state.lastResult ? 'ready' : 'idle',
       progress: state.lastResult ? 100 : 0,
-      sameWindowOnly: true,
+      sameWindowOnly: !openPreview,
+      openWindow: openPreview && Boolean(state.lastResult),
+      focusWindow: focusPreview,
       bumpNonce: true,
     }).catch(() => {});
     if (!state.initializing) void refreshActiveResume();
@@ -2963,16 +3203,19 @@ async function activateResume(result) {
     throw new Error('The companion could not open the selected resume.');
   }
   const activeTab = await getActiveTab().catch(() => null);
-  const archiveTabUrl = isTrackableWebUrl(activeTab?.url) ? normalizeJobUrl(activeTab.url) : '';
+  const previousCapture = state.capture;
+  const previousNav = state.navCheckSeq;
+  const archiveTabUrl = normalizeJobUrl(activeTab?.url);
   if (result.kind === 'draft') {
     const version = result.viewingVersion || result.draft.viewingVersion || activeDraftVersion(result.draft);
     const details = { ...result.draft, resumeId: result.resumeId, retrievedVersion: version };
+    const { pdf, tex } = draftViewAssets(details, version);
     await replaceEditorSession({
       resumeId: result.resumeId,
       resumeServerUrl: normalizeServerUrl(state.settings.serverUrl),
       archiveTabUrl,
+      archiveTabId: activeTab?.id,
       jobSessionUrl: '',
-      inlineResumeOpen: true,
       sessionUrl: normalizeJobUrl(details.sourceUrl || '') || `resume:${result.resumeId}`,
       lastResult: details,
       viewingVersion: version,
@@ -2982,7 +3225,8 @@ async function activateResume(result) {
         missingKeywords: details.missingKeywords || [],
         impactGaps: details.impactGaps || [],
       }],
-    });
+    }, { openPreview: Boolean(pdf || tex), focusPreview: Boolean(pdf || tex) });
+    if (previousNav === state.navCheckSeq) setJobCapture({ status: 'archive', tabId: activeTab?.id, url: archiveTabUrl });
   } else {
     await replaceEditorSession({
       company: els.companyInput.value,
@@ -2995,9 +3239,14 @@ async function activateResume(result) {
       companyManual: state.companyManual,
       jobTitleManual: state.jobTitleManual,
       jobDescriptionManual: state.jobDescriptionManual,
+      manualJobTabId: state.manualJobTabId,
+      manualJobTabUrl: state.manualJobTabUrl,
+      capturedSourceKey: state.capturedSourceKey,
+      confirmedCaptureDigest: state.confirmedCaptureDigest,
       resumeId: result.resumeId,
       archiveTabUrl,
     });
+    if (previousNav === state.navCheckSeq) setJobCapture(previousCapture);
     showToast(`Loaded ${result.name || result.masterFilename || 'master resume'}.`, 'success');
   }
   if (state.health && !state.health.masters?.length) applyHealthResponse(state.health);
@@ -3011,60 +3260,83 @@ async function handleDeletedResume(item) {
   }
 }
 
-async function consumePendingSelection() {
-  if (els.experiencesDialog.open) return false;
+const CAPTURE_SOURCE_LABELS = {
+  ashby: 'Ashby', greenhouse: 'Greenhouse', lever: 'Lever', linkedin: 'LinkedIn',
+  workday: 'Workday', indeed: 'Indeed', 'json-ld': 'Structured posting', selection: 'Highlighted text',
+};
+function jobPageOrigin(value) {
   try {
-    const ownKey = pendingSelectionKey(state.hostWindowId);
-    const stored = await chrome.storage.session.get([ownKey, 'pendingSelection']);
-    const key = stored[ownKey] ? ownKey : 'pendingSelection';
-    const pendingSelection = stored[key];
-    if (pendingSelection?.text && (pendingSelection.windowId == null || pendingSelection.windowId === state.hostWindowId)) {
-      if (state.activeAbortController) return false;
-      const seq = ++state.navCheckSeq;
-      const nextUrl = pendingSelection.url || '';
-      const nextNorm = normalizeJobUrl(nextUrl);
-      const token = state.sessionToken;
-      const isCurrent = () => state.sessionToken === token && state.navCheckSeq === seq &&
-        !state.activeAbortController && !els.experiencesDialog.open;
-      const capture = {
-        sessionUrl: nextNorm,
-        jobSessionUrl: nextNorm,
-        jobDescription: pendingSelection.text,
-        sourceUrl: nextUrl,
-        pageTitle: pendingSelection.pageTitle || '',
-        jobDescriptionManual: true,
-      };
-      if (nextNorm && nextNorm !== state.jobSessionUrl) {
-        const saved = await readJobSession(nextNorm).catch(() => null);
-        if (!isCurrent()) return false;
-        await chrome.storage.session.remove(key);
-        if (!isCurrent()) return false;
-        await replaceEditorSession({ ...saved, ...capture });
-      } else {
-        await chrome.storage.session.remove(key);
-        if (!isCurrent()) return false;
-        els.jdTextarea.value = capture.jobDescription;
-        state.sourceUrl = capture.sourceUrl;
-        state.pageTitle = capture.pageTitle;
-        state.jobDescriptionManual = true;
-        updateJobDisplay();
-        await persistActiveSession();
-      }
-      showToast('Loaded highlighted job description.', 'success');
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+async function canReadJobTab(tab) {
+  const origin = jobPageOrigin(tab.url);
+  if (!origin) return false;
+  if (state.gestureCaptureOrigins.get(tab.id) === origin) return true;
+  const pattern = jobBoardPattern(tab.url);
+  if (pattern) return chrome.permissions.contains({ origins: [pattern] });
+  return customCareersSiteAllowed(customCareersSite(tab.url));
+}
+
+function activeTabMatches(tab, tabId) {
+  return tab?.id === tabId && tab.active === true &&
+    (state.hostWindowId === null || tab.windowId === state.hostWindowId);
+}
+
+async function capturePageIdentity(tabId, documentId) {
+  const [injection] = await chrome.scripting.executeScript({
+    target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
+    func: () => location.href,
+  });
+  return injection && { url: normalizeJobUrl(injection.result), documentId: injection.documentId };
+}
+
+async function consumePendingSelection() {
+  if (state.activeAbortController || els.experiencesDialog.open || state.browsingResumes) return false;
+  const seq = state.navCheckSeq;
+  try {
+    const key = pendingSelectionKey(state.hostWindowId);
+    const pending = (await chrome.storage.session.get(key))[key];
+    if (pending?.tabId == null) return false;
+    await chrome.storage.session.remove(key);
+    const pageUrl = normalizeJobUrl(pending.url);
+    const active = await getActiveTab();
+    if (!pageUrl || seq !== state.navCheckSeq || !activeTabMatches(active, pending.tabId) ||
+        normalizeJobUrl(active.url) !== pageUrl || pending.capturedAt <= (state.tabNavigationTimes.get(active.id) || 0) ||
+        state.activeAbortController) return false;
+    const identity = await capturePageIdentity(active.id);
+    if (seq !== state.navCheckSeq || !identity || identity.url !== pageUrl || state.activeAbortController) return false;
+    state.gestureCaptureOrigins.set(active.id, jobPageOrigin(identity.url));
+    if (!pending.text) {
+      scheduleAutoPageCheck(active.id, { explicit: true, allowRetry: true });
       return true;
     }
+    const extracted = {
+      ...identity,
+      pageTitle: pending.pageTitle,
+      jobDescription: pending.text,
+      extractorSource: 'selection',
+      isJobPage: true,
+    };
+    const isCurrent = () => seq === state.navCheckSeq && !state.activeAbortController;
+    if (!await showJobSession(extracted, active, { isCurrent })) return false;
+    showToast('Loaded highlighted job description.', 'success');
+    return true;
   } catch {
-    // ignore
+    return false;
   }
-  return false;
 }
 
 async function extractTabFields(tabId) {
-  const results = await chrome.scripting.executeScript({
+  const [injection] = await chrome.scripting.executeScript({
     target: { tabId },
     files: ['content/extract-jd.js'],
   });
-  return results?.[0]?.result || null;
+  return injection?.result ? { ...injection.result, documentId: injection.documentId } : null;
 }
 
 async function getActiveTab() {
@@ -3073,118 +3345,191 @@ async function getActiveTab() {
   return tab;
 }
 
-async function showJobSession(extracted, tab, { saved, isCurrent = () => true, remember = true } = {}) {
-  const rawUrl = extracted?.url || tab?.url || '';
-  const jobUrl = remember ? normalizeJobUrl(rawUrl) : '';
-  const stored = saved === undefined ? await readJobSession(jobUrl).catch(() => null) : saved;
-  if (!isCurrent() || state.activeAbortController) return false;
-  const job = { sourceUrl: rawUrl, pageTitle: extracted?.pageTitle || tab?.title || '' };
-  if (jobUrl && state.jobSessionUrl === jobUrl) {
-    state.sourceUrl = job.sourceUrl;
-    state.pageTitle = job.pageTitle;
-    if (!state.companyManual && !state.lastResult && extracted?.company) els.companyInput.value = extracted.company;
-    if (!state.jobTitleManual && !state.lastResult && extracted?.jobTitle) els.jobTitleInput.value = extracted.jobTitle;
-    if (!state.jobDescriptionManual && extracted?.jobDescription) els.jdTextarea.value = extracted.jobDescription;
-    updateJobDisplay();
-    await persistActiveSession();
-    void refreshActiveResume();
+function sourcePostingKey({ company, jobTitle } = {}) {
+  return company && jobTitle ? JSON.stringify([company.trim().toLowerCase(), jobTitle.trim().toLowerCase()]) : '';
+}
+
+async function captureDigest({ company, jobTitle, jobDescription }) {
+  const source = JSON.stringify([company, jobTitle, jobDescription]);
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function showJobSession(extracted, tab, { isCurrent }) {
+  const jobUrl = normalizeJobUrl(extracted.url || tab.url);
+  const sourceKey = sourcePostingKey(extracted);
+  const [stored, digest] = await Promise.all([
+    readJobSession(jobUrl).catch(() => null),
+    captureDigest(extracted),
+  ]);
+  if (!isCurrent()) return false;
+  const changedPosting = sourceKey && state.capturedSourceKey && sourceKey !== state.capturedSourceKey;
+  const sameSession = jobUrl === state.jobSessionUrl && !changedPosting && state.archiveTabId == null;
+  const sameStoredPosting = !sourceKey || !stored?.capturedSourceKey || sourceKey === stored.capturedSourceKey;
+  const selected = extracted.extractorSource === 'selection';
+  const confirmedDigest = sameSession ? state.confirmedCaptureDigest : sameStoredPosting && stored?.confirmedCaptureDigest;
+  const uncertain = !selected && confirmedDigest !== digest && (
+    !extracted.isJobPage || !extracted.company || !extracted.jobTitle || !CAPTURE_SOURCE_LABELS[extracted.extractorSource]
+  );
+  const pageFields = {
+    sourceUrl: safeHttpUrl(jobUrl),
+    pageTitle: extracted.pageTitle || tab.title || '',
+    capturedSourceKey: sourceKey || (sameSession ? state.capturedSourceKey : sameStoredPosting && stored?.capturedSourceKey) || '',
+  };
+  if (sameSession) {
+    Object.assign(state, pageFields);
+    if (!state.companyManual && !state.lastResult && extracted.company) els.companyInput.value = extracted.company;
+    if (!state.jobTitleManual && !state.lastResult && extracted.jobTitle) els.jobTitleInput.value = extracted.jobTitle;
+    if (selected || (!state.jobDescriptionManual && extracted.jobDescription)) els.jdTextarea.value = extracted.jobDescription;
+    if (selected) state.jobDescriptionManual = true;
   } else {
+    const resume = sameStoredPosting ? stored : null;
     await replaceEditorSession({
-      company: extracted?.company || '',
-      jobTitle: extracted?.jobTitle || '',
-      jobDescription: extracted?.jobDescription || '',
-      ...stored,
-      ...job,
+      ...resume,
+      ...pageFields,
+      company: resume?.companyManual || resume?.lastResult ? resume.company : extracted.company,
+      jobTitle: resume?.jobTitleManual || resume?.lastResult ? resume.jobTitle : extracted.jobTitle,
+      jobDescription: !selected && resume?.jobDescriptionManual ? resume.jobDescription : extracted.jobDescription,
+      jobDescriptionManual: selected || Boolean(resume?.jobDescriptionManual),
       sessionUrl: jobUrl,
       jobSessionUrl: jobUrl,
     }, { keepOutgoing: !state.initializing });
-    if (!stored) triggerServerWarmup();
   }
+  if (!isCurrent()) return false;
+  setJobCapture({
+    status: uncertain ? 'review' : 'ready',
+    tabId: tab.id,
+    documentId: extracted.documentId,
+    url: jobUrl,
+    digest,
+    selected,
+    source: CAPTURE_SOURCE_LABELS[extracted.extractorSource] || displayUrlHost(jobUrl),
+    hint: uncertain ? 'Review the captured job details before using them.' : '',
+  });
+  await persistActiveSession();
+  void refreshActiveResume();
   return true;
 }
 
-async function extractFromActiveTab() {
-  if (state.activeAbortController) {
-    showToast('The current resume request is still running.', 'info');
-    return;
-  }
-  const seq = ++state.navCheckSeq;
-  try {
-    const tab = await getActiveTab();
-    if (!tab?.id || !isTrackableWebUrl(tab.url)) {
-      showToast('Switch to a job posting tab first, then click Refresh.', 'info');
-      updateJobDisplay();
-      return;
-    }
-
-    const extracted = await extractTabFields(tab.id);
-    if (!extracted) {
-      showToast('Could not extract job details from this page.', 'error');
-      return;
-    }
-
-    const fresh = await chrome.tabs.get(tab.id).catch(() => null);
-    const isCurrent = () => seq === state.navCheckSeq && fresh?.active &&
-      normalizeJobUrl(fresh.url) === normalizeJobUrl(extracted.url || tab.url);
-    if (!await showJobSession(extracted, tab, { isCurrent })) return;
-
-    showToast('Job details refreshed.', 'success');
-  } catch (err) {
-    showToast(`Could not read tab: ${err.message}`, 'error');
-  }
+function parkJobCapture(tabId, hint = 'Click the Paint It Black toolbar icon on a job tab, or paste the description.') {
+  setJobCapture({ status: 'parked', tabId, hint });
 }
 
-async function checkTabForNewJobPage(tabId, seq, { allowRetry = false } = {}) {
+async function beginManualJob() {
+  if (state.activeAbortController || state.browsingResumes) return;
+  const seq = ++state.navCheckSeq;
+  const tab = await getActiveTab().catch(() => null);
+  if (seq !== state.navCheckSeq || !tab?.id) return;
+  const url = normalizeJobUrl(tab.url);
+  if (state.manualJobTabId !== tab.id || state.manualJobTabUrl !== url) {
+    await replaceEditorSession({ manualJobTabId: tab.id, manualJobTabUrl: url, jobDescriptionManual: true });
+  }
+  if (seq !== state.navCheckSeq) return;
+  setJobCapture({ status: 'manual', tabId: tab.id, url });
+  setJobEditorOpen(true);
+  els.jdTextarea.focus();
+}
+
+async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry = false } = {}) {
   const isCurrent = () => seq === state.navCheckSeq && !state.browsingResumes && !els.experiencesDialog.open &&
     !state.initializing && !state.activeAbortController;
   if (!isCurrent()) return;
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab?.active) return;
-    if (state.hostWindowId !== null && tab.windowId !== state.hostWindowId) return;
-    if (!isTrackableWebUrl(tab.url)) return;
-
-    const nextNorm = normalizeJobUrl(tab.url);
-    if (!nextNorm || nextNorm === state.jobSessionUrl || nextNorm === state.archiveTabUrl) return;
-
-    const saved = await readJobSession(nextNorm).catch(() => null);
-    if (!isCurrent()) return;
-    const extracted = saved ? null : await extractTabFields(tabId);
-
-    // Re-verify tab didn't navigate away while extract-jd.js ran
-    const freshTab = await chrome.tabs.get(tabId).catch(() => null);
-    if (!isCurrent() || !freshTab?.active || normalizeJobUrl(freshTab.url) !== nextNorm) return;
-    if (extracted?.url && normalizeJobUrl(extracted.url) !== nextNorm) return;
-
-    if (!saved && !extracted?.isJobPage) {
-      if (extracted?.pendingSpaLoad && allowRetry) {
-        clearTimeout(state.navRetryTimer);
-        state.navRetryTimer = setTimeout(() => {
-          checkTabForNewJobPage(tabId, seq);
-        }, 750);
-      }
+    if (!isCurrent() || !activeTabMatches(tab, tabId)) return;
+    const url = normalizeJobUrl(tab.url);
+    if (!explicit && state.manualJobTabId === tabId && state.manualJobTabUrl === url) {
+      setJobCapture({ status: 'manual', tabId, url });
+      if (!els.jdTextarea.value.trim()) setJobEditorOpen(true);
       return;
     }
-
-    await showJobSession(extracted, freshTab, { saved, isCurrent });
+    if (!explicit && state.archiveTabId === tabId && state.archiveTabUrl === url && state.resumeId) {
+      setJobCapture({ status: 'archive', tabId, url });
+      return;
+    }
+    if (!isTrackableWebUrl(tab.url)) {
+      parkJobCapture(tabId, 'This tab cannot be read. Paste a job description to start.');
+      return;
+    }
+    if (tab.pendingUrl && tab.pendingUrl !== tab.url) return;
+    const canRead = await canReadJobTab(tab);
+    if (!isCurrent()) return;
+    if (!canRead) {
+      parkJobCapture(tabId);
+      return;
+    }
+    const extracted = await extractTabFields(tabId);
+    const active = await getActiveTab();
+    if (!isCurrent() || !activeTabMatches(active, tabId)) return;
+    const jobUrl = normalizeJobUrl(extracted?.url);
+    if (!extracted || normalizeJobUrl(active.url) !== jobUrl) {
+      parkJobCapture(tabId);
+      return;
+    }
+    if (extracted.pendingSpaLoad && allowRetry) {
+      state.navRetryTimer = setTimeout(() => checkTabForNewJobPage(tabId, seq, { explicit }), 750);
+      return;
+    }
+    const useful = extracted.jobDescription?.trim().length >= 30;
+    if (!useful || (!extracted.isJobPage && !explicit && extracted.extractorSource !== 'selection')) {
+      parkJobCapture(tabId, 'No posting was found on this page. Highlight the job details or paste a description.');
+      return;
+    }
+    await showJobSession(extracted, tab, { isCurrent });
   } catch {
-    // Tab closed, restricted, or navigation mid-flight — ignore safely
+    if (isCurrent()) parkJobCapture(tabId);
   }
 }
 
-function scheduleAutoPageCheck(tabId, { delayMs = 200, allowRetry = false } = {}) {
-  if (state.browsingResumes || typeof tabId !== 'number') return;
+function scheduleAutoPageCheck(tabId, { delayMs = 200, explicit = false, allowRetry = false } = {}) {
   clearTimeout(state.navDebounceTimer);
   clearTimeout(state.navRetryTimer);
   const seq = ++state.navCheckSeq;
-  state.navDebounceTimer = setTimeout(() => {
-    checkTabForNewJobPage(tabId, seq, { allowRetry });
-  }, delayMs);
+  if (Number.isInteger(tabId)) {
+    if (state.capture.status !== 'checking' || state.capture.tabId !== tabId) {
+      setJobCapture({ status: 'checking', tabId });
+    }
+    state.navDebounceTimer = setTimeout(() => {
+      void checkTabForNewJobPage(tabId, seq, { explicit, allowRetry });
+    }, delayMs);
+  } else {
+    parkJobCapture(null);
+  }
 }
 
-async function checkActiveJobTab() {
+async function checkActiveJobTab({ explicit = false } = {}) {
+  const seq = state.navCheckSeq;
   const tab = await getActiveTab().catch(() => null);
-  if (tab) scheduleAutoPageCheck(tab.id, { allowRetry: true });
+  if (seq === state.navCheckSeq) {
+    if (!explicit && state.capture.tabId === tab?.id && ['archive', 'manual', 'ready'].includes(state.capture.status)) return;
+    scheduleAutoPageCheck(tab?.id, { delayMs: explicit ? 0 : 200, explicit, allowRetry: true });
+  }
+}
+
+async function validateActiveJobCapture({ generate = false } = {}) {
+  const capture = state.capture;
+  if (generate ? !canGenerateForCapture() : !canChatForCapture()) return false;
+  try {
+    const active = await getActiveTab();
+    if (state.capture !== capture) return false;
+    if (!activeTabMatches(active, capture.tabId) || normalizeJobUrl(active.url) !== capture.url) {
+      scheduleAutoPageCheck(active?.id, { allowRetry: true });
+      return false;
+    }
+    if (capture.status === 'manual' || capture.status === 'archive') return true;
+    const current = capture.selected
+      ? await capturePageIdentity(active.id, capture.documentId)
+      : await extractTabFields(active.id);
+    if (state.capture !== capture || !current || current.documentId !== capture.documentId ||
+        normalizeJobUrl(current.url) !== capture.url || (!capture.selected && await captureDigest(current) !== capture.digest)) {
+      if (state.capture === capture) scheduleAutoPageCheck(active.id, { allowRetry: true });
+      return false;
+    }
+    return state.capture === capture;
+  } catch {
+    if (state.capture === capture) parkJobCapture(capture.tabId);
+    return false;
+  }
 }
 
 function installClosedByFallback() {
@@ -3219,6 +3564,12 @@ async function handlePickFolder() {
 }
 
 function wireEvents() {
+  els.draftPageBadge.addEventListener('change', changePageTarget);
+  els.btnSwitchRun.addEventListener('click', () => { void switchToRun(); });
+  els.btnStopRun.addEventListener('click', () => { void stopActiveRun(); });
+  els.btnPreviewCandidate.addEventListener('click', () => { void openPreviewFromGesture(); });
+  els.btnApplyCandidate.addEventListener('click', () => { void changeCandidate('apply'); });
+  els.btnDiscardCandidate.addEventListener('click', () => { void changeCandidate('discard'); });
   installClosedByFallback();
   wireExperienceLibrary({
     getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
@@ -3236,6 +3587,7 @@ function wireEvents() {
   wireResumeLibrary({
     getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
     activate: activateResume,
+    openQuickView: openLibraryPreview,
     setEditorVisible,
     onDeleted: handleDeletedResume,
   });
@@ -3261,13 +3613,22 @@ function wireEvents() {
   });
 
   els.btnExtractTab.addEventListener('click', async () => {
-    await extractFromActiveTab();
+    if (!state.activeAbortController) await checkActiveJobTab({ explicit: true });
+  });
+
+  els.btnPasteJob.addEventListener('click', beginManualJob);
+  els.btnAcceptJobCapture.addEventListener('click', () => {
+    if (state.capture.status !== 'review' || els.jdTextarea.value.trim().length < 30) return;
+    setJobEditorOpen(false);
+    state.confirmedCaptureDigest = state.capture.digest;
+    setJobCapture({ ...state.capture, status: 'ready', hint: '' });
+    void persistActiveSession();
+    els.btnGenerate.focus();
   });
 
   els.btnToggleJobEdit.addEventListener('click', () => {
     const opening = els.jobEditor.hidden;
-    els.jobEditor.hidden = !opening;
-    els.btnToggleJobEdit.setAttribute('aria-expanded', String(opening));
+    setJobEditorOpen(opening);
     if (opening) els.companyInput.focus();
   });
 
@@ -3284,17 +3645,12 @@ function wireEvents() {
   els.jdTextarea.addEventListener('input', () => {
     state.jobDescriptionManual = true;
     updateJobDisplay();
+    setBusy(Boolean(state.activeAbortController));
     void persistActiveSession();
   });
 
   els.btnGenerate.addEventListener('click', handleOneClickGenerate);
   els.btnOpenPreview.addEventListener('click', openPreviewFromGesture);
-  els.btnCloseInlinePreview.addEventListener('click', async () => {
-    state.inlineResumeOpen = false;
-    clearInlineResumePreview();
-    els.chatInput.focus();
-    await persistActiveSession();
-  });
   els.btnSavePdf.addEventListener('click', async () => {
     await saveCurrentPdf();
   });
@@ -3304,8 +3660,8 @@ function wireEvents() {
     const baseUrl = currentResumeServerUrl();
     const { lastResult: targetDraft, sessionToken: token } = state;
     try {
-      const res = await fetch(
-        `${baseUrl}${draftRestorePath(targetDraft, state.viewingVersion)}`,
+      const res = await companionFetch(
+        baseUrl, draftRestorePath(targetDraft, state.viewingVersion),
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -3317,7 +3673,6 @@ function wireEvents() {
       state.resumeServerUrl = baseUrl;
       state.viewingVersion = restored.activeVersion;
       renderActiveDraftStrip();
-      if (state.inlineResumeOpen) void renderInlineResumePreview();
       await persistActiveSession();
       if (state.sessionToken !== token) return;
       await publishPreviewSession({
@@ -3347,7 +3702,7 @@ function wireEvents() {
     void persistActiveSession();
   });
   els.btnStop.addEventListener('click', () => {
-    state.activeAbortController?.abort();
+    void stopActiveRun();
   });
 
   els.btnPickFolderInline.addEventListener('click', handlePickFolder);
@@ -3398,6 +3753,7 @@ function wireEvents() {
   let connectionBaselines;
   let modelDrafts;
   let editingBackend;
+  let localFormOrigin = '';
   let connectionRequest;
   const setConnectionTestStatus = (message = '', error = false) => {
     els.connectionTestStatus.textContent = message;
@@ -3425,12 +3781,16 @@ function wireEvents() {
     editingBackend = els.agentSelect.value;
     els.localApiBaseUrl.setCustomValidity('');
     els.localApiBaseUrl.value = connectionBaselines.local.apiBaseUrl;
+    localFormOrigin = modelEndpointOrigin(els.localApiBaseUrl.value);
     els.localApiKey.value = connectionBaselines.local.apiKey;
+    els.localOnlyInference.checked = state.settings.inferencePolicy === 'local-only';
     apiModelPicker.setValue(modelDrafts[editingBackend]);
     renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', state.settings.model, state.settings.effort);
+    renderBackendDisclosure();
     initialQuickSettings = readQuickSettings();
     els.settingsDialog.showModal();
     void refreshLocalModels();
+    void refreshCustomSitePermission();
 
     const selectedHealth = state.health?.agents?.find((a) => a.id === (isApiSelection(editingBackend) ? 'api' : editingBackend));
     if (!state.health || (!isApiSelection(editingBackend) && !selectedHealth?.models?.length)) {
@@ -3443,15 +3803,27 @@ function wireEvents() {
     editingBackend = els.agentSelect.value;
     if (isApiSelection(editingBackend)) apiModelPicker.setValue(modelDrafts[editingBackend]);
     renderModelOptionsForAgent(els.agentSelect.value, '', els.settingEffort.value || 'low');
+    renderBackendDisclosure();
     void refreshLocalModels();
   });
   els.btnRefreshLocalModels.addEventListener('click', refreshLocalModels);
+  els.localOnlyInference.addEventListener('change', () => {
+    renderBackendDisclosure();
+    resetConnectionTest();
+    void refreshLocalModels();
+  });
   for (const field of [els.localApiBaseUrl, els.localApiKey]) {
     field.addEventListener('input', () => {
+      const endpointOrigin = modelEndpointOrigin(els.localApiBaseUrl.value);
+      const clearedKey = field === els.localApiBaseUrl && endpointOrigin !== localFormOrigin && Boolean(els.localApiKey.value);
+      if (clearedKey) els.localApiKey.value = '';
+      localFormOrigin = endpointOrigin;
       els.localApiBaseUrl.setCustomValidity('');
       cancelLocalModelRefresh();
       renderApiModelOptions();
+      renderBackendDisclosure();
       resetConnectionTest();
+      if (clearedKey) setConnectionTestStatus('Enter a key for the new address if it requires one.');
     });
   }
   els.modelSelect.addEventListener('change', () => {
@@ -3460,6 +3832,76 @@ function wireEvents() {
 
   els.btnOpenSettings.addEventListener('click', openSettings);
   els.btnModelInline.addEventListener('click', openSettings);
+  const refreshCaptureAfterPermissionChange = (tabId, explicit = false) => {
+    if (state.capture.status !== 'manual' && state.capture.status !== 'archive') {
+      scheduleAutoPageCheck(tabId, { explicit, allowRetry: true });
+    }
+  };
+  wireJobBoardPermission(els.btnAtsPermission, els.atsPermissionStatus, () => {
+    refreshCaptureAfterPermissionChange(state.capture.tabId);
+  });
+  let sitePermission;
+  let sitePermissionCheck = 0;
+  async function refreshCustomSitePermission() {
+    if (!els.settingsDialog.open) return;
+    const check = ++sitePermissionCheck;
+    sitePermission = null;
+    els.btnCustomSitePermission.disabled = true;
+    els.btnCustomSitePermission.textContent = 'Allow this site';
+    try {
+      const tab = await getActiveTab();
+      const site = customCareersSite(tab?.url);
+      const allowed = site ? await customCareersSiteAllowed(site) : false;
+      if (check !== sitePermissionCheck || !els.settingsDialog.open) return;
+      if (!site) {
+        els.customSitePermissionStatus.textContent = jobBoardPattern(tab?.url)
+          ? 'Use job board access for this site.'
+          : 'Open an HTTPS careers site to allow it here.';
+        return;
+      }
+      sitePermission = { site, allowed, tabId: tab.id };
+      els.btnCustomSitePermission.disabled = false;
+      els.btnCustomSitePermission.textContent = allowed ? 'Remove this site' : 'Allow this site';
+      els.customSitePermissionStatus.textContent = allowed
+        ? `Automatic capture is allowed for ${site.host}.`
+        : `Allow automatic capture only on ${site.host}.`;
+    } catch {
+      if (check === sitePermissionCheck) {
+        els.customSitePermissionStatus.textContent = 'Could not check site access. Reopen Settings to try again.';
+      }
+    }
+  }
+  els.btnCustomSitePermission.addEventListener('click', async () => {
+    if (!sitePermission) return;
+    const { site, allowed, tabId } = sitePermission;
+    els.btnCustomSitePermission.disabled = true;
+    try {
+      if (allowed) await removeCustomCareersSite(site);
+      else if (await allowCustomCareersSite(site)) {
+        const tab = await getActiveTab();
+        if (activeTabMatches(tab, tabId) && jobPageOrigin(tab.url) === site.origin) {
+          refreshCaptureAfterPermissionChange(tabId, true);
+        }
+      }
+      await refreshCustomSitePermission();
+    } catch {
+      await refreshCustomSitePermission();
+      els.customSitePermissionStatus.textContent = 'Could not update site access. Check your Chrome extension settings.';
+    }
+  });
+  const refreshCustomPermissionOnChange = ({ origins = [] }) => {
+    if (origins.includes(sitePermission?.site.pattern)) void refreshCustomSitePermission();
+  };
+  chrome.permissions.onAdded.addListener(refreshCustomPermissionOnChange);
+  chrome.permissions.onRemoved.addListener(({ origins = [] }) => {
+    refreshCustomPermissionOnChange({ origins });
+    for (const [tabId, origin] of state.gestureCaptureOrigins) {
+      if (origins.includes(customCareersSite(origin)?.pattern)) state.gestureCaptureOrigins.delete(tabId);
+    }
+    if (origins.includes(customCareersSite(state.capture.url)?.pattern)) {
+      refreshCaptureAfterPermissionChange(state.capture.tabId);
+    }
+  });
   els.settingsDialog.addEventListener('input', (event) => {
     if ([els.agentSelect, els.modelSelect, els.apiModelSelect, els.apiModelInput, els.settingEffort].includes(event.target)) {
       resetConnectionTest();
@@ -3468,7 +3910,7 @@ function wireEvents() {
   els.btnTestConnection.addEventListener('click', async () => {
     const { backend, agentId, model, customModel, effort } = readQuickSettings();
     if (backend === 'local' && !validateLocalApiUrl()) return;
-    const { apiProvider, apiKey, apiBaseUrl } = backend === 'local'
+    const { apiProvider, apiKey, apiBaseUrl, inferencePolicy } = backend === 'local'
       ? localConnectionDraft() : getHostedApiSettings(state.settings);
     resetConnectionTest();
     const request = new AbortController();
@@ -3479,6 +3921,7 @@ function wireEvents() {
       await testAgentConnection({
         serverUrl: state.settings.serverUrl, agentId, model: agentId === 'api' ? customModel : model, effort,
         ...(agentId === 'api' ? { apiProvider, apiKey, apiBaseUrl } : {}),
+        ...(inferencePolicy && { inferencePolicy }),
         signal: request.signal,
       });
       if (connectionRequest === request) setConnectionTestStatus('Connection successful.');
@@ -3522,6 +3965,8 @@ function wireEvents() {
     if (baseline && draft.customModel !== baseline.customModel) connectionEdits.customModel = draft.customModel;
     if (draft.backend === 'local') {
       const local = localConnectionDraft();
+      const initialPolicy = state.settings.inferencePolicy || '';
+      if (local.inferencePolicy !== initialPolicy) patch.inferencePolicy = local.inferencePolicy;
       for (const key of ['apiBaseUrl', 'apiKey']) {
         if (local[key] !== baseline[key]) connectionEdits[key] = local[key];
       }
@@ -3558,6 +4003,15 @@ function wireEvents() {
   els.toastDismiss.addEventListener('click', () => hideToast(true));
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes[CUSTOM_CAREERS_ORIGINS_KEY]) {
+      const { oldValue = [], newValue = [] } = changes[CUSTOM_CAREERS_ORIGINS_KEY];
+      const revoked = oldValue.filter((origin) => !newValue.includes(origin));
+      for (const [tabId, origin] of state.gestureCaptureOrigins) {
+        if (revoked.includes(origin)) state.gestureCaptureOrigins.delete(tabId);
+      }
+      if (revoked.includes(jobPageOrigin(state.capture.url))) refreshCaptureAfterPermissionChange(state.capture.tabId);
+      void refreshCustomSitePermission();
+    }
     if (areaName === 'local' && changes.settings) {
       const previous = state.settings;
       state.settings = settingsWithDefaults(changes.settings.newValue);
@@ -3571,6 +4025,7 @@ function wireEvents() {
           if (editingBackend === 'api') {
             apiModelPicker.setValue(hosted.customModel);
             renderApiModelOptions(state.health?.agents?.find((agent) => agent.id === 'api'));
+            renderBackendDisclosure();
           }
         }
         if (previous.serverUrl !== state.settings.serverUrl ||
@@ -3580,13 +4035,9 @@ function wireEvents() {
         }
       }
       renderComposerPills();
-      if (['serverUrl', 'agentId', 'apiProvider', 'apiKey', 'apiBaseUrl', 'setupComplete']
+      if (['serverUrl', 'agentId', 'apiProvider', 'apiKey', 'apiBaseUrl', 'setupComplete', 'inferencePolicy']
         .some((key) => previous[key] !== state.settings[key])) {
-        checkServerHealth().then((ready) => {
-          if (ready) triggerServerWarmup();
-        }).catch(() => {});
-      } else if (['model', 'effort'].some((key) => previous[key] !== state.settings[key])) {
-        triggerServerWarmup();
+        void checkServerHealth().catch(() => {});
       }
       return;
     }
@@ -3618,36 +4069,45 @@ function wireEvents() {
     }
     state.viewingVersion = viewingVersion;
     renderActiveDraftStrip();
-    if (state.inlineResumeOpen) void renderInlineResumePreview();
     void persistActiveSession();
   });
 
   chrome.tabs.onActivated.addListener((activeInfo) => {
     if (state.hostWindowId !== null && activeInfo.windowId !== state.hostWindowId) return;
+    void refreshCustomSitePermission();
     scheduleAutoPageCheck(activeInfo.tabId, { delayMs: 150, allowRetry: true });
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (!tab?.active) return;
     if (state.hostWindowId !== null && tab.windowId !== state.hostWindowId) return;
-    if (!isTrackableWebUrl(tab.url)) return;
-
-    if (changeInfo.url) {
+    if (changeInfo.url || changeInfo.status === 'loading') {
+      if (changeInfo.url && state.gestureCaptureOrigins.get(tabId) !== jobPageOrigin(changeInfo.url)) {
+        state.gestureCaptureOrigins.delete(tabId);
+      }
+      state.tabNavigationTimes.set(tabId, Date.now());
+      if (!tab.active) return;
+      void refreshCustomSitePermission();
       const delay = tab.status === 'complete' ? 550 : 900;
       scheduleAutoPageCheck(tabId, { delayMs: delay, allowRetry: true });
-    } else if (changeInfo.status === 'complete') {
+    } else if (tab.active && changeInfo.status === 'complete' && state.capture.status === 'checking') {
       scheduleAutoPageCheck(tabId, { delayMs: 250, allowRetry: true });
     }
   });
 
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    state.tabNavigationTimes.delete(tabId);
+    state.gestureCaptureOrigins.delete(tabId);
+    if (state.capture.tabId === tabId) parkJobCapture(null);
+  });
+
   chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === 'CONTEXT_MENU_CAPTURED' && !state.browsingResumes && !els.experiencesDialog.open &&
-        (message.windowId == null || message.windowId === state.hostWindowId)) {
-      (async () => {
-        const loaded = await consumePendingSelection();
-        if (!loaded && !message.hasSelection) await extractFromActiveTab();
-      })();
-    }
+    if (message?.type !== 'CAPTURE_ACTIVE_JOB' || state.browsingResumes || els.experiencesDialog.open ||
+        state.activeAbortController || message.windowId !== state.hostWindowId) return;
+    void (async () => {
+      const active = await getActiveTab().catch(() => null);
+      if (!activeTabMatches(active, message.tabId)) return;
+      if (!await consumePendingSelection()) scheduleAutoPageCheck(active.id, { explicit: true, allowRetry: true });
+    })();
   });
 }
 
@@ -3660,7 +4120,11 @@ function restoreSavedSessionIntoState(savedSession) {
   state.resumeId = savedSession.resumeId || savedSession.lastResult?.resumeId || '';
   state.resumeServerUrl = state.lastResult ? normalizeServerUrl(savedSession.resumeServerUrl || state.settings.serverUrl) : '';
   state.archiveTabUrl = savedSession.archiveTabUrl || '';
-  state.inlineResumeOpen = savedSession.inlineResumeOpen === true;
+  state.archiveTabId = savedSession.archiveTabId ?? null;
+  state.manualJobTabId = savedSession.manualJobTabId ?? null;
+  state.manualJobTabUrl = savedSession.manualJobTabUrl || '';
+  state.capturedSourceKey = savedSession.capturedSourceKey || '';
+  state.confirmedCaptureDigest = savedSession.confirmedCaptureDigest || '';
   state.viewingVersion =
     savedSession.viewingVersion || savedSession.lastResult?.activeVersion || null;
   state.sessionUrl =
@@ -3686,53 +4150,28 @@ function restoreSavedSessionIntoState(savedSession) {
   updateJobDisplay();
   renderActiveDraftStrip();
   renderChatThread();
-  if (state.inlineResumeOpen) void renderInlineResumePreview();
   if (state.resumeId && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
 }
 
 async function initializeEditorSession(tab) {
   const tabUrl = isTrackableWebUrl(tab?.url) ? normalizeJobUrl(tab.url) : '';
-  const [windowSession, jobSession, { previewSession }, { lastPreviewSession }] = await Promise.all([
+  const [windowSession, { previewSession }, { lastPreviewSession }] = await Promise.all([
     readWindowSession(state.hostWindowId),
-    readJobSession(tabUrl),
     chrome.storage.session.get('previewSession'),
     chrome.storage.local.get('lastPreviewSession'),
   ]);
   const fallback = previewSession?.result ? previewSession : lastPreviewSession;
   const fallbackUrl = normalizeJobUrl(fallback?.result?.sourceUrl);
   const canUsePreview = fallback?.result && normalizeServerUrl(fallback.serverUrl) === currentResumeServerUrl() &&
-    (fallback.ownerWindowId === state.hostWindowId ||
-    (tabUrl && fallbackUrl === tabUrl) || (fallback.ownerWindowId == null && !tabUrl));
+    (fallback.ownerWindowId === state.hostWindowId || (tabUrl && fallbackUrl === tabUrl));
   const saved = windowSession || (canUsePreview ? {
     lastResult: fallback.result,
     resumeServerUrl: fallback.serverUrl,
-    ...(fallback.ownerWindowId === state.hostWindowId && { previewOwnerId: fallback.ownerSessionKey }),
+    previewOwnerId: fallback.ownerSessionKey,
     sessionUrl: fallbackUrl,
     viewingVersion: fallback.viewingVersion,
   } : null);
-  if (saved?.archiveTabUrl && saved.archiveTabUrl === tabUrl) {
-    restoreSavedSessionIntoState(saved);
-    return;
-  }
-
-  if (jobSession) {
-    await showJobSession(null, tab, { saved: jobSession });
-    return;
-  }
-
-  const savedUrl = normalizeJobUrl(saved?.sessionUrl || saved?.lastResult?.sourceUrl);
-  const extracted = tabUrl && tab.id ? await extractTabFields(tab.id).catch(() => null) : null;
-  if (extracted?.isJobPage && normalizeJobUrl(extracted.url || tab.url) === tabUrl) {
-    if (saved && tabUrl !== savedUrl && saved.jobSessionUrl === undefined && !saved.archiveTabUrl && isTrackableWebUrl(savedUrl)) {
-      await writeSidebarSession(state.hostWindowId, { ...saved, jobSessionUrl: savedUrl }).catch(() => {});
-    }
-    await showJobSession(extracted, tab, { saved: tabUrl === savedUrl ? saved : null });
-  } else if (saved) {
-    restoreSavedSessionIntoState(saved);
-    await persistActiveSession();
-  } else if (extracted) {
-    await showJobSession(extracted, tab, { remember: false, saved: null });
-  }
+  if (saved) restoreSavedSessionIntoState(saved);
 }
 
 async function init() {
@@ -3755,16 +4194,16 @@ async function init() {
   state.hostWindowId = win?.id ?? tab?.windowId ?? null;
   wireEvents();
 
-  const healthPromise = checkServerHealth().then(() => triggerServerWarmup());
+  const healthPromise = checkServerHealth();
   try {
     await initializeEditorSession(tab);
-    await consumePendingSelection();
   } finally {
     state.initializing = false;
     void refreshActiveResume();
-    void checkActiveJobTab();
+    if (!await consumePendingSelection()) void checkActiveJobTab();
   }
   await healthPromise;
+  await resumeWindowRun();
 }
 
 init();

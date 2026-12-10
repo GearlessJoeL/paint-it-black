@@ -1,9 +1,12 @@
 import { isIPv4 } from 'node:net';
+import { createHash } from 'node:crypto';
 import { extractJsonObject } from './antigravity.mjs';
+import { assertInferencePolicy, checkOllamaCloudDisabled, configuredOllamaOrigin, findWarmOllamaModel, listVerifiedOllamaModels, verifyOllamaModel } from './inference-policy.mjs';
 
 const SESSION_IDLE_TTL_MS = 10 * 60_000;
 const MAX_SESSIONS = 6;
 const MAX_TURNS_PER_SESSION = 12;
+const LOCAL_CHECK_SCHEMA = { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } };
 
 export const API_PROVIDER_DEFAULTS = {
   openai: {
@@ -73,15 +76,18 @@ function isLocalBaseUrl(url) {
   );
 }
 
-function normalizeLocalBaseUrl(value) {
+function normalizeBaseUrl(value, provider) {
   let url;
   try { url = new URL(value); } catch { /* Use the error below. */ }
   if (!url || !['http:', 'https:'].includes(url.protocol) ||
       url.username || url.password || url.href.includes('?') || url.href.includes('#')) {
     throw new Error('Enter an HTTP or HTTPS model server URL without credentials, a query, or a fragment.');
   }
-  url.pathname = url.pathname.replace(/\/+$/, '') || '/v1';
-  return url.href;
+  if (url.protocol === 'http:' && provider !== 'local' && !isLocalBaseUrl(url.origin)) {
+    throw new Error('Hosted API endpoints require HTTPS.');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '') || (provider === 'local' ? '/v1' : '/');
+  return url.href.replace(/\/$/, '');
 }
 
 function isPrivateModelHost(hostname) {
@@ -95,11 +101,12 @@ function isPrivateModelHost(hostname) {
 
 function normalizeProvider(raw) {
   const val = String(raw || '').trim().toLowerCase();
+  if (!val || val === 'openai') return 'openai';
   if (val === 'openrouter' || val === 'open-router') return 'openrouter';
   if (val === 'local' || val === 'ollama' || val === 'lmstudio' || val === 'vllm') return 'local';
   if (val === 'anthropic' || val === 'claude') return 'anthropic';
   if (val === 'gemini' || val === 'google') return 'gemini';
-  return 'openai';
+  throw new Error('Choose a supported API provider.');
 }
 
 export class DirectApiAdapter {
@@ -138,12 +145,16 @@ export class DirectApiAdapter {
               ? this.env.GEMINI_API_KEY || this.env.GOOGLE_API_KEY
               : this.env.OPENAI_API_KEY;
 
-    const envBaseUrl = provider === 'local' ? this.env.LOCAL_API_BASE_URL || this.env.API_BASE_URL : this.env.API_BASE_URL;
-    const apiKey = String(apiConfig.apiKey || envKey || '').trim();
-    const chosenUrl = String(apiConfig.baseUrl || this.apiDefaults.baseUrl || envBaseUrl || defaults.baseUrl)
-      .trim()
-      .replace(/\/+$/, '');
-    const baseUrl = provider === 'local' ? normalizeLocalBaseUrl(chosenUrl) : chosenUrl;
+    const configuredProvider = normalizeProvider(this.apiDefaults.provider || this.env.API_PROVIDER || 'openai');
+    const configuredEndpoint = (provider === 'local' && this.env.LOCAL_API_BASE_URL) ||
+      (provider === configuredProvider && (this.apiDefaults.baseUrl || this.env.API_BASE_URL)) || defaults.baseUrl;
+    const expectedUrl = normalizeBaseUrl(configuredEndpoint, provider);
+    const baseUrl = apiConfig.baseUrl ? normalizeBaseUrl(apiConfig.baseUrl, provider) : expectedUrl;
+    const sameDestination = new URL(baseUrl).origin === new URL(expectedUrl).origin;
+    if (apiConfig.apiKey && !apiConfig.baseUrl && new URL(expectedUrl).origin !== new URL(defaults.baseUrl).origin) {
+      throw Object.assign(new Error('Enter the custom endpoint URL before using your own API key with it.'), { code: 'API_DESTINATION_CHANGED' });
+    }
+    const apiKey = String(apiConfig.apiKey || (sameDestination ? envKey : '') || '').trim();
     const resolvedModel =
       String(model && model !== 'cli-default' ? model : apiConfig.model || this.env.API_MODEL || defaults.defaultModel || '').trim();
 
@@ -159,6 +170,15 @@ export class DirectApiAdapter {
       ...API_PROVIDER_DEFAULTS.anthropic.models,
       ...API_PROVIDER_DEFAULTS.gemini.models,
     ];
+    const providers = Object.fromEntries(Object.entries(API_PROVIDER_DEFAULTS).map(([provider, defaults]) => {
+      let configuredEndpointOrigin;
+      try {
+        const config = this.#resolveConfig({ apiConfig: { provider } });
+        const origin = new URL(config.baseUrl).origin;
+        if (origin !== new URL(defaults.baseUrl).origin) configuredEndpointOrigin = origin;
+      } catch { /* An invalid configured endpoint is handled when the user tests it. */ }
+      return [provider, configuredEndpointOrigin ? { ...defaults, configuredEndpointOrigin } : defaults];
+    }));
 
     return {
       id: this.id,
@@ -168,7 +188,7 @@ export class DirectApiAdapter {
       authenticated: anyEnvKey,
       requiresApiKey: true,
       envKeys,
-      providers: API_PROVIDER_DEFAULTS,
+      providers,
       models: allModels,
       message: anyEnvKey
         ? 'Ready (API key detected in environment; can also override or choose Local URL in Settings)'
@@ -176,17 +196,45 @@ export class DirectApiAdapter {
     };
   }
 
-  async discoverLocalModels({ baseUrl, apiKey, signal } = {}) {
-    const cfg = this.#resolveConfig({ apiConfig: { provider: 'local', baseUrl: baseUrl?.trim(), apiKey } });
-    if (baseUrl?.trim() && !apiKey?.trim() && cfg.apiKey) {
-      let configuredOrigin;
-      try {
-        const configured = this.#resolveConfig({ apiConfig: { provider: 'local' } });
-        configuredOrigin = new URL(configured.baseUrl).origin;
-      } catch { /* An invalid configured URL must not receive the environment key. */ }
-      if (new URL(cfg.baseUrl).origin !== configuredOrigin) cfg.apiKey = '';
+  async checkOnDeviceAvailability({ warmCandidate = false } = {}) {
+    const ollamaOrigin = configuredOllamaOrigin(this.env);
+    const onDeviceVerified = Boolean(ollamaOrigin && await checkOllamaCloudDisabled(ollamaOrigin));
+    const routing = { onDeviceVerified, ...(ollamaOrigin ? { ollamaOrigin } : {}) };
+    if (!warmCandidate || !onDeviceVerified) return routing;
+    const signal = AbortSignal.timeout(6_000);
+    try {
+      const model = await findWarmOllamaModel(ollamaOrigin, signal);
+      if (!model) return routing;
+      const result = await this.#callOllama({
+        ollamaOrigin, model, schema: LOCAL_CHECK_SCHEMA, signal,
+        messages: [{ role: 'user', content: 'Return exactly {"ok":true} for this synthetic connection test.' }],
+        options: { num_predict: 40, temperature: 0 },
+      });
+      const data = JSON.parse(result.rawText);
+      if (data?.ok === true && Object.keys(data).length === 1) return { ...routing, warmModel: model };
+    } catch { /* First-run selection remains unchanged after unavailable or unsuitable inference. */ }
+    return routing;
+  }
+
+  async discoverLocalModels({ baseUrl, apiKey, inferencePolicy, signal } = {}) {
+    assertInferencePolicy('api', inferencePolicy);
+    if (inferencePolicy === 'local-only') {
+      const origin = this.#verifiedOrigin({ provider: 'local', baseUrl, apiKey });
+      const models = await listVerifiedOllamaModels(origin, signal);
+      return models.map(({ name }) => ({ id: name, label: name }));
     }
+    const cfg = this.#resolveConfig({ apiConfig: { provider: 'local', baseUrl: baseUrl?.trim(), apiKey } });
     return this.#listLocalModels({ ...cfg, signal });
+  }
+
+  #verifiedOrigin(apiConfig) {
+    const origin = configuredOllamaOrigin(this.env);
+    const requested = apiConfig.baseUrl ? new URL(normalizeBaseUrl(apiConfig.baseUrl, 'local')) : null;
+    if (!origin || apiConfig.provider !== 'local' ||
+        (requested && (requested.origin !== origin || !['/', '/v1', '/v1/chat/completions'].includes(requested.pathname)))) {
+      throw Object.assign(new Error('Select the verified local Ollama endpoint in Settings.'), { code: 'LOCAL_INFERENCE_UNVERIFIED' });
+    }
+    return origin;
   }
 
   async #listLocalModels({ baseUrl, apiKey, signal }) {
@@ -225,11 +273,13 @@ export class DirectApiAdapter {
 
   #getSessionKey(sessionKey, cfg) {
     if (!sessionKey) return '';
-    return `${sessionKey}::${cfg.provider}::${cfg.baseUrl}::${cfg.model}`;
+    const credentialScope = cfg.apiKey ? createHash('sha256').update(cfg.apiKey).digest('hex') : '';
+    return [sessionKey, cfg.provider, cfg.baseUrl, cfg.model, cfg.ollamaOrigin || '', credentialScope].join('::');
   }
 
   isSessionSeeded(sessionKey, { model = '', apiConfig = {} } = {}) {
     if (!sessionKey) return false;
+    if (apiConfig.inferencePolicy === 'local-only') return false;
     const cfg = this.#resolveConfig({ model, apiConfig });
     const fullKey = this.#getSessionKey(sessionKey, cfg);
     const entry = this.sessions.get(fullKey);
@@ -280,7 +330,7 @@ export class DirectApiAdapter {
           redirect,
         });
       } else {
-        throw new Error(`OpenAI API error (HTTP 400): ${errText.slice(0, 400)}`);
+        throw new Error('The API rejected the inference request (HTTP 400).');
       }
     }
 
@@ -290,8 +340,8 @@ export class DirectApiAdapter {
       throw err;
     }
     if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      throw new Error(`API error (HTTP ${res.status}): ${txt.slice(0, 400)}`);
+      await res.body?.cancel();
+      throw new Error(`API error (HTTP ${res.status}).`);
     }
 
     const json = await res.json();
@@ -333,8 +383,8 @@ export class DirectApiAdapter {
       throw err;
     }
     if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      throw new Error(`Anthropic API error (HTTP ${res.status}): ${txt.slice(0, 400)}`);
+      await res.body?.cancel();
+      throw new Error(`Anthropic API error (HTTP ${res.status}).`);
     }
 
     const json = await res.json();
@@ -356,11 +406,11 @@ export class DirectApiAdapter {
       }));
 
     const cleanModel = model.replace(/^models\//, '');
-    const endpoint = `${baseUrl}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const endpoint = `${baseUrl}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
 
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({
         ...(systemMsg ? { systemInstruction: { parts: [{ text: systemMsg }] } } : {}),
         contents,
@@ -378,14 +428,30 @@ export class DirectApiAdapter {
       throw err;
     }
     if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      throw new Error(`Gemini API error (HTTP ${res.status}): ${txt.slice(0, 400)}`);
+      await res.body?.cancel();
+      throw new Error(`Gemini API error (HTTP ${res.status}).`);
     }
 
     const json = await res.json();
     const parts = json.candidates?.[0]?.content?.parts || [];
     const rawText = parts.map((p) => p?.text || '').join('');
     return { rawText, usage: json.usageMetadata || null };
+  }
+
+  async #callOllama({ ollamaOrigin, model, messages, schema, signal, options }) {
+    const res = await fetch(`${ollamaOrigin}/api/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error', signal,
+      body: JSON.stringify({ model, messages, format: schema || 'json', stream: false, options }),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(`Local Ollama could not generate JSON (HTTP ${res.status}).`);
+    }
+    const data = await res.json();
+    if (data?.remote_host || data?.remote_model) {
+      throw Object.assign(new Error('Ollama reported remote inference. Check its cloud settings.'), { code: 'LOCAL_INFERENCE_UNVERIFIED' });
+    }
+    return { rawText: data?.message?.content, usage: { inputTokens: data?.prompt_eval_count, outputTokens: data?.eval_count } };
   }
 
   async runUnifiedTurn({
@@ -399,17 +465,11 @@ export class DirectApiAdapter {
     onEvent = () => {},
     connectionTest = false,
   }) {
-    const cfg = this.#resolveConfig({ model, apiConfig });
-    if (connectionTest) {
-      const url = new URL(cfg.baseUrl);
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-        throw new Error('Invalid API endpoint');
-      }
-      if (apiConfig.baseUrl && !apiConfig.apiKey && cfg.apiKey) {
-        const { baseUrl } = this.#resolveConfig({ model, apiConfig: { ...apiConfig, baseUrl: '' } });
-        if (url.origin !== new URL(baseUrl).origin) cfg.apiKey = '';
-      }
-    }
+    assertInferencePolicy('api', apiConfig.inferencePolicy);
+    const ollamaOrigin = apiConfig.inferencePolicy === 'local-only' ? this.#verifiedOrigin(apiConfig) : null;
+    const cfg = ollamaOrigin
+      ? { provider: 'local', apiKey: '', baseUrl: ollamaOrigin, ollamaOrigin, model: await verifyOllamaModel(ollamaOrigin, model, signal) }
+      : this.#resolveConfig({ model, apiConfig });
     if (cfg.provider === 'local' && !cfg.model) {
       let models;
       try {
@@ -436,7 +496,7 @@ export class DirectApiAdapter {
       throw err;
     }
 
-    const fullKey = this.#getSessionKey(sessionKey, cfg);
+    const fullKey = this.#getSessionKey(ollamaOrigin ? '' : sessionKey, cfg);
     let session = fullKey ? this.sessions.get(fullKey) : null;
     if (session && (Date.now() - session.lastUsedAt > SESSION_IDLE_TTL_MS || session.turnCount >= MAX_TURNS_PER_SESSION)) {
       this.sessions.delete(fullKey);
@@ -456,9 +516,11 @@ export class DirectApiAdapter {
 
     onEvent({ kind: 'status', text: `Calling ${API_PROVIDER_DEFAULTS[cfg.provider].label} (${cfg.model})…` });
 
-    const request = { ...cfg, messages: turnMessages, signal, redirect: connectionTest ? 'error' : undefined };
+    const request = { ...cfg, messages: turnMessages, schema, signal, redirect: 'error' };
     let result;
-    if (cfg.provider === 'anthropic') {
+    if (ollamaOrigin) {
+      result = await this.#callOllama(request);
+    } else if (cfg.provider === 'anthropic') {
       result = await this.#callAnthropic(request);
     } else if (cfg.provider === 'gemini') {
       result = await this.#callGemini(request);
@@ -468,9 +530,7 @@ export class DirectApiAdapter {
 
     const data = extractJsonObject(result.rawText);
     if (!data) {
-      throw new Error(
-        `API response was not valid JSON. Preview: ${String(result.rawText || '').trim().slice(0, 400) || '(empty)'}`,
-      );
+      throw new Error('The selected model did not return valid JSON. Retry or select another model.');
     }
 
     if (fullKey) {
@@ -490,7 +550,7 @@ export class DirectApiAdapter {
     return {
       data,
       rawText: result.rawText,
-      conversationId: fullKey || null,
+      conversationId: fullKey ? createHash('sha256').update(fullKey).digest('hex') : null,
       usage: result.usage,
     };
   }

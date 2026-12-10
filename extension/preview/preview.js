@@ -1,13 +1,17 @@
 import { renderNativePdfFrame } from './native-pdf-viewer.js';
 import { computeTexWindowUpdate } from './window-layout.js';
 import { displayUrlHost, safeHttpUrl } from '../sidepanel/resume-positions.js';
-import { draftPdfPath, draftRestorePath } from '../resume-artifacts.js';
+import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
+import { companionFetch } from '../companion-client.js';
+import { candidateAction } from '../resume-candidates.js';
+import { fetchPdf, pdfTabUrl, savePdfAs } from '../pdf-files.js';
 import { normalizeServerUrl } from '../settings-store.js';
 import { createTexEditor, revisionAssets, viewerDocumentKey } from './tex-editor.js';
 
 const state = {
   session: null,
-  reloadCounter: 0,
+  pdf: null,
+  savingCandidate: false,
   pendingSession: undefined,
   restoring: false,
   texLayoutOpen: false,
@@ -37,6 +41,10 @@ const els = {
   btnPending: document.getElementById('btn-view-pending-job'),
   previewStage: document.getElementById('preview-stage'),
   candidateStatus: document.getElementById('pdf-candidate-status'),
+  candidateLabel: document.getElementById('pdf-candidate-label'),
+  candidateTarget: document.getElementById('pdf-page-target'),
+  btnApplyCandidate: document.getElementById('btn-apply-candidate'),
+  btnDiscardCandidate: document.getElementById('btn-discard-candidate'),
   notesDetails: document.getElementById('notes-details'),
   notesPill: document.getElementById('notes-pill'),
   matchedList: document.getElementById('matched-list'),
@@ -55,6 +63,7 @@ const tex = createTexEditor({
   onLayoutChange: syncWindowWidthForTexLayout,
   onCommit: publishSavedRevision,
   onRefresh: refreshArchive,
+  pageTargetForSave: () => Number(els.candidateTarget.value) || currentPageTarget(),
   announce,
 });
 
@@ -99,6 +108,9 @@ function getSavedPdfUrl() {
   const result = state.session?.result;
   if (!result) return '';
   const version = state.session.viewingVersion || result.activeVersion;
+  if (result.resumeId && version) {
+    return revisionAssets(result, version).hasPdf ? `${getBaseUrl()}${resumeFilePath(result.resumeId, 'pdf', version)}` : '';
+  }
   if (version === result.retrievedVersion) {
     return result.hasPdf === false ? '' : `${getBaseUrl()}${result.downloadUrl || draftPdfPath(result, version)}`;
   }
@@ -111,7 +123,23 @@ function getSavedPdfUrl() {
 }
 
 function getCurrentPdfUrl() {
-  return tex.currentPdf()?.url || getSavedPdfUrl();
+  const pending = remoteCandidate();
+  return tex.currentPdf()?.url || (pending?.pdfUrl && `${getBaseUrl()}${pending.pdfUrl}`) || getSavedPdfUrl();
+}
+
+function remoteCandidate() {
+  const { result, viewingVersion } = state.session || {};
+  return (viewingVersion ?? result?.activeVersion) === result?.activeVersion ? result?.candidate : null;
+}
+
+function currentPageTarget() {
+  return state.session?.result?.pageTarget ?? 1;
+}
+
+function canApplyCandidate() {
+  const local = tex.currentPdf();
+  return !state.savingCandidate && (local ? local.canSave && !local.stale && !tex.isMutationPending()
+    : Boolean(remoteCandidate() && !remoteCandidate().conflict));
 }
 
 function updateToolbarEnabled() {
@@ -120,8 +148,11 @@ function updateToolbarEnabled() {
     else button.setAttribute('aria-disabled', 'true');
   };
   const hasPreview = Boolean(getCurrentPdfUrl());
-  const hasSavedPdf = hasPreview && !tex.currentPdf();
-  for (const btn of [els.btnSaveAs, els.btnOpenTab]) setEnabled(btn, hasSavedPdf);
+  const candidate = tex.currentPdf() || remoteCandidate();
+  const hasSavedPdf = hasPreview && !candidate;
+  setEnabled(els.btnSaveAs, hasSavedPdf || canApplyCandidate());
+  els.btnSaveAs.textContent = candidate ? 'Save & Download PDF' : 'Save PDF';
+  setEnabled(els.btnOpenTab, hasSavedPdf);
   const result = state.session?.result;
   const pathVersion = result?.retrievedVersion || result?.activeVersion;
   setEnabled(els.btnCopyPath, hasSavedPdf && result?.pdfPath && (!state.session.viewingVersion ||
@@ -129,9 +160,25 @@ function updateToolbarEnabled() {
 }
 
 function updatePageBadge() {
-  const candidate = tex.currentPdf();
+  const local = tex.currentPdf();
+  const candidate = local || remoteCandidate();
   els.candidateStatus.hidden = !candidate;
-  els.candidateStatus.textContent = candidate?.stale ? 'Earlier render · unsaved' : 'Unsaved PDF preview';
+  els.candidateLabel.textContent = candidate?.conflict ? 'The saved draft changed. Review a fresh preview before applying.'
+    : candidate?.stale ? 'Earlier render · unsaved' : 'Unsaved PDF preview';
+  els.btnApplyCandidate.hidden = !candidate || Boolean(local);
+  els.btnApplyCandidate.disabled = !canApplyCandidate();
+  els.btnDiscardCandidate.disabled = state.savingCandidate || tex.isMutationPending();
+  const pageTarget = currentPageTarget();
+  els.candidateTarget.hidden = !candidate || candidate.pageCount <= pageTarget;
+  const candidateId = local?.renderId || candidate?.id || '';
+  if (els.candidateTarget.dataset.candidateId !== candidateId || els.candidateTarget.dataset.target !== String(pageTarget)) {
+    els.candidateTarget.dataset.candidateId = candidateId;
+    els.candidateTarget.dataset.target = String(pageTarget);
+    els.candidateTarget.replaceChildren(new Option(`Keep ${pageTarget}-page target`, String(pageTarget)));
+    if (candidate && candidate.pageCount > pageTarget) {
+      els.candidateTarget.add(new Option(`Allow ${candidate.pageCount} pages`, String(candidate.pageCount)));
+    }
+  }
   const result = state.session?.result;
   const version = state.session?.viewingVersion || result?.activeVersion;
   const revision = result?.revisions?.find((entry) => entry.version === version);
@@ -139,7 +186,7 @@ function updatePageBadge() {
   const overfull = candidate ? 0 : revision?.overfullHboxCount ?? result?.overfullHboxCount;
   els.pageBadge.hidden = !getCurrentPdfUrl() || !pageCount;
   els.pageBadge.textContent = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}${overfull ? ` · ${overfull} Overfull` : ''}`;
-  els.pageBadge.className = pageCount === 1 && !overfull ? 'pill pill-success' : 'pill pill-warn';
+  els.pageBadge.className = pageCount <= pageTarget && !overfull ? 'pill pill-success' : 'pill pill-warn';
 }
 
 function renderNotes(source) {
@@ -230,7 +277,7 @@ function renderRevisions() {
   els.restoreInline.hidden = !canRestore;
   if (canRestore) {
     els.restoreText.textContent = `Viewing v${viewingVersion} (active is v${activeVersion})`;
-    els.btnRestore.textContent = `Use v${viewingVersion} as Active`;
+    els.btnRestore.textContent = 'Restore as Latest';
   }
 }
 
@@ -288,7 +335,7 @@ async function publishSavedRevision(previous, result) {
 async function refreshArchive(previous) {
   const serverUrl = normalizeServerUrl(previous.serverUrl);
   const resumeId = previous.result.resumeId;
-  const response = await fetch(`${serverUrl}/api/resumes/${encodeURIComponent(resumeId)}`, {
+  const response = await companionFetch(serverUrl, `/api/resumes/${encodeURIComponent(resumeId)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
     cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(20_000),
   });
@@ -305,39 +352,45 @@ async function refreshArchive(previous) {
   if (!applied) throw new Error('The selected resume changed. Reload the source again.');
 }
 
-function renderPdf({ forceReload = false } = {}) {
-  const result = state.session?.result;
-  if (!result) return;
+function clearPdf() {
+  state.pdf?.controller.abort();
+  if (state.pdf?.blobUrl) URL.revokeObjectURL(state.pdf.blobUrl);
+  state.pdf = null;
+}
 
-  const pdfUrl = getCurrentPdfUrl();
-  if (!pdfUrl) {
-    const unavailable = document.createElement('p');
-    unavailable.className = 'pdf-placeholder';
-    unavailable.textContent = 'This revision has no PDF.';
-    els.previewStage.replaceChildren(unavailable);
+function showPdfStatus(message) {
+  const status = document.createElement('p');
+  status.className = 'pdf-placeholder';
+  status.textContent = message;
+  els.previewStage.replaceChildren(status);
+}
+
+async function renderPdf({ forceReload = false } = {}) {
+  const result = state.session?.result;
+  const resource = getCurrentPdfUrl();
+  if (!forceReload && state.pdf?.resource === resource) return;
+  clearPdf();
+  if (!result || !resource) {
+    showPdfStatus('This revision has no PDF.');
     return;
   }
-
-  if (forceReload) {
-    state.reloadCounter += 1;
-  }
-  const cacheBust = state.session.revisionNonce
-    ? `${state.session.revisionNonce}-${state.reloadCounter}`
-    : (state.reloadCounter ? String(state.reloadCounter) : '');
-
+  const request = { resource, controller: new AbortController(), blobUrl: '' };
+  state.pdf = request;
   try {
-    renderNativePdfFrame({
-      pdfUrl,
-      containerEl: els.previewStage,
-      title: `Resume PDF preview — ${result.pdfFilename || 'PDF'}`,
-      cacheBust,
-      forceReload,
-    });
-  } catch (err) {
-    const errEl = document.createElement('p');
-    errEl.className = 'pdf-placeholder';
-    errEl.textContent = `Could not load PDF: ${err.message}`;
-    els.previewStage.replaceChildren(errEl);
+    let url = resource;
+    if (!resource.startsWith('blob:')) {
+      showPdfStatus('Opening PDF…');
+      const pdf = await fetchPdf(getBaseUrl(), resource, { signal: request.controller.signal });
+      if (state.pdf !== request) return;
+      url = request.blobUrl = URL.createObjectURL(pdf);
+    }
+    renderNativePdfFrame({ pdfUrl: url, containerEl: els.previewStage,
+      title: `Resume PDF preview — ${result.pdfFilename || 'PDF'}` });
+  } catch (error) {
+    if (state.pdf === request) {
+      clearPdf();
+      showPdfStatus(`Could not load PDF. ${error.message}`);
+    }
   }
 }
 
@@ -354,6 +407,7 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
   const prevNonce = state.session?.revisionNonce;
   const prevId = viewerDocumentKey(state.session);
   const prevVersion = state.session?.viewingVersion;
+  const prevCandidate = remoteCandidate()?.id;
 
   state.session = nextSession || null;
   tex.syncSession(state.session);
@@ -373,6 +427,7 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
   els.sidebarHint.hidden = isRegenerating;
 
   if (!result) {
+    clearPdf();
     document.title = 'Resume Preview — Paint It Black';
     els.title.textContent = 'Resume Preview';
     els.filename.textContent = 'Waiting for tailored PDF…';
@@ -406,12 +461,13 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
   renderRevisions();
 
   const activeRev = (result.revisions || []).find((r) => r.version === version);
-  renderNotes(activeRev?.changeSummary?.length ? activeRev : result);
+  renderNotes(remoteCandidate() || (activeRev?.changeSummary?.length ? activeRev : result));
 
   const docChanged =
     forceReload ||
     prevId !== viewerDocumentKey(state.session) ||
     prevVersion !== version ||
+    prevCandidate !== remoteCandidate()?.id ||
     prevNonce !== state.session.revisionNonce;
 
   if (docChanged) {
@@ -454,6 +510,45 @@ function installToolbarRovingFallback() {
   });
 }
 
+async function applyCandidate() {
+  if (!canApplyCandidate()) return null;
+  const session = state.session;
+  const local = tex.currentPdf();
+  const pending = remoteCandidate();
+  state.savingCandidate = true;
+  updateToolbarEnabled();
+  updatePageBadge();
+  try {
+    if (local) return await tex.saveBuffer();
+    const result = await candidateAction(getBaseUrl(), pending.resumeId, 'apply', {
+      candidateId: pending.id, ...(pending.mode === 'manual' && {
+        pageTarget: Number(els.candidateTarget.value) || currentPageTarget(),
+      }),
+    }, AbortSignal.timeout(60_000));
+    await publishSavedRevision(session, result.draft);
+    return result;
+  } finally {
+    state.savingCandidate = false;
+    updateToolbarEnabled();
+    updatePageBadge();
+  }
+}
+
+async function discardCandidate() {
+  const session = state.session;
+  const pending = remoteCandidate();
+  if (state.savingCandidate || tex.isMutationPending()) return;
+  try {
+    if (!await tex.discardCandidate() && pending) {
+      await candidateAction(getBaseUrl(), pending.resumeId, 'discard', { candidateId: pending.id });
+    }
+    if (pending) await updateDisplayedSession(session, (current) => ({ result: { ...current.result, candidate: null } }));
+    announce('Discarded the preview.');
+  } catch (error) {
+    announce(error.message);
+  }
+}
+
 function wireEvents() {
   installToolbarRovingFallback();
 
@@ -465,21 +560,36 @@ function wireEvents() {
 
   els.btnSaveAs.addEventListener('click', async () => {
     if (!guardEnabled(els.btnSaveAs) || !state.session?.result) return;
-    const url = getCurrentPdfUrl();
-    const res = await chrome.runtime.sendMessage({
-      type: 'SAVE_PDF_AS',
-      url,
-      filename: state.session.result.pdfFilename,
-    });
-    announce(res?.ok ? 'Opened Save As dialog' : 'Failed to open Save As dialog');
+    const serverUrl = getBaseUrl();
+    let { pdfFilename } = state.session.result;
+    let resource = getSavedPdfUrl();
+    let savedVersion;
+    try {
+      if (tex.currentPdf() || remoteCandidate()) {
+        const result = await applyCandidate();
+        if (!result?.draft) return;
+        savedVersion = result.revision?.version ?? result.draft.activeVersion;
+        resource = resumeFilePath(result.draft.resumeId, 'pdf', savedVersion);
+        pdfFilename = result.revision?.pdfFilename || result.draft.pdfFilename;
+      }
+      await savePdfAs(await fetchPdf(serverUrl, resource), pdfFilename);
+      announce('Opened Save PDF dialog.');
+    } catch (error) {
+      announce(savedVersion ? `Saved revision v${savedVersion}. The PDF can be downloaded again.` : error.message);
+    }
   });
 
   els.btnOpenTab.addEventListener('click', async () => {
     if (!guardEnabled(els.btnOpenTab) || !state.session?.result) return;
-    const url = new URL(getCurrentPdfUrl());
-    url.searchParams.set('inline', '1');
-    await chrome.runtime.sendMessage({ type: 'OPEN_PDF_PREVIEW', url: url.href });
+    try {
+      await chrome.tabs.create({ url: pdfTabUrl({ serverUrl: getBaseUrl(), resource: getSavedPdfUrl(),
+        filename: state.session.result.pdfFilename }) });
+    } catch (error) {
+      announce(error.message);
+    }
   });
+  els.btnApplyCandidate.addEventListener('click', () => { void applyCandidate().catch((error) => announce(error.message)); });
+  els.btnDiscardCandidate.addEventListener('click', () => { void discardCandidate(); });
 
   els.btnOpenJobPost.addEventListener('click', async () => {
     const url = safeHttpUrl(state.session?.result?.sourceUrl);
@@ -511,8 +621,8 @@ function wireEvents() {
     state.restoring = true;
     els.btnRestore.disabled = true;
     try {
-      const res = await fetch(
-        `${getBaseUrl()}${draftRestorePath(result, version)}`,
+      const res = await companionFetch(
+        getBaseUrl(), draftRestorePath(result, version),
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -545,6 +655,14 @@ async function init() {
     ? (await chrome.storage.local.get('lastPreviewSession')).lastPreviewSession
     : previewSession;
   await applySession(initialSession || null, { forceReload: true });
+  if (initialSession?.result?.resumeId) {
+    try {
+      const { candidate } = await candidateAction(getBaseUrl(), initialSession.result.resumeId, 'read');
+      if (viewerDocumentKey(state.session) === viewerDocumentKey(initialSession)) {
+        await applySession({ ...state.session, result: { ...state.session.result, candidate } });
+      }
+    } catch { /* The saved revision remains available. */ }
+  }
 }
 
 init();

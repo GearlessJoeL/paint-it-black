@@ -30,8 +30,8 @@
       aria-controls="preview-stage"
     >
       <div class="toolbar-group" role="group" aria-label="Document actions">
-        <button type="button" id="btn-save-as" class="tb-btn tb-btn-primary">Save PDF As…</button>
-        <button type="button" id="btn-open-tab" class="tb-btn">Open Tab</button>
+        <button type="button" id="btn-save-as" class="tb-btn tb-btn-primary">Save PDF</button>
+        <button type="button" id="btn-open-tab" class="tb-btn">Open in Tab</button>
         <button type="button" id="btn-open-job-post" class="tb-btn" hidden>Job Post</button>
         <button type="button" id="btn-copy-path" class="tb-btn">Copy Path</button>
       </div>
@@ -57,7 +57,7 @@
     <div class="revision-bar" id="revision-bar" role="group" aria-label="Draft revisions" hidden></div>
     <div class="restore-inline" id="restore-inline" hidden>
       <span id="restore-text">Viewing older revision</span>
-      <button type="button" id="btn-restore" class="btn-restore">Use as Active</button>
+      <button type="button" id="btn-restore" class="btn-restore">Restore as Latest</button>
     </div>
     <div class="regen-banner" id="regen-banner" hidden>
       <label for="regen-progress" class="visually-hidden">Regeneration progress</label>
@@ -91,11 +91,11 @@
       <div class="tex-footer">
         <p id="tex-status" class="tex-status" role="status"></p>
         <ul id="tex-diagnostics" class="tex-diagnostics" aria-label="Compiler diagnostics" hidden></ul>
-        <label class="tex-experience" id="tex-experience" hidden><input type="checkbox" id="tex-disable-experience"> Render without saved experience</label>
+        <label class="tex-experience" id="tex-experience" hidden><input type="checkbox" id="tex-disable-experience"> Apply saved experience</label>
         <div class="tex-actions">
           <button type="button" id="btn-reload-tex" class="tb-btn" hidden>Reload source</button>
           <button type="button" id="btn-render-tex" class="tb-btn" disabled>Render PDF</button>
-          <button type="button" id="btn-save-tex" class="tb-btn tb-btn-primary" disabled>Save new revision</button>
+          <button type="button" id="btn-save-tex" class="tb-btn tb-btn-primary" disabled>Apply</button>
         </div>
       </div>
     </section>
@@ -112,7 +112,12 @@
       hidden
     ></div>
     <section id="pdf-pane" class="pdf-pane" aria-label="PDF preview">
-      <div class="pdf-candidate-status" id="pdf-candidate-status" hidden>Unsaved PDF preview</div>
+      <div class="pdf-candidate-status" id="pdf-candidate-status" hidden>
+        <span id="pdf-candidate-label">Unsaved PDF preview</span>
+        <select id="pdf-page-target" aria-label="Page target after saving" hidden></select>
+        <button type="button" id="btn-apply-candidate" class="tb-btn" hidden>Apply</button>
+        <button type="button" id="btn-discard-candidate" class="tb-btn">Discard</button>
+      </div>
       <div class="pdf-preview-stage" id="preview-stage">
         <p class="pdf-placeholder">Generate or select a tailored resume in the Chrome side panel to preview it here.</p>
       </div>

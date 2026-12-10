@@ -32,10 +32,10 @@ export class AgentRegistry {
     return [...this.adapters.values()];
   }
 
-  async checkAllStatuses({ forceRefresh = false } = {}) {
+  async checkAllStatuses({ forceRefresh = false, agentIds } = {}) {
     this.refreshToolPaths?.(this);
     const results = await Promise.all(
-      this.list().map(async (adapter) => {
+      this.list().filter((adapter) => !agentIds || agentIds.includes(adapter.id)).map(async (adapter) => {
         try {
           return await adapter.checkStatus({ forceRefresh });
         } catch (err) {

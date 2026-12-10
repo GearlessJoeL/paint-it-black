@@ -131,12 +131,35 @@ export async function writePdfToFolder(handle, filename, arrayBuffer, { timeoutM
     throw err;
   }
 
-  const fileHandle = await handle.getFileHandle(filename, { create: true });
-  const writable = await fileHandle.createWritable();
-  try {
-    await writable.write(arrayBuffer);
-  } finally {
-    await writable.close();
-  }
-  return { folderName: handle.name, filename };
+  return navigator.locks.request('paint-it-black-folder-export', async () => {
+    const stem = filename.replace(/\.pdf$/i, '');
+    const contents = new Uint8Array(arrayBuffer);
+    for (let index = 1; index <= 100; index += 1) {
+      const selected = index === 1 ? filename : `${stem} (${index}).pdf`;
+      let existing;
+      try { existing = await handle.getFileHandle(selected); }
+      catch (error) { if (error.name !== 'NotFoundError') throw error; }
+      if (existing) {
+        const file = await existing.getFile();
+        if (file.size === contents.length) {
+          const previous = new Uint8Array(await file.arrayBuffer());
+          if (previous.every((byte, offset) => byte === contents[offset])) {
+            return { folderName: handle.name, filename: selected };
+          }
+        }
+        continue;
+      }
+      const file = await handle.getFileHandle(selected, { create: true });
+      const writable = await file.createWritable();
+      try {
+        await writable.write(arrayBuffer);
+        await writable.close();
+      } catch (error) {
+        await writable.abort().catch(() => {});
+        throw error;
+      }
+      return { folderName: handle.name, filename: selected };
+    }
+    throw new Error('Choose another filename or folder for this PDF.');
+  });
 }

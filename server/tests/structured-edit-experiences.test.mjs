@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ExperienceLibrary, experienceTargets } from '../experience-library.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { createResumePrivacy } from '../resume-privacy.mjs';
 import { describeStructuredEditDocument } from '../structured-edit-document.mjs';
 import { issueExperienceToken, saveChatExperience, structuredExperienceTargets } from '../structured-edit-experiences.mjs';

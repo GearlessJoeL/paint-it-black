@@ -9,6 +9,7 @@ import {
   revisionDirectories,
 } from './resume-workspaces.mjs';
 import { buildOutputNames, slugifySegment } from './slug.mjs';
+import { isCommittedSnapshot, recoverArchivePublication } from './archive-publication.mjs';
 
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 const ITEM_ID = /^[a-f0-9]{64}$/;
@@ -278,6 +279,8 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
     const folderSlug = entry.name;
     const directory = path.join(tailoredRoot, folderSlug);
     if (!(await safeStat(directory, true))) continue;
+    const recovered = await recoverArchivePublication(directory).then(() => true, () => false);
+    if (!recovered) continue;
     const canonicalPdfName = `resume-${folderSlug}.pdf`;
     const metadata = await readMetadata(await safeFile(directory, 'metadata.json'));
     const namedPdf = archivePdfFilename(metadata.pdfFilename, canonicalPdfName);
@@ -292,7 +295,9 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
     const revisions = await optionalRevisionDirectories({ ...config, resumeRepoDir: workspace }, folderSlug, workspaces);
     const scoped = await snapshotFiles(revisions.scopedDir);
     const legacy = revisions.legacyOwned ? await snapshotFiles(revisions.legacyDir) : { versions: [], assets: [] };
-    const versions = [...new Map([...legacy.versions, ...scoped.versions].map((version) => [version.version, version])).values()]
+    const visibleScoped = (await Promise.all(scoped.versions.map(async (version) =>
+      isCommittedSnapshot(await readMetadata(version.files.json), metadata) ? version : null))).filter(Boolean);
+    const versions = [...new Map([...legacy.versions, ...visibleScoped].map((version) => [version.version, version])).values()]
       .sort((a, b) => a.version - b.version);
     const source = metadata.folderSlug === undefined || metadata.folderSlug === folderSlug ? metadata : {};
     const positionSources = [source];
@@ -412,7 +417,8 @@ export class ResumeLibrary {
     const item = await this.lookup(id);
     if (!item) return null;
     const selected = version == null ? null : item.versions.find((entry) => entry.version === Number(version));
-    const file = version == null ? item.files[type] : selected?.files[type];
+    const isCurrentWithoutSnapshot = !selected && item.kind === 'draft' && Number(version) === item.activeVersion;
+    const file = version == null || isCurrentWithoutSnapshot ? item.files[type] : selected?.files[type];
     if (!file || !(await safeStat(file.path))) return null;
     return { path: file.path, filename: item.kind === 'legacy' && version == null
       ? item.filename.replace(/\.(?:pdf|tex)$/i, '.' + type)

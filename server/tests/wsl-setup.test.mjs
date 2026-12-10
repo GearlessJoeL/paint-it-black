@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
+import { createCompanionAuth, PAIRING_NONCE_HEADER, PAIRING_PROOF_HEADER } from '../companion-auth.mjs';
 
 function run(binary, args, env) {
   return new Promise((resolve, reject) => {
@@ -27,11 +28,15 @@ async function fixture(t) {
   const mockBin = path.join(directory, 'mock bin');
   const appData = path.join(directory, 'Windows AppData', 'Roaming');
   const localAppData = path.join(directory, 'Windows AppData', 'Local');
-  for (const dir of [home, scripts, mockBin, path.join(project, 'extension'), appData, localAppData]) await fs.mkdir(dir, { recursive: true });
+  for (const dir of [home, scripts, mockBin, path.join(project, 'extension'), path.join(project, 'server'), appData, localAppData]) await fs.mkdir(dir, { recursive: true });
   const installer = (await fs.readFile(new URL('../../scripts/install-autostart.sh', import.meta.url), 'utf8'))
     .replace('/proc/sys/fs/binfmt_misc/WSLInterop', path.join(directory, 'absent-wsl-marker'));
   await fs.writeFile(path.join(scripts, 'install-autostart.sh'), installer);
   await fs.copyFile(new URL('../../extension/manifest.json', import.meta.url), path.join(project, 'extension', 'manifest.json'));
+  await fs.copyFile(new URL('../../scripts/companion-pair.mjs', import.meta.url), path.join(scripts, 'companion-pair.mjs'));
+  for (const file of ['companion-auth.mjs', 'config.mjs']) {
+    await fs.copyFile(new URL(`../${file}`, import.meta.url), path.join(project, 'server', file));
+  }
   await fs.writeFile(path.join(scripts, 'runtime.sh'), 'resume_tailor_configure_runtime() { export NODE_BIN; }\n');
   for (const file of ['start-server.sh', 'native-host.mjs']) await fs.writeFile(path.join(scripts, file), '# fixture\n');
   await fs.writeFile(path.join(scripts, 'wsl-autostart.sh'), `#!/bin/bash
@@ -47,7 +52,13 @@ set -euo pipefail
     'reg.exe': '#!/bin/bash\nprintf "%s\\n" "$*" >> "$REGISTRY_TRACE"\n[ "$1" != query ]\n',
   };
   for (const [name, contents] of Object.entries(mocks)) await fs.writeFile(path.join(mockBin, name), contents, { mode: 0o755 });
-  const server = http.createServer((_request, response) => {
+  const dataDir = path.join(home, 'prepared data');
+  const auth = createCompanionAuth({ dataDir });
+  const server = http.createServer((request, response) => {
+    const origin = auth.requestOrigin(request);
+    const proof = request.url === '/api/ping' && auth.proof(origin, request.headers[PAIRING_NONCE_HEADER]);
+    if (proof) response.setHeader(PAIRING_PROOF_HEADER, proof);
+    if (request.url === '/api/health' && !auth.verify(request, origin)) response.statusCode = 401;
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify({ ok: true, status: 'ok', platform: 'linux', isWsl: true, latex: { installed: true, compiler: 'fixture' }, agents: [] }));
   });
@@ -55,7 +66,7 @@ set -euo pipefail
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
   const env = {
     HOME: home, PATH: `${mockBin}:/usr/bin:/bin`, NODE_BIN: process.execPath,
-    PAINT_IT_BLACK_BOOTSTRAPPED: '1', PAINT_IT_BLACK_DATA_DIR: path.join(home, 'prepared data'),
+    PAINT_IT_BLACK_BOOTSTRAPPED: '1', PAINT_IT_BLACK_DATA_DIR: dataDir,
     PORT: String(server.address().port), WSL_DISTRO_NAME: 'Ubuntu Fixture',
     RESUME_REPO_DIR: path.join(home, 'selected resume'), REVISIONS_DIR: path.join(home, 'draft revisions'),
     FIX_WIN_APP: "C:\\Users\\O'Brien User\\AppData\\Roaming", FIX_WIN_LOCAL: "C:\\Users\\O'Brien User\\AppData\\Local",

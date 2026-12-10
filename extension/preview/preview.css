@@ -487,6 +487,13 @@
     width: fit-content;
   }
 
+  .pdf-candidate-status:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
   .tex-pane {
     grid-column: 1;
     grid-row: 1;

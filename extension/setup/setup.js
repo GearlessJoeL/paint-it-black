@@ -3,7 +3,6 @@ import {
   getHostedApiSettings,
   getLocalApiSettings,
   normalizeServerUrl,
-  readSettings,
   saveSettings,
   settingsWithDefaults,
 } from '../settings-store.js';
@@ -11,18 +10,25 @@ import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
 import { encodeResumeUpload, resumeUploadFormat } from '../resume-upload.js';
+import { describeBackendRoute, inferencePolicyFor, modelEndpointOrigin } from '../shared/backend-route.js';
+import { wireJobBoardPermission } from '../shared/job-permissions.js';
+import { companionFetch, pairCompanion, pairCompanionWithCode } from '../companion-client.js';
+import { pdfTabUrl } from '../pdf-files.js';
 
 const $ = (id) => document.getElementById(id);
 const ids = [
   'page-title', 'page-intro', 'server-url', 'retry', 'connection-status', 'connection-detail',
-  'install-help', 'archive-dir', 'btn-browse-archive', 'btn-reset-archive', 'archive-status',
-  'agent', 'model', 'cli-model-field', 'backend-detail', 'backend-status',
+  'install-help', 'manual-pairing', 'pairing-code', 'pair-with-code', 'archive-dir', 'btn-browse-archive', 'btn-reset-archive', 'archive-status',
+  'agent', 'model', 'cli-model-field', 'backend-detail', 'backend-status', 'backend-disclosure',
+  'local-only-option', 'local-only-inference',
   'api-options', 'api-provider', 'api-model', 'api-model-select', 'api-model-manual',
   'api-model-back', 'api-model-hint', 'api-key', 'api-key-hint', 'api-base-url',
   'api-base-url-label', 'api-base-url-hint', 'refresh-local-models', 'effort',
   'test-agent-connection', 'agent-connection-status', 'resume-file', 'sharing-notice',
   'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder',
+  'success-title', 'activate-import', 'discard-import', 'resume-folder-hint',
   'done', 'setup-form', 'auto-save-as', 'setting-fast-mode', 'save-settings', 'save-status',
+  'btn-ats-permission', 'ats-permission-status',
 ];
 const els = Object.fromEntries(ids.map((id) => [id, $(id)]));
 const apiModelPicker = createApiModelPicker({
@@ -46,12 +52,15 @@ const state = {
   agentTestState: 'idle',
   localEndpointReachable: false,
   generation: 0,
+  pendingImport: null,
 };
 const apiDrafts = new Map();
 let apiDraftProvider = '';
+let apiFormOrigin = '';
 let localModelsRequest;
 let agentTestRequest;
 let backendChosen = false;
+let backendSelectionSaved = false;
 
 function serverUrl() {
   let url;
@@ -112,8 +121,8 @@ function errorMessage(message = '') {
   els.error.hidden = !message;
 }
 
-async function request(endpoint, options = {}) {
-  const response = await fetch(serverUrl() + endpoint, { cache: 'no-store', ...options });
+async function request(endpoint, options = {}, origin = serverUrl()) {
+  const response = await companionFetch(origin, endpoint, options);
   const result = await response.json().catch(() => ({}));
   if (response.status === 404 && endpoint === '/api/setup/status') {
     throw new Error('The companion needs an update. Run Setup.command or bash scripts/setup.sh in the project folder, then reconnect.');
@@ -136,6 +145,7 @@ function readBackendChoices() {
     apiProvider: els['api-provider'].value,
     apiKey: els['api-key'].value.trim(),
     apiBaseUrl: els['api-base-url'].value.trim().replace(/\/+$/, ''),
+    inferencePolicy: els['local-only-inference'].checked ? 'local-only' : '',
     autoSaveAs: els['auto-save-as'].checked,
     fastMode: els['setting-fast-mode'].checked,
   };
@@ -154,6 +164,7 @@ function savedDraftFromSettings(settings) {
     apiProvider: normalized.apiProvider || 'openai',
     apiKey: apiConn.apiKey || '',
     apiBaseUrl: (apiConn.apiBaseUrl || '').replace(/\/+$/, ''),
+    inferencePolicy: normalized.inferencePolicy || '',
     autoSaveAs: Boolean(normalized.autoSaveAs),
     fastMode: Boolean(normalized.fastMode),
   };
@@ -270,7 +281,8 @@ async function runAgentConnectionTest() {
   updateBackendStatusBadge();
   try {
     const validatedUrl = serverUrl();
-    const { agentId, model, customModel, effort, apiProvider, apiKey, apiBaseUrl } = readBackendChoices();
+    const selection = readBackendChoices();
+    const { agentId, model, customModel, effort, apiProvider, apiKey, apiBaseUrl } = selection;
     const credentials = agentId === 'api' ? { apiProvider, apiKey, apiBaseUrl } : {};
     await testAgentConnection({
       serverUrl: validatedUrl,
@@ -278,6 +290,7 @@ async function runAgentConnectionTest() {
       model: agentId === 'api' ? customModel : model,
       effort,
       ...credentials,
+      inferencePolicy: inferencePolicyFor(selection),
       signal: controller.signal,
     });
     if (agentTestRequest === controller) {
@@ -339,6 +352,7 @@ async function refreshLocalModelList() {
       serverUrl: serverUrl(),
       baseUrl: els['api-base-url'].value.trim(),
       apiKey: els['api-key'].value.trim(),
+      inferencePolicy: inferencePolicyFor(readBackendChoices()),
       signal: controller.signal,
     });
     if (localModelsRequest !== controller) return;
@@ -400,17 +414,22 @@ function renderEfforts() {
 
 function updateNotice() {
   const file = els['resume-file'].files[0];
-  const agent = agentStatus();
-  const isApi = els.agent.value === 'api';
-  const provider = agent?.providers?.[els['api-provider'].value];
-  const label = isApi
-    ? (provider?.label || els['api-provider'].selectedOptions[0]?.textContent || 'the selected provider')
-    : (agent?.label || els.agent.selectedOptions[0]?.textContent || 'the selected backend');
-  const destination = isApi && els['api-base-url'].value.trim() ? `${label} at ${els['api-base-url'].value.trim()}` : label;
+  const selection = readBackendChoices();
+  const configuredOrigin = state.health?.agents?.find((agent) => agent.id === 'api')
+    ?.providers?.[selection.apiProvider]?.configuredEndpointOrigin;
+  const route = describeBackendRoute({
+    ...selection,
+    apiBaseUrl: selection.apiBaseUrl || configuredOrigin,
+    onDeviceVerified: state.health?.inferenceRouting?.onDeviceVerified === true &&
+      selection.apiBaseUrl === getLocalApiSettings(state.settings).apiBaseUrl,
+  });
+  const credentialHint = selection.agentId === 'api' && configuredOrigin && !selection.apiBaseUrl && selection.apiKey
+    ? ' Enter the endpoint URL to use your API key with this address.' : '';
+  els['backend-disclosure'].textContent = `${route.detail}${credentialHint} Tailoring can send job text, relevant resume evidence, and your message.`;
   els['sharing-notice'].textContent = file?.name.toLowerCase().endsWith('.tex')
     ? 'Your LaTeX file will be compiled locally. This import does not send it to an AI backend.'
-    : `Importing a PDF sends its extracted resume text to ${destination} for conversion. Review the editable result before using it. AI conversion may use tokens or incur provider charges.`;
-  els.import.disabled = !state.ready || !file || state.importing;
+    : 'PDF conversion uses your selected AI backend. Review the editable result before using it. Provider usage charges may apply.';
+  els.import.disabled = !state.ready || !file || state.importing || Boolean(state.pendingImport);
 }
 
 function renderBackend({
@@ -422,6 +441,7 @@ function renderBackend({
   const isApi = els.agent.value === 'api';
   els['cli-model-field'].hidden = isApi;
   els['api-options'].hidden = !isApi;
+  els['local-only-option'].hidden = !isLocalEndpoint();
   els['api-base-url'].disabled = !isApi || state.importing;
   els['backend-detail'].hidden = isApi && Boolean(state.health);
   const provider = agent?.providers?.[els['api-provider'].value];
@@ -533,6 +553,7 @@ async function connect() {
   state.archiveDir = '';
   state.archiveCustom = false;
   els.retry.disabled = true;
+  els.retry.textContent = 'Reconnect';
   els['connection-status'].textContent = 'Checking…';
   els['connection-status'].dataset.ready = 'false';
   setArchiveStatus('');
@@ -540,20 +561,21 @@ async function connect() {
   errorMessage();
   renderBackend({ preserveSaveStatus: true });
   try {
-    serverUrl();
-    try {
-      await request('/api/health', { signal: AbortSignal.timeout(1500) });
-    } catch {
-      await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' }).catch(() => {});
-    }
+    await pairCompanion(serverUrl(), { signal: AbortSignal.timeout(45_000) });
+    const healthQuery = new URLSearchParams();
+    if (inferencePolicyFor(readBackendChoices())) healthQuery.set('inferencePolicy', 'local-only');
+    if (!backendChosen && !backendSelectionSaved && !state.settings.setupComplete) healthQuery.set('warmCandidate', '1');
     const [health, status] = await Promise.all([
-      request('/api/health', { signal: AbortSignal.timeout(45_000) }),
+      request(`/api/health${healthQuery.size ? `?${healthQuery}` : ''}`, {
+        signal: AbortSignal.timeout(45_000),
+      }),
       request('/api/setup/status', { signal: AbortSignal.timeout(15_000) }),
     ]);
     if (generation !== state.generation) return;
     state.health = health;
     state.ready = Boolean(health.latex?.installed);
     els['install-help'].hidden = state.ready;
+    els['manual-pairing'].hidden = true;
     els['connection-status'].textContent = state.ready ? 'Connected' : 'Setup needed';
     els['connection-status'].dataset.ready = String(state.ready);
     const archiveDir = status.resumeArchiveRoot || status.resumeRepoDir || health.resumeRepoDir || '';
@@ -570,7 +592,18 @@ async function connect() {
       : 'Run the companion setup to automatically prepare LaTeX, then reconnect.';
 
     const chosen = health.agents?.find((entry) => entry.id === els.agent.value);
-    if (!backendChosen && !state.settings.setupComplete && !isLocalEndpoint() && (!chosen?.installed || !chosen?.authenticated)) {
+    const mayPreselect = !backendChosen && !backendSelectionSaved && !state.settings.setupComplete;
+    const routing = health.inferenceRouting;
+    if (mayPreselect && routing?.onDeviceVerified && routing.ollamaOrigin && routing.warmModel) {
+      els.agent.value = 'api';
+      els['api-provider'].value = 'local';
+      apiDraftProvider = 'local';
+      els['api-base-url'].value = `${routing.ollamaOrigin}/v1`;
+      apiFormOrigin = routing.ollamaOrigin;
+      els['api-key'].value = '';
+      els['local-only-inference'].checked = true;
+      apiModelPicker.setValue(routing.warmModel);
+    } else if (mayPreselect && !isLocalEndpoint() && (!chosen?.installed || !chosen?.authenticated)) {
       const ready = health.agents?.find((entry) => entry.id !== 'api' && entry.installed && entry.authenticated);
       if (ready && !state.settings.apiKey) els.agent.value = ready.id;
       else if (!ready) els.agent.value = 'api';
@@ -583,10 +616,12 @@ async function connect() {
     state.archiveDir = '';
     state.archiveCustom = false;
     els['install-help'].hidden = false;
-    els['connection-status'].textContent = 'Not connected';
+    els['manual-pairing'].hidden = error.code === 'COMPANION_UPDATE_REQUIRED';
+    els['connection-status'].textContent = error.code === 'COMPANION_UPDATE_REQUIRED' ? 'Update companion' : 'Not connected';
     refreshArchiveControls();
-    els['connection-detail'].textContent =
-      'Run the one-time companion setup, then reconnect. Keep this page open while setup finishes.';
+    els['connection-detail'].textContent = error.code === 'COMPANION_UPDATE_REQUIRED'
+      ? 'Run the setup command above, reload Paint It Black, then reconnect.'
+      : 'Run the companion setup, then reconnect. Keep this page open while setup finishes.';
     errorMessage(error.message);
     renderBackend({ preserveSaveStatus: true });
   } finally {
@@ -594,6 +629,21 @@ async function connect() {
     updateNotice();
   }
 }
+
+els['pair-with-code'].addEventListener('click', async () => {
+  const button = els['pair-with-code'];
+  button.disabled = true;
+  errorMessage();
+  try {
+    await pairCompanionWithCode(serverUrl(), els['pairing-code'].value.trim(), { signal: AbortSignal.timeout(5000) });
+    els['pairing-code'].value = '';
+    await connect();
+  } catch (error) {
+    errorMessage(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 async function saveUnifiedSettings(event) {
   event.preventDefault();
@@ -668,7 +718,7 @@ async function importResume() {
   els.progress.textContent =
     format === 'pdf'
       ? 'Reading your PDF, converting it with the selected backend, and checking the one-page result… This can take a few minutes.'
-      : 'Preparing any required LaTeX packages and checking your one-page resume…';
+      : 'Preparing any required LaTeX packages and rendering your resume…';
   try {
     const validatedUrl = serverUrl();
     const choices = { ...readBackendChoices(), serverUrl: validatedUrl };
@@ -680,25 +730,25 @@ async function importResume() {
         filename: file.name,
         format,
         contentBase64: await encodeResumeUpload(file),
+        review: true,
         ...choices,
         model,
+        inferencePolicy: inferencePolicyFor(choices),
       }),
       signal: AbortSignal.timeout(12 * 60_000),
     });
-    state.settings = await saveSettings({ ...choices, setupComplete: true });
-    applyPageHeading();
-    if (!state.archiveCustom && result.resumeRepoDir) {
-      state.archiveDir = result.resumeRepoDir;
-      els['archive-dir'].value = result.resumeRepoDir;
-    }
+    if (!result.reviewId) throw new Error('The Companion did not return an import preview.');
+    state.pendingImport = { reviewId: result.reviewId, choices, filename: result.filename || file.name };
     els.progress.textContent = '';
-    els['success-detail'].textContent =
-      `${result.filename || file.name} is now your editable one-page resume. Its original and compiled PDF are saved locally.`;
-    els['review-pdf'].href = validatedUrl + '/api/setup/resume/pdf';
-    els['resume-folder'].textContent = result.resumeRepoDir || '';
+    els['success-title'].textContent = 'Review your import';
+    els['success-detail'].textContent = `${state.pendingImport.filename} · ${result.pages} ${result.pages === 1 ? 'page' : 'pages'}`;
+    els['review-pdf'].href = pdfTabUrl({ serverUrl: validatedUrl,
+      resource: `/api/setup/resume/pdf?review=${encodeURIComponent(result.reviewId)}`, filename: 'imported-resume.pdf' });
+    els['activate-import'].hidden = els['discard-import'].hidden = false;
+    els['resume-folder-hint'].hidden = els.done.hidden = true;
+    els['resume-folder'].textContent = '';
     els.success.hidden = false;
     els.success.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setSaveStatus('Settings saved.', 'saved');
   } catch (error) {
     els.progress.textContent = '';
     errorMessage(
@@ -718,6 +768,39 @@ async function importResume() {
   }
 }
 
+async function finishImport(activate) {
+  const pending = state.pendingImport;
+  if (!pending || state.importing) return;
+  state.importing = true;
+  els['activate-import'].disabled = els['discard-import'].disabled = true;
+  errorMessage();
+  try {
+    const result = await request(`/api/setup/resume/${activate ? 'activate' : 'discard'}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewId: pending.reviewId }),
+    }, pending.choices.serverUrl);
+    state.pendingImport = null;
+    if (!activate) {
+      els.success.hidden = true;
+      return;
+    }
+    state.settings = await saveSettings({ ...pending.choices, setupComplete: true });
+    applyPageHeading();
+    els['success-title'].textContent = 'Resume ready';
+    els['success-detail'].textContent = `${pending.filename} is ready to tailor.`;
+    els['review-pdf'].href = pdfTabUrl({ serverUrl: pending.choices.serverUrl, resource: '/api/setup/resume/pdf', filename: 'imported-resume.pdf' });
+    els['resume-folder'].textContent = result.resumeRepoDir;
+    els['activate-import'].hidden = els['discard-import'].hidden = true;
+    els['resume-folder-hint'].hidden = els.done.hidden = false;
+    setSaveStatus('Settings saved.', 'saved');
+  } catch (error) {
+    errorMessage(error.message);
+  } finally {
+    state.importing = false;
+    els['activate-import'].disabled = els['discard-import'].disabled = false;
+    updateNotice();
+  }
+}
+
 function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
   const edits = keepEdits ? changedSettings() : {};
   const saved = savedDraftFromSettings(settings);
@@ -731,9 +814,11 @@ function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
     apiModelPicker.setValue(saved.customModel);
     els['api-key'].value = saved.apiKey;
     els['api-base-url'].value = saved.apiBaseUrl;
+    apiFormOrigin = modelEndpointOrigin(els['api-base-url'].value);
   }
   if (!('autoSaveAs' in edits)) els['auto-save-as'].checked = saved.autoSaveAs;
   if (!('fastMode' in edits)) els['setting-fast-mode'].checked = saved.fastMode;
+  if (!('inferencePolicy' in edits)) els['local-only-inference'].checked = saved.inferencePolicy === 'local-only';
 
   renderBackend({
     preferredModel: !('model' in edits) ? saved.model : els.model.value,
@@ -805,6 +890,7 @@ els['api-provider'].addEventListener('change', () => {
   apiModelPicker.setValue(next.model || '');
   els['api-key'].value = next.key || '';
   els['api-base-url'].value = next.baseUrl || '';
+  apiFormOrigin = modelEndpointOrigin(els['api-base-url'].value);
   els['api-base-url'].setCustomValidity('');
   renderBackend();
 });
@@ -817,9 +903,12 @@ els.model.addEventListener('change', () => {
 for (const id of ['api-base-url', 'api-key']) {
   els[id].addEventListener('input', () => {
     if (id === 'api-base-url') {
+      const endpointOrigin = modelEndpointOrigin(els['api-base-url'].value);
+      if (endpointOrigin !== apiFormOrigin) els['api-key'].value = '';
+      apiFormOrigin = endpointOrigin;
       els['api-base-url'].setCustomValidity('');
-      updateNotice();
     }
+    updateNotice();
     refreshSaveButton();
     if (!isLocalEndpoint()) {
       updateBackendStatusBadge();
@@ -847,18 +936,29 @@ for (const id of ['api-model-select', 'api-model', 'effort', 'auto-save-as', 'se
 }
 
 els['refresh-local-models'].addEventListener('click', refreshLocalModelList);
+els['local-only-inference'].addEventListener('change', () => {
+  resetAgentConnectionTest();
+  updateNotice();
+  refreshSaveButton();
+  void refreshLocalModelList();
+});
 els['test-agent-connection'].addEventListener('click', runAgentConnectionTest);
 els['resume-file'].addEventListener('change', updateNotice);
 els.import.addEventListener('click', importResume);
+els['activate-import'].addEventListener('click', () => { void finishImport(true); });
+els['discard-import'].addEventListener('click', () => { void finishImport(false); });
 els['setup-form'].addEventListener('submit', saveUnifiedSettings);
 els.done.addEventListener('click', () => window.close());
 
-state.settings = await readSettings();
+const { settings: savedSettings } = await chrome.storage.local.get('settings');
+backendSelectionSaved = Boolean(savedSettings && Object.hasOwn(savedSettings, 'agentId'));
+state.settings = settingsWithDefaults(savedSettings);
 populateFieldsFromSettings(state.settings, { keepEdits: false });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.settings || state.saving || state.importing) return;
   const previousUrl = normalizeServerUrl(readBackendChoices().serverUrl);
+  backendSelectionSaved = Boolean(changes.settings.newValue && Object.hasOwn(changes.settings.newValue, 'agentId'));
   state.settings = settingsWithDefaults(changes.settings.newValue);
   populateFieldsFromSettings(state.settings, { keepEdits: true });
   if (normalizeServerUrl(readBackendChoices().serverUrl) !== previousUrl) void connect();
@@ -905,4 +1005,5 @@ function initSectionScrollspy() {
 }
 
 initSectionScrollspy();
+wireJobBoardPermission(els['btn-ats-permission'], els['ats-permission-status']);
 connect();

@@ -1,4 +1,5 @@
 import { normalizeServerUrl } from '../settings-store.js';
+import { companionFetch } from '../companion-client.js';
 import { getTexSuggestions, highlightTexLines, lintTexSource } from './tex-intelligence.js';
 
 const EXPERIENCE_MESSAGES = {
@@ -40,7 +41,7 @@ function documentContext(session) {
   const key = viewerDocumentKey(session);
   return {
     session, key, version, active: version === activeVersion,
-    bufferKey: JSON.stringify([normalizeServerUrl(session.serverUrl), result.resumeId || result.folderSlug]),
+    bufferKey: JSON.stringify([normalizeServerUrl(session.serverUrl), result.resumeId || result.folderSlug, version]),
     selector: JSON.stringify([key, version, activeVersion, session.revisionNonce]),
     hasTex: Boolean(result.resumeId && revisionAssets(result, version).hasTex),
     endpoint: result.resumeId ? `${normalizeServerUrl(session.serverUrl)}/api/resumes/${encodeURIComponent(result.resumeId)}/editor` : '',
@@ -48,7 +49,7 @@ function documentContext(session) {
 }
 
 async function request(url, body, signal) {
-  const response = await fetch(url, {
+  const response = await companionFetch(new URL(url).origin, url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
   });
@@ -69,7 +70,7 @@ function pdfObjectUrl(base64) {
   return URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
 }
 
-export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefresh, announce }) {
+export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefresh, pageTargetForSave, announce }) {
   const byId = (id) => document.getElementById(id);
   const main = byId('preview-main');
   const toggle = byId('btn-toggle-tex');
@@ -86,7 +87,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   const status = byId('tex-status');
   const diagnostics = byId('tex-diagnostics');
   const experience = byId('tex-experience');
-  const disableExperience = byId('tex-disable-experience');
+  const includeExperience = byId('tex-disable-experience');
   const reload = byId('btn-reload-tex');
   const render = byId('btn-render-tex');
   const save = byId('btn-save-tex');
@@ -115,11 +116,11 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   let cachedFont = '';
 
   const storageKey = (key) => `viewerTexBuffer:${key}`;
-  const activeBuffer = () => context?.active ? buffers.get(context.bufferKey) : null;
+  const activeBuffer = () => context ? buffers.get(context.bufferKey) : null;
   const isStale = () => conflict || Boolean(source && activeBuffer() && activeBuffer().fingerprint !== source.fingerprint);
-  const canEdit = () => Boolean(context?.active && source?.editable && !isStale());
+  const canEdit = () => Boolean(context && source?.editable && !isStale());
   const renderInput = () => activeBuffer() || (source && { latex: source.latex, version: source.version,
-    fingerprint: source.fingerprint, disableExperience: false });
+    fingerprint: source.fingerprint, disableExperience: true });
 
   function sameInput(first, second) {
     return Boolean(first && second && first.latex === second.latex && first.version === second.version &&
@@ -471,14 +472,14 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     version.hidden = !version.textContent;
     copy.disabled = row.hidden;
     copy.textContent = dirty && isStale() ? 'Copy edits' : 'Copy TeX';
-    experience.hidden = !context?.active || !source?.hasExperience;
-    disableExperience.checked = Boolean(dirty?.disableExperience);
-    disableExperience.disabled = !editable || saving || reloading;
-    reload.hidden = !context?.active || !context.hasTex || (!isStale() && (source || sourceRequest));
+    experience.hidden = !source?.hasExperience || !editable;
+    includeExperience.checked = dirty?.disableExperience === false;
+    includeExperience.disabled = !editable || saving || reloading;
+    reload.hidden = !context?.hasTex || (!isStale() && (source || sourceRequest));
     reload.disabled = saving || reloading || Boolean(sourceRequest);
     const blocked = !editable || Boolean(sourceRequest || saving || reloading) ||
       context.session.status === 'regenerating';
-    const showActions = context?.hasTex && context.active && (!source || source.editable || isStale());
+    const showActions = context?.hasTex && (!source || source.editable || isStale());
     render.hidden = !showActions;
     save.hidden = !showActions;
     render.disabled = blocked;
@@ -577,10 +578,10 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
 
   function updateBuffer() {
     if (!canEdit() || saving) return;
-    const dirty = input.value !== source.latex || disableExperience.checked;
+    const dirty = input.value !== source.latex || includeExperience.checked;
     const buffer = dirty ? {
       latex: input.value, version: source.version, fingerprint: source.fingerprint,
-      disableExperience: disableExperience.checked,
+      disableExperience: !includeExperience.checked,
     } : null;
     renderRequest?.abort();
     renderRequest = null;
@@ -597,6 +598,10 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     input.focus({ preventScroll: true });
     const original = context;
     const buffer = renderInput();
+    const staged = original.session.result.candidate;
+    const replacing = candidate?.candidate?.id || staged?.id;
+    if (staged && replacing === staged.id && candidate?.candidate?.id !== staged.id &&
+        !window.confirm('Replace the pending preview with this TeX render?')) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]);
     renderRequest?.abort();
@@ -605,10 +610,13 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     setDiagnostics();
     paint();
     try {
-      const result = await request(`${original.endpoint}/render`, { ...buffer, editorId }, signal);
+      const result = await request(`${original.endpoint}/render`, {
+        ...buffer, editorId, replacesId: replacing, pageTarget: original.session.result.pageTarget ?? 1,
+      }, signal);
       if (renderRequest !== controller || context?.selector !== original.selector || !sameInput(buffer, renderInput())) return;
       if (typeof result.pdfBase64 !== 'string' || !result.pdfBase64) throw new Error('The companion did not return a PDF.');
       setCandidate({ url: pdfObjectUrl(result.pdfBase64), renderId: result.renderId, pageCount: result.pageCount,
+        candidate: result.candidate, pageTarget: result.pageTarget,
         canSave: result.canSave === true && typeof result.renderId === 'string', buffer });
       setDiagnostics(result.diagnostics);
       const layoutWarning = result.aiTargetsLost ? 'This layout has fewer sections available for AI editing.' : '';
@@ -636,7 +644,14 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     setStatus('Saving new revision…');
     paint();
     try {
-      const result = await request(`${original.endpoint}/save`, { renderId: selected.renderId, editorId }, AbortSignal.timeout(60_000));
+      const signal = AbortSignal.timeout(60_000);
+      const pageTarget = pageTargetForSave?.() ?? original.session.result.pageTarget ?? 1;
+      const committed = selected.candidate?.id
+        ? await request(`${original.endpoint.replace(/\/editor$/, '')}/candidate`, {
+          action: 'apply', candidateId: selected.candidate.id, pageTarget,
+        }, signal)
+        : { draft: await request(`${original.endpoint}/save`, { renderId: selected.renderId, editorId, pageTarget }, signal) };
+      const result = committed.draft;
       if (result.resumeId !== original.session.result.resumeId || !Number.isSafeInteger(result.activeVersion)) {
         throw new Error('The companion did not return the saved revision.');
       }
@@ -648,6 +663,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       } catch {
         announce(`Saved revision v${result.activeVersion}. Reopen the resume to refresh the viewer.`);
       }
+      return committed;
     } catch (error) {
       if (context?.selector !== original.selector) return;
       conflict = error.code === 'RESUME_VERSION_CONFLICT';
@@ -661,6 +677,20 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       saving = false;
       paint();
     }
+  }
+
+  async function discardCandidate() {
+    const selected = candidate;
+    const original = context;
+    if (!selected || !original || saving) return false;
+    if (selected.candidate?.id) {
+      await request(`${original.endpoint.replace(/\/editor$/, '')}/candidate`, {
+        action: 'discard', candidateId: selected.candidate.id,
+      }, AbortSignal.timeout(20_000));
+    }
+    if (candidate === selected) setCandidate(null);
+    if (context === original) paint();
+    return true;
   }
 
   async function reloadSource() {
@@ -790,7 +820,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     const index = Number(option.dataset.index);
     if (Number.isInteger(index)) applySuggestion(index);
   });
-  disableExperience.addEventListener('change', updateBuffer);
+  includeExperience.addEventListener('change', updateBuffer);
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(input.value);
@@ -817,6 +847,8 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
 
   return {
     syncSession,
+    saveBuffer,
+    discardCandidate,
     hasDirtyBuffer: () => Boolean(context && buffers.has(context.bufferKey)),
     currentPdf: () => candidate && { ...candidate, stale: isStale() || !sameInput(candidate.buffer, renderInput()) },
     isMutationPending: () => saving,

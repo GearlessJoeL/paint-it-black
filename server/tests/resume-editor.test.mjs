@@ -7,7 +7,7 @@ import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
 import { experienceTargets, ExperienceLibrary } from '../experience-library.mjs';
 import { overlayExperience } from '../experience-overlay.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { RESUME_EDITOR_ORIGIN } from '../resume-editor.mjs';
 
 const MASTER = String.raw`\documentclass{article}
@@ -108,7 +108,7 @@ test('manual render leaves the archive alone and save publishes the exact PDF wi
   assert.equal(await (await fetch(baseUrl + result.texUrl)).text(), latex);
   const old = await read(1);
   assert.equal(old.latex, MASTER);
-  assert.equal(old.editable, false);
+  assert.equal(old.editable, true);
   assert.equal((await post('/revisions/1/restore', {})).status, 409);
   assert.equal(await fs.readFile(path.join(draftDir, 'resume.tex'), 'utf8'), latex);
   assert.equal((await (await save(preview.renderId)).json()).activeVersion, 2);
@@ -118,7 +118,7 @@ test('manual render leaves the archive alone and save publishes the exact PDF wi
   assert.equal(details.draft.updatedAt, result.updatedAt);
 });
 
-test('compiler diagnostics and multi-page previews stay temporary and changed source invalidates receipts', async (t) => {
+test('compiler diagnostics and changed source preserve the saved revision', async (t) => {
   const { draftDir, read, render, save } = await start(t, { compiler: {
     compile: async ({ latex }) => latex.includes('INVALID')
       ? { ok: false, diagnostics: [{ line: 4, message: 'Undefined control sequence.', severity: 'error' }] }
@@ -131,17 +131,43 @@ test('compiler diagnostics and multi-page previews stay temporary and changed so
   const overflow = await (await render(base, MASTER + '% MULTIPAGE')).json();
   assert.ok(overflow.pdfBase64);
   assert.equal(overflow.pageCount, 2);
-  assert.equal(overflow.canSave, false);
-  assert.equal(overflow.renderId, null);
+  assert.equal(overflow.canSave, true);
 
-  const preview = await (await render(base, MASTER + '% preview')).json();
   const editedOutside = MASTER + '% external edit';
   await fs.writeFile(path.join(draftDir, 'resume.tex'), editedOutside);
-  const rejected = await save(preview.renderId);
+  const rejected = await save(overflow.renderId);
   assert.equal(rejected.status, 409);
   assert.equal((await rejected.json()).code, 'RESUME_VERSION_CONFLICT');
   assert.equal(await fs.readFile(path.join(draftDir, 'resume.tex'), 'utf8'), editedOutside);
   assert.deepEqual(await fs.readdir(draftDir), ['resume.tex']);
+});
+
+test('a manual multi-page candidate has a separate, reversible target and historical edits stay in the same draft', async (t) => {
+  const { read, render, post, url } = await start(t, { compiler: {
+    compile: async ({ latex }) => successfulCompile(latex, { pageCount: latex.includes('MULTIPAGE') ? 2 : 1 }),
+  } });
+  const original = await read();
+  const preview = await (await render(original, MASTER + '% MULTIPAGE')).json();
+  assert.equal(preview.pageCount, 2);
+  assert.equal(preview.pageTarget, 1);
+  const applied = await post('/candidate', { action: 'apply', candidateId: preview.candidate.id, pageTarget: 2 });
+  assert.equal(applied.status, 200);
+  const { draft: saved, revision } = await applied.json();
+  assert.equal(saved.resumeId, url.split('/').at(-1));
+  assert.equal(saved.pageCount, 2);
+  assert.equal(saved.pageTarget, 2);
+  assert.equal(saved.isOnePage, false);
+  assert.equal(revision.pageTarget, 2);
+  assert.equal((await post('/page-target', { pageTarget: 1, baseVersion: saved.activeVersion })).status, 200);
+  const old = await read(1);
+  const oldEdit = await (await render(old, old.latex + '% historical edit')).json();
+  assert.equal(oldEdit.candidate.baseVersion, 2);
+  const historical = await post('/candidate', { action: 'apply', candidateId: oldEdit.candidate.id });
+  assert.equal(historical.status, 200);
+  const { draft } = await historical.json();
+  assert.equal(draft.resumeId, saved.resumeId);
+  assert.equal(draft.activeVersion, 3);
+  assert.equal(draft.pageTarget, 1);
 });
 
 test('publish rollback preserves the old archive and permits a retry of the same receipt', async (t) => {
@@ -281,12 +307,16 @@ test('manual rendering keeps optional experience local, reports fallback, and re
   const base = await read();
   assert.equal(base.hasExperience, true);
   assert.equal(base.latex, MASTER);
-  const fallback = await (await render(base, MASTER + '% overflowing')).json();
+  const fallback = await (await render(base, MASTER + '% overflowing', { disableExperience: false })).json();
   assert.equal(fallback.experienceStatus, 'overflow');
   assert.equal(fallback.canSave, true);
-  const changed = await (await render(base, MASTER.replace('Trained volunteers.', 'Mentored volunteers.'))).json();
+  const changed = await (await render(base, MASTER.replace('Trained volunteers.', 'Mentored volunteers.'), {
+    disableExperience: false, replacesId: fallback.candidate.id,
+  })).json();
   assert.equal(changed.experienceStatus, 'target_changed');
-  const applied = await (await render(base, MASTER + '% edited elsewhere')).json();
+  const applied = await (await render(base, MASTER + '% edited elsewhere', {
+    disableExperience: false, replacesId: changed.candidate.id,
+  })).json();
   assert.equal(applied.experienceStatus, 'applied');
   const revised = await (await save(applied.renderId)).json();
   assert.equal(revised.activeVersion, 2);
@@ -299,14 +329,14 @@ test('manual rendering keeps optional experience local, reports fallback, and re
   assert.ok(!prompts[0].includes(text) && !prompts[0].includes('paint-it-black-experience'));
 
   const current = await read();
-  const toInvalidate = await (await render(current, current.latex)).json();
+  const toInvalidate = await (await render(current, current.latex, { disableExperience: false })).json();
   assert.equal(toInvalidate.experienceStatus, 'applied');
   const view = await library.review(masterPath, MASTER);
   await library.mutate(masterPath, MASTER, { action: 'remove', master: view.master, revision: view.revision, id: entry.id });
   const rejected = await save(toInvalidate.renderId);
   assert.equal(rejected.status, 409);
   assert.equal((await rejected.json()).code, 'RENDER_STALE');
-  const disabled = await (await render(current, MASTER, { disableExperience: true })).json();
+  const disabled = await (await render(current, MASTER, { replacesId: toInvalidate.candidate.id })).json();
   assert.equal(disabled.experienceStatus, 'disabled');
   assert.equal((await save(disabled.renderId)).status, 200);
 });

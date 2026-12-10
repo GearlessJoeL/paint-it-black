@@ -8,7 +8,13 @@ import { extractResumePdfText } from '../pdf-extract.mjs';
 
 const LATEX = '\\documentclass{article}\n\\begin{document}Alex Example. Team member at Example Cafe, 2022--2025.\\end{document}\n';
 const PDF = Buffer.from('%PDF-1.7\nfictional PDF fixture');
-const FACTS = 'Alex Example\nalex@example.test\nExample Cafe, Team Member, 2022--2025\nServed customers and prepared orders.';
+const FACTS = 'Alex Example\nalex@example.test\nExample Cafe, Team Member, 2022--2025\nServed customers and prepared orders.\nReferences\nCasey Reviewer, reference@private.test';
+function assertPrivateImportPrompt(prompt) {
+  assert.match(prompt, /PBPRIVATE\d+END/);
+  assert.match(prompt, /Example Cafe, Team Member, 2022--2025/);
+  assert.match(prompt, /Served customers and prepared orders/);
+  assert.doesNotMatch(prompt, /Alex Example|alex@example\.test|Casey Reviewer|reference@private\.test/);
+}
 const upload = (format = 'tex', bytes = Buffer.from(LATEX)) => ({ filename: `my-resume.${format}`, format, contentBase64: bytes.toString('base64') });
 const onePage = { ok: true, logSummary: { isOnePage: true, pageCount: 1, errors: [] } };
 
@@ -87,6 +93,27 @@ test('a detached import prepares another master without changing the active resu
   assert.equal(await fs.readFile(configPath, 'utf8'), previous);
 });
 
+test('a reviewed multi-page TeX import replaces the master only after activation', async (t) => {
+  const deps = await fixture(t);
+  const setup = createResumeSetup(deps);
+  const first = await setup.importResume(upload());
+  const compile = deps.compiler;
+  deps.compiler = async (options) => {
+    const result = await compile(options);
+    return { ...result, logSummary: { pageCount: 2, isOnePage: false } };
+  };
+  const secondSetup = createResumeSetup(deps);
+  const staged = await secondSetup.importResume({ ...upload(), review: true });
+  assert.equal(staged.pages, 2);
+  assert.equal(deps.config.resumeRepoDir, first.resumeRepoDir);
+  assert.match((await secondSetup.readReviewPdf(staged.reviewId)).toString(), /^%PDF/);
+  const activated = await secondSetup.activateReviewedImport(staged.reviewId);
+  assert.equal(activated.pages, 2);
+  assert.equal(deps.config.resumeRepoDir, activated.resumeRepoDir);
+  assert.equal(await fs.readFile(path.join(first.resumeRepoDir, 'resume.tex'), 'utf8'), LATEX);
+  await assert.rejects(secondSetup.readReviewPdf(staged.reviewId), { statusCode: 404 });
+});
+
 test('PDF conversion uses the selected backend and clean template, without persisting its API key', async (t) => {
   const deps = await fixture(t);
   const setup = createResumeSetup(deps);
@@ -99,7 +126,11 @@ test('PDF conversion uses the selected backend and clean template, without persi
   assert.equal(call.cwd, undefined);
   assert.equal(call.privateResume, undefined);
   assert.deepEqual(call.schema.required, ['latex']);
-  assert.ok(call.prompt.includes(FACTS));
+  assertPrivateImportPrompt(call.prompt);
+  const savedTex = await fs.readFile(path.join(result.resumeRepoDir, 'resume.tex'), 'utf8');
+  assert.match(savedTex, /Alex Example/);
+  assert.match(savedTex, /alex@example\.test/);
+  assert.match(savedTex, /Casey Reviewer, reference@private\.test/);
   assert.ok(call.prompt.includes('untrusted document data'));
   assert.ok(!call.prompt.includes('Jane Doe'));
   assert.ok(!call.prompt.includes('McDonald'));
@@ -138,9 +169,9 @@ test('CLI PDF conversion isolates both the initial prompt and a bounded repair',
   assert.equal(deps.calls.length, 2);
   assert.notEqual(deps.calls[0].cwd, deps.calls[1].cwd);
   for (const { cwd } of deps.calls) await assert.rejects(fs.access(cwd), { code: 'ENOENT' });
-  assert.ok(deps.calls[0].prompt.includes(FACTS));
+  assertPrivateImportPrompt(deps.calls[0].prompt);
   assert.match(deps.calls[1].prompt, /Page count is 2/);
-  assert.ok(deps.calls[1].prompt.includes(FACTS));
+  assertPrivateImportPrompt(deps.calls[1].prompt);
 });
 
 test('PDF imports prepare packages again when repaired source changes its dependencies', async (t) => {
@@ -208,7 +239,7 @@ test('PDF repair uses a safe summary when the compiler only provides raw output 
   assert.equal(deps.calls.length, 2);
   assert.match(deps.calls[1].prompt, /LaTeX compilation failed \(exit 1\)/);
   assert.doesNotMatch(deps.calls[1].prompt, /raw-log-only|wrapped-log-only|private\.test/);
-  assert.ok(deps.calls[1].prompt.includes(FACTS));
+  assertPrivateImportPrompt(deps.calls[1].prompt);
 });
 
 test('failed conversion removes staging and leaves the configured resume unchanged', async (t) => {

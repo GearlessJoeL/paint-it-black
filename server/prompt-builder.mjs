@@ -254,7 +254,7 @@ export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
 };
 
 export function buildStructuredChatPrompt({
-  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history, layoutRetry, proseRetry,
+  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history, layoutRetry, proseRetry, pageTarget = 1,
 }) {
   const { revision, targets } = context;
   const sources = context.sources.filter(({ kind }) => kind === 'user' || kind === 'resume');
@@ -277,10 +277,11 @@ export function buildStructuredChatPrompt({
     'Editorial quality: match neighboring bullets in tone, tense, and conciseness. Omit first-person framing ("I", "at Company,") and editing directives ("add this to my resume") unless the user asks to keep exact wording verbatim. When the user corrects a previous detail or number, follow their latest instruction. Never fabricate numbers, metrics, or employers the user did not mention.',
     'Set facts to [] and derivedMetric to null unless helpful, and write a brief, clear reviewReason (in the user’s language) explaining what changed so the user can review the before/after preview card and apply or tweak it.',
     ...(layoutRetry ? [
-      'One-page layout retry. Return a complete edit plan against the same revision that fits strictly on one page. Keep the user’s requested changes and facts; tighten verbose wording or shorten other less-relevant bullets to recover lines while preserving key technologies and metrics.',
+      `${pageTarget === 1 ? 'One-page layout retry. Return a complete edit plan against the same revision that fits strictly on one page.' :
+        `Layout retry. Return a complete edit plan against the same revision that fits within ${pageTarget} pages.`} Keep the user’s requested changes and facts; tighten verbose wording or shorten other less-relevant bullets to recover lines while preserving key technologies and metrics.`,
       ...(layoutRetry.keepSeparateBullet ? ['Keep the requested new bullet separate and recover space from other bullets.'] : []),
       ...(layoutRetry.keepRequestedWording ? ['Keep the user’s requested exact wording unchanged and shorten other bullets to make room.'] : []),
-      ...(layoutRetry.previousCandidate ? ['The previous retry still overflowed one page. Free another line or two across the longest bullets.'] : []),
+      ...(layoutRetry.previousCandidate ? ['The previous retry still exceeded the page target. Free another line or two across the longest bullets.'] : []),
       `Layout diagnostics and current operations:\n${JSON.stringify(layoutRetry)}`,
     ] : []),
     'Use intent generate only for an explicit request to tailor or regenerate fresh from the master. For that intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
@@ -339,13 +340,13 @@ export function condenseSkillDoc(skillDoc = '') {
   return text.slice(0, 2200);
 }
 
-function buildJobMetaLines({ companyHint, jobTitleHint, companyManual, jobTitleManual, pageTitle, sourceUrl }) {
+function buildJobMetaLines({ companyHint, jobTitleHint, companyManual, jobTitleManual, pageTitle }) {
   const lines = [];
   if (companyHint) {
     lines.push(
       companyManual
         ? `User-specified Company (preserve exactly): ${companyHint}`
-        : `Unverified scraped Company hint (ignore if location/job-board/wrong; read real company from JD/URL): ${companyHint}`,
+        : `Unverified scraped Company hint (ignore if location/job-board/wrong; read real company from the job description): ${companyHint}`,
     );
   }
   if (jobTitleHint) {
@@ -356,7 +357,6 @@ function buildJobMetaLines({ companyHint, jobTitleHint, companyManual, jobTitleM
     );
   }
   if (pageTitle) lines.push(`Browser Page Title: ${pageTitle}`);
-  if (sourceUrl) lines.push(`Source URL: ${sourceUrl}`);
   return lines;
 }
 

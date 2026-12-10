@@ -141,9 +141,9 @@ test('verified legacy snapshots remain read-only until an edit and keep numberin
   assert.equal((await reopened.getTailoredDetails(SLUG)).activeVersion, 3);
   const restored = await reopened.restoreRevision(SLUG, 1);
   assert.equal(restored.sourceUrl, 'https://example.test/posting');
-  assert.equal(restored.activeVersion, 1);
+  assert.equal(restored.activeVersion, 4);
   assert.equal(await fs.readFile(path.join(firstDraft, 'resume.pdf'), 'utf8'), 'first PDF');
-  assert.deepEqual((await reopened.listRevisions(SLUG)).map(({ version }) => version), [1, 2, 3]);
+  assert.deepEqual((await reopened.listRevisions(SLUG)).map(({ version }) => version), [1, 2, 3, 4]);
 
   await fs.rm(firstDraft, { recursive: true });
   assert.equal(await reopened.resolveRevisionPdf(SLUG, 1), null);

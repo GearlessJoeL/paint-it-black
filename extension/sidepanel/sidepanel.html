@@ -61,10 +61,10 @@
   <section class="job-strip" id="editor-job-strip" aria-label="Target job and actions">
     <div class="job-summary-row">
       <div class="job-identity">
-        <p class="job-headline" id="job-headline">No job page detected</p>
+        <p class="job-headline" id="job-headline" aria-live="polite">Checking the active tab…</p>
         <p class="job-subline">
-          <code id="filename-preview-text">resume-company-role.pdf</code>
-          <span class="jd-tag" id="jd-count-badge">0 chars</span>
+          <span id="job-capture-source"></span>
+          <span class="jd-tag" id="jd-count-badge" hidden></span>
         </p>
       </div>
       <div class="job-mini-actions">
@@ -89,6 +89,9 @@
       </div>
     </div>
 
+    <p class="job-capture-hint field-hint" id="job-capture-hint" hidden></p>
+    <button type="button" class="btn-inline job-paste" id="btn-paste-job" hidden>Paste job description</button>
+
     <!-- Optional inline job editor (collapsed by default to keep UI minimal) -->
     <div class="job-editor" id="job-editor" hidden>
       <div class="field-grid">
@@ -110,11 +113,12 @@
           placeholder="Auto-extracted from the active tab, or paste a job description here…"
         ></textarea>
       </div>
+      <button type="button" id="btn-accept-job-capture" class="btn btn-secondary btn-sm" hidden>Use this description</button>
     </div>
 
     <!-- Single Primary Row: Generate + (when active draft exists) Preview & Save -->
     <div class="primary-actions">
-      <button type="button" id="btn-generate" class="btn btn-primary">
+      <button type="button" id="btn-generate" class="btn btn-primary" disabled>
         Generate Resume
       </button>
       <button type="button" id="btn-open-preview" class="btn btn-secondary" hidden>
@@ -127,24 +131,22 @@
 
     <!-- Compact revision pills (only shown when > 1 revision or viewing older version) -->
     <div class="draft-strip" id="draft-strip" hidden>
-      <span class="draft-badge" id="draft-page-badge">1 page</span>
+      <span class="draft-badge" id="draft-page-count"></span>
+      <select class="draft-badge" id="draft-page-badge" aria-label="Page target"></select>
       <div class="revision-bar" id="revision-bar" role="group" aria-label="Draft revisions"></div>
-      <button type="button" id="btn-restore-revision" class="btn-inline" hidden>Use as Active</button>
+      <button type="button" id="btn-restore-revision" class="btn-inline" hidden>Restore as Latest</button>
     </div>
-  </section>
-
-  <section id="editor-inline-preview" class="editor-inline-preview" aria-labelledby="editor-inline-title" hidden>
-    <div class="editor-inline-header">
-      <h2 id="editor-inline-title">Resume preview</h2>
-      <span id="editor-inline-version" class="field-hint"></span>
-      <button type="button" id="btn-close-inline-preview" class="icon-btn icon-btn-sm" aria-label="Close inline preview" title="Close inline preview">
-        <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-          <path d="m5.5 5.5 9 9m0-9-9 9"/>
-        </svg>
-      </button>
+    <div class="run-strip" id="run-strip" role="status" hidden>
+      <span id="run-label"></span>
+      <button type="button" class="btn-inline" id="btn-switch-run">Switch to draft</button>
+      <button type="button" class="btn-inline" id="btn-stop-run">Stop</button>
     </div>
-    <p id="editor-inline-status" class="field-hint" role="status"></p>
-    <div id="editor-inline-stage" class="resume-preview-stage editor-inline-stage" role="region" aria-label="Resume preview pages" tabindex="0"></div>
+    <div class="run-strip" id="draft-candidate-strip" hidden>
+      <span id="draft-candidate-label">Changes ready for review</span>
+      <button type="button" class="btn-inline" id="btn-preview-candidate">Preview</button>
+      <button type="button" class="btn-inline" id="btn-apply-candidate">Apply</button>
+      <button type="button" class="btn-inline" id="btn-discard-candidate">Discard</button>
+    </div>
   </section>
 
   <!-- Main Unified Chat Section (Q&A + Modification/Generation) -->
@@ -196,7 +198,9 @@
 
       <div class="composer-meta" id="composer-hint">
         <button type="button" id="btn-pick-folder-inline" class="meta-pill" title="Choose direct save folder">Folder: Save As</button>
-        <button type="button" id="btn-model-inline" class="meta-pill" title="Change AI model or effort">Model: Fast</button>
+        <button type="button" id="btn-model-inline" class="meta-pill model-pill" aria-haspopup="dialog">
+          <span id="model-destination">AI backend</span><span aria-hidden="true" class="model-divider">·</span><span id="model-name">Default model</span>
+        </button>
         <button type="button" id="btn-save-experience" class="meta-pill" aria-haspopup="dialog" aria-controls="experiences-dialog" hidden>Save as experience</button>
       </div>
     </form>
@@ -323,15 +327,17 @@
 
       <div class="field">
         <label for="agent-select">AI backend</label>
-        <select id="agent-select" name="agentId">
+        <select id="agent-select" name="agentId" aria-describedby="backend-disclosure">
           <option value="antigravity">Antigravity CLI (agy)</option>
           <option value="claude">Claude Code CLI (claude)</option>
           <option value="codex">Codex CLI (codex)</option>
           <option value="api">Direct API</option>
           <option value="local">Local URL</option>
         </select>
+        <p class="field-hint" id="backend-disclosure" role="status"></p>
       </div>
       <div id="local-api-fields" class="local-api-fields" hidden>
+        <label class="field-hint"><input type="checkbox" id="local-only-inference"> Require on-device Ollama</label>
         <div class="field">
           <label for="local-api-base-url">Local model server URL</label>
           <input type="url" id="local-api-base-url" placeholder="http://127.0.0.1:11434/v1"
@@ -389,6 +395,16 @@
         <button type="button" id="btn-test-connection" class="btn btn-secondary btn-sm"
           title="Send a short test prompt to the selected model">Test connection</button>
         <p id="connection-test-status" class="field-hint" role="status"></p>
+      </div>
+
+      <div class="field">
+        <span class="folder-label">Automatic job capture</span>
+        <p class="field-hint" id="ats-permission-status" role="status">Off by default. Use the toolbar button, highlighted text, or paste.</p>
+        <p class="field-hint">Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards.</p>
+        <button type="button" id="btn-ats-permission" class="btn btn-secondary btn-sm" disabled>Allow job boards</button>
+        <p class="field-hint" id="custom-site-permission-status" role="status">Open an HTTPS careers site to allow it here.</p>
+        <button type="button" id="btn-custom-site-permission" class="btn btn-secondary btn-sm"
+          aria-describedby="custom-site-permission-status" disabled>Allow this site</button>
       </div>
 
       <div class="folder-picker-row">

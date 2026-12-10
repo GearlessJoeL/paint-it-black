@@ -172,9 +172,10 @@
 
   function extractSiteSpecific() {
     const host = location.hostname.toLowerCase();
+    const isHost = (domain) => host === domain || host.endsWith('.' + domain);
 
     // LinkedIn Jobs
-    if (host.includes('linkedin.com')) {
+    if (isHost('linkedin.com') && /^\/jobs\//i.test(location.pathname)) {
       const jobTitle = cleanJobTitle(
         firstText([
           '.job-details-jobs-unified-top-card__job-title h1',
@@ -208,36 +209,36 @@
     }
 
     // Greenhouse
-    if (host.includes('greenhouse.io')) {
+    if (isHost('greenhouse.io')) {
       const jobTitle = cleanJobTitle(firstText(['.app-title', 'h1.section-header', 'h1']));
       const company = cleanCompany(
         firstText(['.company-name']) || location.pathname.split('/').filter(Boolean)[0] || '',
       );
-      const desc = firstText(['#content', '.job__description', 'main']);
+      const desc = firstText(['.job__description', '.job__description-content', '#content']);
       if (desc.length >= 80) {
         return { company, jobTitle, jobDescription: desc.slice(0, MAX_JD_CHARS), source: 'greenhouse' };
       }
     }
 
     // Lever
-    if (host.includes('lever.co')) {
+    if (isHost('lever.co')) {
       const jobTitle = cleanJobTitle(firstText(['.posting-headline h2', 'h1', 'h2']));
       const company = cleanCompany(
         location.pathname.split('/').filter(Boolean)[0] ||
           document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') ||
           '',
       );
-      const desc = firstText(['.section-wrapper.page-full-width', '.content', 'main']);
+      const desc = firstText(['.section-wrapper.page-full-width', '.posting-page .content']);
       if (desc.length >= 80) {
         return { company, jobTitle, jobDescription: desc.slice(0, MAX_JD_CHARS), source: 'lever' };
       }
     }
 
     // Ashby
-    if (host.includes('ashbyhq.com')) {
+    if (isHost('ashbyhq.com')) {
       const jobTitle = cleanJobTitle(firstText(['h1']));
       const company = cleanCompany(location.pathname.split('/').filter(Boolean)[0] || '');
-      const desc = firstText(['[data-testid="job-posting-description"]', 'main', 'article']);
+      const desc = firstText(['[data-testid="job-posting-description"]', '[class*="jobPostingDescription"]', 'article']);
       if (desc.length >= 80) {
         return { company, jobTitle, jobDescription: desc.slice(0, MAX_JD_CHARS), source: 'ashby' };
       }
@@ -245,15 +246,15 @@
 
     // Workday
     if (
-      host.includes('myworkdayjobs.com') ||
-      host.includes('myworkdaysite.com') ||
-      host.includes('workday.com')
+      isHost('myworkdayjobs.com') ||
+      isHost('myworkdaysite.com') ||
+      isHost('workday.com')
     ) {
       const jobTitle = cleanJobTitle(
         firstText(['[data-automation-id="jobPostingHeader"]', 'h2[data-automation-id]', 'h1']),
       );
       const company = cleanCompany(host.split('.')[0] || '');
-      const desc = firstText(['[data-automation-id="jobPostingDescription"]', 'main']);
+      const desc = firstText(['[data-automation-id="jobPostingDescription"]']);
       if (desc.length >= 80) {
         return { company, jobTitle, jobDescription: desc.slice(0, MAX_JD_CHARS), source: 'workday' };
       }

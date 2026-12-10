@@ -43,8 +43,12 @@ export async function discoverResumeWorkspaces(config) {
     roots.add(importsRoot);
     const entries = await fs.readdir(importsRoot, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory() || !/^resume-[a-z0-9][a-z0-9-]*$/i.test(entry.name)) continue;
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
       const root = path.join(importsRoot, entry.name);
+      const legacy = /^resume-[a-z0-9][a-z0-9-]*$/i.test(entry.name);
+      const imported = /^[a-z0-9][a-z0-9-]*-\d{4}-\d{2}-\d{2}-[a-f0-9]{4}$/.test(entry.name) &&
+        (await localPathStat(path.join(root, 'resume-import.json')))?.isFile();
+      if (!legacy && !imported) continue;
       if (await hasResume(root)) roots.add(root);
     }
   }

@@ -1,4 +1,5 @@
 import { experienceResumeWording, experienceWordingMode } from '../shared/experience-wording.js';
+import { companionFetch } from '../companion-client.js';
 
 const SOURCE_LABELS = {
   'active-resume': 'Active resume',
@@ -195,7 +196,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     if (change) Object.assign(options, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
     });
-    const response = await fetch(endpoint, options);
+    const response = await companionFetch(getServerUrl(), endpoint, options);
     if (response.status === 409 && change) return null;
     const data = await response.json().catch(() => null);
     signal.throwIfAborted();
@@ -233,7 +234,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   }
 
   async function requestFormat(signal) {
-    const response = await fetch(`${getServerUrl()}/api/experiences/format`, {
+    const response = await companionFetch(getServerUrl(), '/api/experiences/format', {
       method: 'POST',
       cache: 'no-store',
       credentials: 'omit',

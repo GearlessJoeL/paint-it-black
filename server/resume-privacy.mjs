@@ -190,6 +190,10 @@ function headerNames(value) {
  * never an editable value; the original header stays in the local document.
  */
 export function createResumePrivacy(...latexSources) {
+  return createPrivacyProjection(latexSources);
+}
+
+function createPrivacyProjection(latexSources, contactText = []) {
   const values = new Map();
   const needles = new Set();
   const documents = [];
@@ -209,6 +213,7 @@ export function createResumePrivacy(...latexSources) {
       for (const separator of ['-', '_', '\\_', '%20']) remember(value.replace(/\s+/g, separator));
     }
   };
+  for (const value of contactText) rememberName(value);
 
   for (const source of latexSources) {
     if (!source) continue;
@@ -281,9 +286,67 @@ export function createResumePrivacy(...latexSources) {
     },
     // The caller validates which scalar tokens may appear in each editable
     // slot before doing a local restoration. Structural markers stay opaque.
-    restoreText(value) {
+    restoreText(value, format = (original) => original) {
       const byToken = new Map([...values].map(([original, token]) => [token, original]));
-      return String(value ?? '').replace(PRIVATE_VALUE_TOKEN, (token) => byToken.get(token) ?? token);
+      return String(value ?? '').replace(PRIVATE_VALUE_TOKEN, (token) => byToken.has(token) ? format(byToken.get(token)) : token);
+    },
+  };
+}
+
+const PDF_SECTION_TITLE = /^(?:(?:professional |work |relevant |technical |academic |core )*(?:summary|profile|objective|experience|employment|education|certifications?|qualifications?|awards?|publications?|projects?|skills?|competencies|languages?|volunteering|interests)|个人简介|個人簡介|工作经历|工作經歷|专业技能|專業技能|教育背景|项目经历|項目經歷|学歴|職歴|経験|경력|학력|기술)\s*:?$/iu;
+const PDF_REFERENCE_PLACEHOLDER = 'PBPDFREFERENCESEND';
+const TEX_LITERAL_ESCAPE = {
+  '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&', '%': '\\%',
+  '#': '\\#', '_': '\\_', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}',
+  '<': '\\textless{}', '>': '\\textgreater{}', '|': '\\textbar{}',
+};
+
+function latexLiteral(text) {
+  return text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\\{}$&%#_~^<>|]/g, (character) => TEX_LITERAL_ESCAPE[character]);
+}
+
+// PDF text has no stable template slots. Keep recognizable identity and
+// reference content in a local projection that also survives compile retries.
+export function createPdfImportPrivacy(text) {
+  const lines = String(text).split(/\r?\n/);
+  const firstHeading = lines.findIndex((line) => PDF_SECTION_TITLE.test(line.trim()));
+  const name = firstHeading === 0 ? '' : headerNames(lines.slice(0, 3).join('\n'))[0] || '';
+  const header = lines.slice(0, firstHeading >= 0 ? Math.min(firstHeading, 8) : 4).join('\n');
+  const contact = new Set([name, ...[EMAIL, PHONE, PROFILE, CONTACT_URL, STREET_ADDRESS]
+    .flatMap((pattern) => [...header.matchAll(pattern)].map((match) => match[0].replace(/[.,;]+$/, '')))]);
+  contact.delete('');
+  const redaction = createPrivacyProjection([], [...contact]);
+  const projected = [];
+  const references = [];
+  let current;
+  for (const line of lines) {
+    const label = line.trim();
+    if (isReferenceSectionTitle(label)) {
+      current = { label, lines: [] };
+      references.push(current);
+      projected.push(PDF_REFERENCE_PLACEHOLDER);
+    } else if (current && !PDF_SECTION_TITLE.test(label)) {
+      if (label && !/^--\s*\d+\s+of\s+\d+\s*--$/i.test(label)) current.lines.push(label);
+    } else {
+      current = null;
+      projected.push(line);
+    }
+  }
+
+  return {
+    text: redaction.sanitizeText(projected.join('\n')),
+    projectLatex: redaction.sanitizeText,
+    restoreLatex(latex) {
+      const restored = redaction.restoreText(latex.replaceAll(PDF_REFERENCE_PLACEHOLDER, ''), latexLiteral);
+      const visible = plainLatexText(restored).toLowerCase();
+      const missingContact = [...contact].filter((value) => !visible.includes(value.toLowerCase()));
+      const headerLatex = missingContact.length
+        ? '\n\\begin{center}\\small ' + missingContact.map(latexLiteral).join(' \\quad ') + '\\end{center}\n'
+        : '';
+      const referenceLatex = references.map(({ label, lines: entries }) =>
+        '\n\\section*{' + latexLiteral(label) + '}\n' + entries.map(latexLiteral).join('\\par\n') + '\n').join('');
+      return restored.replace('\\begin{document}', (begin) => begin + headerLatex)
+        .replace('\\end{document}', (end) => referenceLatex + end);
     },
   };
 }
