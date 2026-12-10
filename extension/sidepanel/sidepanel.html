@@ -288,7 +288,11 @@
       <div class="experience-wording" id="experience-wording" hidden>
         <h4>Resume wording</h4>
         <p id="experience-preview" class="experience-item-text"></p>
-        <button type="button" id="btn-refine-experience" class="btn btn-secondary btn-xs" hidden>Refine in chat</button>
+        <textarea id="experience-formatted" rows="3" maxlength="1200" aria-label="Formatted resume wording" hidden></textarea>
+        <div class="experience-wording-actions">
+          <button type="button" id="btn-format-experience" class="btn btn-secondary btn-xs" hidden>Format for resume</button>
+          <button type="button" id="btn-refine-experience" class="btn btn-secondary btn-xs" hidden>Refine in chat</button>
+        </div>
       </div>
       <div class="dialog-footer">
         <button type="button" id="btn-cancel-experience" class="btn btn-ghost btn-sm">Cancel</button>

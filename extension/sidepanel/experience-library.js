@@ -15,7 +15,7 @@ function button(label, onClick, primary = false) {
   return button;
 }
 
-export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, onClose }) {
+export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSettings, composer, onClose }) {
   const byId = (id) => document.getElementById(id);
   const dialog = byId('experiences-dialog');
   const status = byId('experiences-status');
@@ -28,6 +28,8 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   const target = byId('experience-target');
   const exact = byId('experience-exact');
   const preview = byId('experience-preview');
+  const formattedInput = byId('experience-formatted');
+  const formatBtn = byId('btn-format-experience');
   const refine = byId('btn-refine-experience');
   const add = byId('btn-add-experience');
   const save = byId('btn-confirm-experience');
@@ -45,6 +47,17 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   let removing;
   let composerPrefill;
   let originalResumeWording = null;
+  let formattedDraft = '';
+  let formattedForKey = '';
+
+  const noteKey = () => `${text.value.replace(/\s+/g, ' ').trim()}\0${target.value}`;
+  const hasFreshFormatted = () => Boolean(formattedDraft.trim()) && formattedForKey === noteKey();
+
+  function clearFormattedDraft() {
+    formattedDraft = '';
+    formattedForKey = '';
+    formattedInput.value = '';
+  }
 
   function announce(message = '', error = false) {
     status.textContent = message;
@@ -61,15 +74,26 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     text.disabled = Boolean(pending);
     target.disabled = Boolean(pending);
     exact.disabled = Boolean(pending);
+    formattedInput.disabled = Boolean(pending);
+    formatBtn.disabled = Boolean(pending);
     add.disabled = !library?.targets.length;
     save.disabled = Boolean(pending) || !text.value.trim() || !target.value;
     const owner = library?.targets.find(({ key }) => key === target.value);
-    const wording = experienceResumeWording({
-      text: text.value.replace(/\s+/g, ' ').trim(), wordingMode: exact.checked ? 'exact' : 'polish',
+    const trimmed = text.value.replace(/\s+/g, ' ').trim();
+    const showFormatted = Boolean(owner) && !exact.checked && hasFreshFormatted();
+    const localWording = experienceResumeWording({
+      text: trimmed, wordingMode: exact.checked ? 'exact' : 'polish',
     }, owner);
     byId('experience-wording').hidden = !text.value.trim();
-    preview.textContent = !owner ? 'Choose a resume target to preview the wording.'
-      : wording || 'This will be saved as a note. Edit it here or refine it in chat to create a resume bullet.';
+    formattedInput.hidden = !showFormatted;
+    preview.hidden = showFormatted;
+    if (!showFormatted) {
+      preview.textContent = !owner ? 'Choose a resume target to preview the wording.'
+        : exact.checked ? localWording
+        : localWording || 'Will be formatted into a resume bullet when you format or save.';
+    }
+    formatBtn.hidden = !owner || exact.checked;
+    formatBtn.textContent = showFormatted ? 'Reformat' : 'Format for resume';
     refine.hidden = !owner || exact.checked;
     refine.disabled = Boolean(pending);
     remove.disabled = Boolean(pending);
@@ -90,6 +114,13 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     exact.checked = experienceWordingMode(entry) === 'exact';
     originalResumeWording = exact.checked && !entry.wordingMode ? text.value : null;
     populateTargets(entry.targetKey);
+    if (typeof entry.formattedText === 'string' && entry.formattedText.trim() && target.value) {
+      formattedDraft = entry.formattedText.trim();
+      formattedForKey = noteKey();
+      formattedInput.value = formattedDraft;
+    } else {
+      clearFormattedDraft();
+    }
     announce();
     show(editor);
     updateControls();
@@ -176,13 +207,13 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     return data;
   }
 
-  async function runRequest(work) {
+  async function runRequest(work, timeoutMs = 15_000) {
     if (pending) return;
     const request = new AbortController();
     pending = request;
     updateControls();
     try {
-      await work(AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]));
+      await work(AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]));
     } catch (error) {
       if (!request.signal.aborted) {
         announce(error.name === 'TypeError' ? 'Could not reach the local companion.' : error.message, true);
@@ -194,6 +225,37 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
         updateControls();
       }
     }
+  }
+
+  async function requestFormat(signal) {
+    const response = await fetch(`${getServerUrl()}/api/experiences/format`, {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        master: library.master,
+        ...(resumeId ? { resumeId } : {}),
+        targetKey: target.value,
+        text: text.value.trim(),
+        ...(getAgentSettings?.() || {}),
+      }),
+    });
+    const data = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (response.status === 404 && (typeof data?.error !== 'string' || data.error.startsWith('Route not found:'))) {
+      throw new Error('Update and restart the companion to format experiences.');
+    }
+    if (!response.ok) {
+      const detail = (response.status < 500 || response.status === 502) && typeof data?.error === 'string' ? data.error : '';
+      throw new Error(detail || 'Could not format the experience.');
+    }
+    if (typeof data?.formatted !== 'string' || !data.formatted.trim()) {
+      throw new Error('The companion returned invalid formatted wording.');
+    }
+    return data.formatted.trim();
   }
 
   function load() {
@@ -217,35 +279,37 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     });
   }
 
+  async function saveWithLibrary(signal, change) {
+    const result = await fetchLibrary(signal, {
+      revision: library.revision, master: library.master, ...(resumeId ? { resumeId } : {}), ...change,
+    });
+    if (signal.aborted) return;
+    if (result) {
+      library = result;
+      renderLibrary();
+      show(list);
+      announce(change.action === 'remove' ? 'Experience removed.' : 'Experience saved.');
+      return;
+    }
+    const latest = await fetchLibrary(signal);
+    if (signal.aborted) return;
+    const masterChanged = library.master !== latest.master;
+    library = latest;
+    renderLibrary();
+    if (change.action === 'remove' || masterChanged ||
+        (change.id && !latest.entries.some(({ id }) => id === change.id)) ||
+        (change.candidateId && !latest.candidates.some(({ id }) => id === change.candidateId))) {
+      show(list);
+      announce('The library changed. Review the latest entries before trying again.', true);
+    } else {
+      populateTargets(target.value);
+      announce('The library changed. Review the selected resume target and confirm your changes again.', true);
+    }
+  }
+
   function applyChange(change) {
     announce(change.action === 'remove' ? 'Removing experience…' : 'Saving experience…');
-    return runRequest(async (signal) => {
-      const result = await fetchLibrary(signal, {
-        revision: library.revision, master: library.master, ...(resumeId ? { resumeId } : {}), ...change,
-      });
-      if (signal.aborted) return;
-      if (result) {
-        library = result;
-        renderLibrary();
-        show(list);
-        announce(change.action === 'remove' ? 'Experience removed.' : 'Experience saved.');
-        return;
-      }
-      const latest = await fetchLibrary(signal);
-      if (signal.aborted) return;
-      const masterChanged = library.master !== latest.master;
-      library = latest;
-      renderLibrary();
-      if (change.action === 'remove' || masterChanged ||
-          (change.id && !latest.entries.some(({ id }) => id === change.id)) ||
-          (change.candidateId && !latest.candidates.some(({ id }) => id === change.candidateId))) {
-        show(list);
-        announce('The library changed. Review the latest entries before trying again.', true);
-      } else {
-        populateTargets(target.value);
-        announce('The library changed. Review the selected resume target and confirm your changes again.', true);
-      }
-    });
+    return runRequest((signal) => saveWithLibrary(signal, change));
   }
 
   function open(prefill = '') {
@@ -280,6 +344,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     removing = null;
     composerPrefill = '';
     originalResumeWording = null;
+    clearFormattedDraft();
     text.value = '';
     preview.textContent = '';
     removalText.textContent = '';
@@ -289,12 +354,35 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
   add.addEventListener('click', () => edit());
   text.addEventListener('input', () => {
     if (originalResumeWording !== null) exact.checked = text.value === originalResumeWording;
+    if (formattedForKey && formattedForKey !== noteKey()) clearFormattedDraft();
     updateControls();
   });
-  target.addEventListener('change', updateControls);
+  target.addEventListener('change', () => {
+    if (formattedForKey && formattedForKey !== noteKey()) clearFormattedDraft();
+    updateControls();
+  });
+  formattedInput.addEventListener('input', () => {
+    formattedDraft = formattedInput.value;
+    updateControls();
+  });
   exact.addEventListener('change', () => {
     originalResumeWording = null;
     updateControls();
+  });
+  formatBtn.addEventListener('click', () => {
+    if (pending || !text.value.trim() || !target.value || exact.checked) return;
+    announce('Formatting for resume…');
+    void runRequest(async (signal) => {
+      const key = noteKey();
+      const formatted = await requestFormat(signal);
+      if (signal.aborted) return;
+      formattedDraft = formatted;
+      formattedForKey = key;
+      formattedInput.value = formatted;
+      announce('Formatted for resume. Review and confirm to save.');
+    }, 60_000).then(() => {
+      if (dialog.open && !editor.hidden && !formattedInput.hidden) formattedInput.focus();
+    });
   });
   refine.addEventListener('click', () => {
     const owner = library?.targets.find(({ key }) => key === target.value);
@@ -321,10 +409,34 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, composer, 
     event.preventDefault();
     if (save.disabled) return;
     const keepOriginal = originalResumeWording !== null && exact.checked;
-    void applyChange({
-      action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
-      ...(!keepOriginal && { wordingMode: exact.checked ? 'exact' : 'polish' }),
-    });
+    if (exact.checked) {
+      void applyChange({
+        action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
+        ...(!keepOriginal && { wordingMode: 'exact' }),
+      });
+      return;
+    }
+    if (hasFreshFormatted()) {
+      void applyChange({
+        action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
+        wordingMode: 'polish', formattedText: formattedDraft.trim(),
+      });
+      return;
+    }
+    announce('Formatting for resume…');
+    void runRequest(async (signal) => {
+      const key = noteKey();
+      const formatted = await requestFormat(signal);
+      if (signal.aborted) return;
+      formattedDraft = formatted;
+      formattedForKey = key;
+      formattedInput.value = formatted;
+      announce('Saving experience…');
+      await saveWithLibrary(signal, {
+        action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
+        wordingMode: 'polish', formattedText: formatted,
+      });
+    }, 60_000);
   });
   removal.addEventListener('submit', (event) => {
     event.preventDefault();

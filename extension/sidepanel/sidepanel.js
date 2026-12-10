@@ -3227,6 +3227,7 @@ function wireEvents() {
       master: state.lastResult?.masterUsed,
       draftLabel: [state.lastResult?.companyName, state.lastResult?.jobTitle].filter(Boolean).join(' · '),
     }),
+    getAgentSettings: () => backendRequestSettings(),
     composer: els.chatInput,
     onClose: async () => {
       if (!state.browsingResumes && !await consumePendingSelection()) void checkActiveJobTab();

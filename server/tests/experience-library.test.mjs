@@ -163,6 +163,40 @@ test('preserves the original note and its chosen wording mode when reopened or r
   const moved = await library.mutate(masterPath, MASTER, mutation(exact, 'save', { id, targetKey: project.key }));
   assert.deepEqual(moved.entries[0], { id, text, source: 'chat', targetKey: project.key, wordingMode: 'exact' });
   assert.deepEqual(await library.confirmed(masterPath), moved.entries);
+
+  const polished = await library.mutate(masterPath, MASTER, mutation(moved, 'save', {
+    id, wordingMode: 'polish', formattedText: '  Counted daily orders at Example Cafe.  ',
+  }));
+  assert.equal(polished.entries[0].formattedText, 'Counted daily orders at Example Cafe.');
+
+  // Preserves formattedText on unrelated edits (or re-save without changing text/targetKey),
+  // invalidates when text or targetKey changes without new formattedText, and clears on exact.
+  const preserved = await library.mutate(masterPath, MASTER, mutation(polished, 'save', { id }));
+  assert.equal(preserved.entries[0].formattedText, 'Counted daily orders at Example Cafe.');
+  const retargeted = await library.mutate(masterPath, MASTER, mutation(preserved, 'save', { id, targetKey: role.key }));
+  assert.equal(retargeted.entries[0].formattedText, undefined);
+  const reformatted = await library.mutate(masterPath, MASTER, mutation(retargeted, 'save', {
+    id, formattedText: 'Counted daily orders across shifts.',
+  }));
+  assert.equal(reformatted.entries[0].formattedText, 'Counted daily orders across shifts.');
+  const textEdited = await library.mutate(masterPath, MASTER, mutation(reformatted, 'save', {
+    id, text: 'at example cafe I counted orders every day',
+  }));
+  assert.equal(textEdited.entries[0].formattedText, undefined);
+  const readdedFormatted = await library.mutate(masterPath, MASTER, mutation(textEdited, 'save', {
+    id, formattedText: 'Counted daily orders across shifts.',
+  }));
+  const backToExact = await library.mutate(masterPath, MASTER, mutation(readdedFormatted, 'save', {
+    id, wordingMode: 'exact',
+  }));
+  assert.equal(backToExact.entries[0].formattedText, undefined);
+
+  await assert.rejects(library.mutate(masterPath, MASTER, mutation(backToExact, 'save', {
+    id, formattedText: 123,
+  })), { statusCode: 400 });
+  await assert.rejects(library.mutate(masterPath, MASTER, mutation(backToExact, 'remove', {
+    id, formattedText: 'Should fail.',
+  })), { statusCode: 400 });
 });
 
 test('lists and updates the selected master through the local JSON API', async (t) => {
