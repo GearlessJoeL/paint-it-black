@@ -119,14 +119,21 @@ before saving.
 Drafts are archived on your computer. AI requests send the relevant resume content
 and job description to the backend you choose.
 
-Open **Experience library** to review bullets from your resume, including commented-out
-bullets, and confirm which ones to reuse. To capture a new fact from the chat box,
-choose **Save as experience** before sending it. The library is scoped to the
-selected master resume. Review **Resume wording** to see the bullet before saving.
-Choose **Use my exact wording** to keep your phrasing, or **Refine in chat** to
-work on a single note with your chosen AI. Saved notes stay local and are only reused
-when you explicitly choose or reference them; removing an experience stops future
-reuse while older PDF revisions preserve the content you saw at the time.
+Open **Experience library** to review bullets from your master resume, including
+commented-out bullets, or add a casual note. You can also use **Save as experience**
+in the chat box before sending your message. Choose the resume target, then select
+**Format for resume** to turn the note into one editable bullet. This sends the
+note, target context, and a sample bullet to your selected AI backend.
+
+Review and edit the suggestion, then select **Confirm and save**. If a wording
+check flags a changed fact or contribution, revise the bullet or clarify the note
+before formatting again. Choose **Use my exact wording** to save without AI, or
+**Refine in chat** to work on the note with your chosen AI.
+
+The library stores the original note and approved wording locally under the
+selected master resume. Use or reference a saved experience explicitly when you
+want to reuse it. Removing an experience stops future reuse. Older PDF revisions
+preserve the content you saw at the time.
 
 ## Architecture
 

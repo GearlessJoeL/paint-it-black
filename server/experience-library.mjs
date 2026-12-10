@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { ExperienceLibraryError } from './experience-library-error.mjs';
+import { validateExperienceRewrite } from './experience-rewrite.mjs';
 import { stripLatexComments } from './latex-comments.mjs';
 import { extractLatexSlots, findMatchingBrace, isInlineResumeLatex, isResumeOverviewSection, resumeSections } from './latex-slots.mjs';
 
@@ -201,12 +203,7 @@ function experienceCandidates(masterTex, { locate, headingAt, bullets, targets, 
   return [...candidates.values()];
 }
 
-export class ExperienceLibraryError extends Error {
-  constructor(message, statusCode = 400) {
-    super(message);
-    this.statusCode = statusCode;
-  }
-}
+export { ExperienceLibraryError };
 
 function entryView({ id, text, targetKey, source, wordingMode, formattedText }) {
   return {
@@ -353,10 +350,16 @@ export class ExperienceLibrary {
         const wordingMode = input.wordingMode ?? old?.wordingMode;
         if (wordingMode) saved.wordingMode = wordingMode;
         if (wordingMode !== 'exact') {
+          const sameNoteAndTarget = old?.text === text && old.targetKey === targetKey;
           if (typeof input.formattedText === 'string' && input.formattedText.trim()) {
             saved.formattedText = textForSave(input.formattedText);
-          } else if (input.formattedText === undefined && old?.formattedText && old.text === text && old.targetKey === targetKey) {
+            if (!sameNoteAndTarget || saved.formattedText !== old.formattedText) {
+              validateExperienceRewrite({ text, formatted: saved.formattedText, target: parsed.targets.get(targetKey) });
+            }
+          } else if (input.formattedText === undefined && sameNoteAndTarget && old.formattedText) {
             saved.formattedText = old.formattedText;
+          } else if (input.wordingMode === 'polish' || old?.formattedText) {
+            throw new ExperienceLibraryError('Format and review your resume bullet before saving.', 422);
           }
         }
         const candidateId = old?.candidateId ?? candidate?.id;

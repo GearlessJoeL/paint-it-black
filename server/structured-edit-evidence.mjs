@@ -354,7 +354,7 @@ function hasDirectionConflict(sourceText, claimText) {
   return false;
 }
 
-function extractQuantityEntries(text) {
+function extractQuantityEntries(text, { splitCountContext = false } = {}) {
   const visible = normalizeTextForQuantities(text);
   const pattern = /(?<![\p{L}\p{N}.,])([<>]=?|~)?\s*([$€£¥])?([+-]?\d+(?:\.\d+)?)(?:(?:\s*(%|×|x\b|milliseconds?\b|ms\b|seconds?\b|secs?\b|sec\b|minutes?\b|mins?\b|min\b|hours?\b|hrs?\b|hr\b|days?\b|weeks?\b|wks?\b|wk\b|months?\b|mos?\b|mo\b|years?\b|yrs?\b|yr\b|年|个月|個月|月|周|週|天|小时|小時|分钟|分鐘|秒))|([a-z]+))?(?![\p{L}\p{N}]|[.,]\d)/giu;
   const items = [...visible.matchAll(pattern)].map((match) => {
@@ -378,7 +378,10 @@ function extractQuantityEntries(text) {
     let metricAnchors = [];
     if (!unit) {
       const stopIndex = Math.min(next ? next.start : visible.length, item.end + 48);
-      const afterSlice = visible.slice(item.end, stopIndex).split(/[,.;!?，。！？；]/, 1)[0];
+      const boundary = splitCountContext
+        ? /[,.;!?，。！？；]|\b(?:and|or|with|using|through|at|for|in|on|during|by|from|before|after)\b/iu
+        : /[,.;!?，。！？；]/u;
+      const afterSlice = visible.slice(item.end, stopIndex).split(boundary, 1)[0];
       const wordsAfter = (afterSlice.replace(/\p{Script=Han}/gu, ' $& ').match(/[a-z]{2,}|\p{Script=Han}/gu) || [])
         .filter((w) => !OBJECT_STOPWORDS.has(w))
         .map(stemObjectWord);
@@ -578,13 +581,13 @@ export function equivalentRoutineEditClaim(before, after) {
     equivalentEditClaim(normalizeRoutineWording(before), normalizeRoutineWording(after));
 }
 
-function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
+function checkNumericAndScope(context, quote, claim, derivedMetric, fact, options) {
   const combinedSource = `${context} ${quote}`;
   const crossLanguage = HAN.test(quote) !== HAN.test(claim);
   if (!crossLanguage && hasDirectionConflict(combinedSource, claim)) {
     return { ok: false, usedDerivation: false, rewrittenQuote: null };
   }
-  const sourceEntries = extractQuantityEntries(combinedSource);
+  const sourceEntries = extractQuantityEntries(combinedSource, options);
   const sourceQuantities = new Set(sourceEntries.map(({ qty }) => qty));
   let rewrittenQuote = null;
   let usedDerivation = false;
@@ -597,7 +600,7 @@ function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
       }
     }
   }
-  const claimEntries = extractQuantityEntries(claim);
+  const claimEntries = extractQuantityEntries(claim, options);
   for (const { qty, objectWords, metricAnchors } of claimEntries) {
     if (!sourceQuantities.has(qty)) {
       return { ok: false, usedDerivation: false, rewrittenQuote: null };
@@ -654,6 +657,73 @@ function checkNumericAndScope(context, quote, claim, derivedMetric, fact) {
     if (!claimedScope.has(label.toLowerCase())) return { ok: false, usedDerivation: false, rewrittenQuote: null };
   }
   return { ok: true, usedDerivation, rewrittenQuote };
+}
+
+function normalizeExperienceMeasurements(text) {
+  return text.normalize('NFKC')
+    .replace(/\b(?:around|nearly)\s+(?=\d)|大约|大約|大概|約/giu, ' approximately ')
+    .replace(/百分之\s*([零〇一二两兩三四五六七八九十]{1,3}|\d+(?:\.\d+)?)/gu, (_, amount) =>
+      ` ${/^\d/u.test(amount) ? amount : chineseQuantity(amount)}% `)
+    .replace(/\b(?:median|50th\s+percentile)\b|中位数|中位數/giu, ' p50 ')
+    .replace(/\b(\d{1,2}(?:\.\d+)?)(?:st|nd|rd|th)\s+percentile\b/giu, ' p$1 ')
+    .replace(/(?<![a-z0-9])p\s*(\d{1,2}(?:\.\d+)?)(?![a-z0-9])/giu, ' p$1 ')
+    .replace(/\bone(?=\s+(?:\w+\s+){0,3}(?:interns?|jobs?|workflows?|pipelines?|reports?|tests?|deployments?)\b)/giu, '1')
+    .replace(/\b(\d+(?:\.\d+)?)\s*s\b/giu, '$1 seconds');
+}
+
+function experiencePercentiles(text) {
+  const labels = new Set([...text.matchAll(/\bp\d{1,2}(?:\.\d+)?\b/giu)].map(([label]) => label.toLowerCase()));
+  const pairs = text.split(/\s+(?:and|while|but|with(?=\s+p\d))\s+|[,;，；。！？]|(?<=[.!?])\s+/iu).flatMap((clause) => {
+    const matches = [...clause.matchAll(/\bp\d{1,2}(?:\.\d+)?\b/giu)];
+    if (matches.length !== 1) return [];
+    return extractQuantities(clause)
+      .filter((quantity) => / (?:second|millisecond|minute|hour|day|week|month|year|%|×)$/u.test(quantity))
+      .map((quantity) => `${matches[0][0].toLowerCase()} ${quantity}`);
+  });
+  return { labels, pairs };
+}
+
+export function changesExperienceMeasurements(before, after) {
+  const source = normalizeExperienceMeasurements(before);
+  const candidate = normalizeExperienceMeasurements(after);
+  const scopeLabels = (text) => new Set([...text.matchAll(EVIDENCE_SCOPE)]
+    .map(([scope]) => scope.toLowerCase()).filter((scope) => scope !== 'only'));
+  const sourceScope = scopeLabels(source);
+  const candidateScope = scopeLabels(candidate);
+  if (sourceScope.size !== candidateScope.size || [...sourceScope].some((scope) => !candidateScope.has(scope))) return true;
+  const left = experiencePercentiles(source);
+  const right = experiencePercentiles(candidate);
+  if (left.labels.size !== right.labels.size || [...left.labels].some((label) => !right.labels.has(label))) return true;
+  if (left.pairs.length && right.pairs.length &&
+      (left.pairs.some((pair) => !right.pairs.includes(pair)) || right.pairs.some((pair) => !left.pairs.includes(pair)))) return true;
+  if (extractQuantities(source).length !== extractQuantities(candidate).length ||
+      hasDirectionConflict(source, candidate) || hasDirectionConflict(candidate, source)) return true;
+  const decrease = (text) => DECREASE_WORDS.test(text) || /\b(?:down\s+to|fell|fallen|took\s+less)\b/iu.test(text);
+  const increase = (text) => INCREASE_WORDS.test(text) || /\b(?:up\s+to|rose|risen)\b/iu.test(text);
+  if (extractQuantities(source).length > 0 &&
+      ((decrease(source) && !increase(source) && increase(candidate) && !decrease(candidate)) ||
+       (increase(source) && !decrease(source) && decrease(candidate) && !increase(candidate)))) return true;
+  const options = { splitCountContext: true };
+  return !checkNumericAndScope('', source, candidate, null, null, options).ok ||
+    !checkNumericAndScope('', candidate, source, null, null, options).ok;
+}
+
+const EXPERIENCE_TECH = new Set([
+  'ansible', 'apache', 'aws', 'azure', 'claude', 'cpp', 'databricks', 'docker', 'dynamodb', 'excel', 'figma', 'flask',
+  'gcp', 'git', 'github', 'grafana', 'java', 'javascript', 'jenkins', 'jira', 'kafka', 'kubernetes', 'linux', 'mongodb',
+  'mysql', 'nginx', 'node.js', 'openai', 'php', 'postgresql', 'prometheus', 'python', 'redis', 'rust', 'snowflake',
+  'sql', 'sqlite', 'terraform', 'typescript',
+]);
+
+export function changesExperienceTechnicalTerms(before, after) {
+  const knownTechnology = (text) => new Set(tokenizeWords(text)
+    .map((word) => canonicalToken(word === 'terrafrom' ? 'Terraform' : word))
+    .filter((word) => EXPERIENCE_TECH.has(word)));
+  const sourceTools = knownTechnology(before);
+  const candidateTools = knownTechnology(after);
+  return sourceTools.size !== candidateTools.size || [...sourceTools].some((tool) => !candidateTools.has(tool)) ||
+    unseenHighSignalTerms(before, after).some((term) => !/^p\d{1,2}(?:\.\d+)?$/iu.test(term) &&
+      !(canonicalToken(term) === 'terraform' && /\bterrafrom\b/iu.test(before)));
 }
 
 function skillTokens(value) {

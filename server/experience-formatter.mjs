@@ -2,7 +2,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { AntigravityIsolationError } from './agents/private-resume.mjs';
-import { ExperienceLibraryError } from './experience-library.mjs';
+import { ExperienceLibraryError } from './experience-library-error.mjs';
+import { validateExperienceRewrite } from './experience-rewrite.mjs';
+
+export { validateExperienceRewrite } from './experience-rewrite.mjs';
 
 const MAX_TEXT = 1200;
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
@@ -47,8 +50,9 @@ function buildPrompt(text, target = {}) {
     'Rules:',
     '- Preserve every stated fact, tool, metric, and scope. Never invent metrics, outcomes, tools, employers, or leadership/ownership claims.',
     '- Keep contribution boundaries faithful (for example, "helped" or "assisted" remains collaborative rather than sole ownership).',
+    '- Use the target and sample bullet for placement and style only. They are not sources of facts about the user note.',
     '- Remove first-person pronouns ("I", "we", "my", "our"), conversational filler, and meta-instructions (such as "add this to my resume").',
-    '- Match the language, tense, and style of the sample bullet when provided; otherwise use standard past-tense resume action-verb phrasing.',
+    '- Match the language and style of the sample bullet when provided. Preserve the timing and completion status stated in the note; use the sample tense only when compatible. Otherwise use past-tense action verbs for completed work.',
     '- Return plain text only: no Markdown, no LaTeX, no leading bullet characters, and no surrounding quotes.',
   ];
   const context = [];
@@ -153,5 +157,7 @@ export async function formatExperienceWithAgent(registry, input, signal) {
   }
 
   signal?.throwIfAborted();
-  return { formatted: cleanFormattedText(response?.data?.formatted) };
+  const formatted = cleanFormattedText(response?.data?.formatted);
+  validateExperienceRewrite({ text, formatted, target });
+  return { formatted };
 }
