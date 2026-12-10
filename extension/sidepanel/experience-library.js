@@ -27,6 +27,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   const text = byId('experience-text');
   const target = byId('experience-target');
   const exact = byId('experience-exact');
+  const wording = byId('experience-wording');
   const preview = byId('experience-preview');
   const formattedInput = byId('experience-formatted');
   const formatBtn = byId('btn-format-experience');
@@ -47,16 +48,21 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   let removing;
   let composerPrefill;
   let originalResumeWording = null;
-  let formattedDraft = '';
   let formattedForKey = '';
 
-  const noteKey = () => `${text.value.replace(/\s+/g, ' ').trim()}\0${target.value}`;
-  const hasFreshFormatted = () => Boolean(formattedDraft.trim()) && formattedForKey === noteKey();
+  const noteText = () => text.value.replace(/\s+/g, ' ').trim();
+  const noteKey = () => `${noteText()}\0${target.value}`;
 
   function clearFormattedDraft() {
-    formattedDraft = '';
     formattedForKey = '';
     formattedInput.value = '';
+  }
+
+  function invalidateFormattedDraft() {
+    if (formattedForKey && formattedForKey !== noteKey()) {
+      clearFormattedDraft();
+      announce();
+    }
   }
 
   function announce(message = '', error = false) {
@@ -70,35 +76,35 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   }
 
   function updateControls() {
-    list.inert = Boolean(pending);
-    text.disabled = Boolean(pending);
-    target.disabled = Boolean(pending);
-    exact.disabled = Boolean(pending);
-    formattedInput.disabled = Boolean(pending);
-    formatBtn.disabled = Boolean(pending);
+    const busy = Boolean(pending);
+    const note = noteText();
+    const hasTarget = library?.targets.some(({ key }) => key === target.value);
+    const canFormat = Boolean(note && hasTarget && !exact.checked);
+    const showFormatted = canFormat && formattedForKey === noteKey();
+    const hasWordingToSave = exact.checked || (showFormatted && Boolean(formattedInput.value.trim()));
+    list.inert = busy;
+    text.disabled = busy;
+    target.disabled = busy;
+    exact.disabled = busy;
+    formattedInput.disabled = busy;
+    formatBtn.disabled = busy || !canFormat;
     add.disabled = !library?.targets.length;
-    save.disabled = Boolean(pending) || !text.value.trim() || !target.value;
-    const owner = library?.targets.find(({ key }) => key === target.value);
-    const trimmed = text.value.replace(/\s+/g, ' ').trim();
-    const showFormatted = Boolean(owner) && !exact.checked && hasFreshFormatted();
-    const localWording = experienceResumeWording({
-      text: trimmed, wordingMode: exact.checked ? 'exact' : 'polish',
-    }, owner);
-    byId('experience-wording').hidden = !text.value.trim();
+    save.disabled = busy || !note || !hasTarget || !hasWordingToSave;
+    wording.hidden = !note;
     formattedInput.hidden = !showFormatted;
     preview.hidden = showFormatted;
     if (!showFormatted) {
-      preview.textContent = !owner ? 'Choose a resume target to preview the wording.'
-        : exact.checked ? localWording
-        : localWording || 'Will be formatted into a resume bullet when you format or save.';
+      preview.textContent = !hasTarget ? 'Choose a resume target.'
+        : exact.checked ? note
+        : 'Format your note, then review and edit the bullet before saving.';
     }
-    formatBtn.hidden = !owner || exact.checked;
+    formatBtn.hidden = !canFormat;
     formatBtn.textContent = showFormatted ? 'Reformat' : 'Format for resume';
-    refine.hidden = !owner || exact.checked;
-    refine.disabled = Boolean(pending);
-    remove.disabled = Boolean(pending);
-    retry.disabled = Boolean(pending);
-    dialog.setAttribute('aria-busy', String(Boolean(pending)));
+    refine.hidden = !canFormat;
+    refine.disabled = busy;
+    remove.disabled = busy;
+    retry.disabled = busy;
+    dialog.setAttribute('aria-busy', String(busy));
   }
 
   function populateTargets(selected) {
@@ -115,9 +121,8 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     originalResumeWording = exact.checked && !entry.wordingMode ? text.value : null;
     populateTargets(entry.targetKey);
     if (typeof entry.formattedText === 'string' && entry.formattedText.trim() && target.value) {
-      formattedDraft = entry.formattedText.trim();
       formattedForKey = noteKey();
-      formattedInput.value = formattedDraft;
+      formattedInput.value = entry.formattedText.trim();
     } else {
       clearFormattedDraft();
     }
@@ -303,6 +308,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
       announce('The library changed. Review the latest entries before trying again.', true);
     } else {
       populateTargets(target.value);
+      invalidateFormattedDraft();
       announce('The library changed. Review the selected resume target and confirm your changes again.', true);
     }
   }
@@ -354,32 +360,28 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   add.addEventListener('click', () => edit());
   text.addEventListener('input', () => {
     if (originalResumeWording !== null) exact.checked = text.value === originalResumeWording;
-    if (formattedForKey && formattedForKey !== noteKey()) clearFormattedDraft();
+    invalidateFormattedDraft();
     updateControls();
   });
   target.addEventListener('change', () => {
-    if (formattedForKey && formattedForKey !== noteKey()) clearFormattedDraft();
+    invalidateFormattedDraft();
     updateControls();
   });
-  formattedInput.addEventListener('input', () => {
-    formattedDraft = formattedInput.value;
-    updateControls();
-  });
+  formattedInput.addEventListener('input', updateControls);
   exact.addEventListener('change', () => {
     originalResumeWording = null;
     updateControls();
   });
   formatBtn.addEventListener('click', () => {
-    if (pending || !text.value.trim() || !target.value || exact.checked) return;
+    if (formatBtn.disabled) return;
     announce('Formatting for resume…');
     void runRequest(async (signal) => {
       const key = noteKey();
       const formatted = await requestFormat(signal);
       if (signal.aborted) return;
-      formattedDraft = formatted;
       formattedForKey = key;
       formattedInput.value = formatted;
-      announce('Formatted for resume. Review and confirm to save.');
+      announce('Review or edit the bullet, then confirm to save.');
     }, 60_000).then(() => {
       if (dialog.open && !editor.hidden && !formattedInput.hidden) formattedInput.focus();
     });
@@ -416,27 +418,10 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
       });
       return;
     }
-    if (hasFreshFormatted()) {
-      void applyChange({
-        action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
-        wordingMode: 'polish', formattedText: formattedDraft.trim(),
-      });
-      return;
-    }
-    announce('Formatting for resume…');
-    void runRequest(async (signal) => {
-      const key = noteKey();
-      const formatted = await requestFormat(signal);
-      if (signal.aborted) return;
-      formattedDraft = formatted;
-      formattedForKey = key;
-      formattedInput.value = formatted;
-      announce('Saving experience…');
-      await saveWithLibrary(signal, {
-        action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
-        wordingMode: 'polish', formattedText: formatted,
-      });
-    }, 60_000);
+    void applyChange({
+      action: 'save', ...draft, text: text.value.trim(), targetKey: target.value,
+      wordingMode: 'polish', formattedText: formattedInput.value.trim(),
+    });
   });
   removal.addEventListener('submit', (event) => {
     event.preventDefault();

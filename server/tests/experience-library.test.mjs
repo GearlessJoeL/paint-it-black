@@ -149,9 +149,9 @@ test('preserves the original note and its chosen wording mode when reopened or r
   const [role, project] = view.targets;
   assert.equal(role.organization, 'Example Cafe');
   assert.equal(role.sampleText, 'Recorded inventory counts.');
-  const text = 'at example cafe I counted orders daily. add that to my resume';
+  const text = 'I counted orders daily. add that to my resume';
   const saved = await library.mutate(masterPath, MASTER, mutation(view, 'save', {
-    text, targetKey: role.key, source: 'chat', wordingMode: 'polish',
+    text, targetKey: role.key, source: 'chat', wordingMode: 'polish', formattedText: 'Counted daily orders.',
   }));
   const { id } = saved.entries[0];
   assert.equal(saved.entries[0].text, text);
@@ -165,28 +165,22 @@ test('preserves the original note and its chosen wording mode when reopened or r
   assert.deepEqual(await library.confirmed(masterPath), moved.entries);
 
   const polished = await library.mutate(masterPath, MASTER, mutation(moved, 'save', {
-    id, wordingMode: 'polish', formattedText: '  Counted daily orders at Example Cafe.  ',
+    id, wordingMode: 'polish', formattedText: '  Counted daily orders.  ',
   }));
-  assert.equal(polished.entries[0].formattedText, 'Counted daily orders at Example Cafe.');
-
-  // Preserves formattedText on unrelated edits (or re-save without changing text/targetKey),
-  // invalidates when text or targetKey changes without new formattedText, and clears on exact.
+  assert.equal(polished.entries[0].formattedText, 'Counted daily orders.');
   const preserved = await library.mutate(masterPath, MASTER, mutation(polished, 'save', { id }));
-  assert.equal(preserved.entries[0].formattedText, 'Counted daily orders at Example Cafe.');
-  const retargeted = await library.mutate(masterPath, MASTER, mutation(preserved, 'save', { id, targetKey: role.key }));
-  assert.equal(retargeted.entries[0].formattedText, undefined);
-  const reformatted = await library.mutate(masterPath, MASTER, mutation(retargeted, 'save', {
-    id, formattedText: 'Counted daily orders across shifts.',
+  assert.equal(preserved.entries[0].formattedText, 'Counted daily orders.');
+  await assert.rejects(library.mutate(masterPath, MASTER, mutation(preserved, 'save', {
+    id, targetKey: role.key,
+  })), { statusCode: 422 });
+  await assert.rejects(library.mutate(masterPath, MASTER, mutation(preserved, 'save', {
+    id, text: 'I counted orders weekly',
+  })), { statusCode: 422 });
+  const reformatted = await library.mutate(masterPath, MASTER, mutation(preserved, 'save', {
+    id, text: 'I counted orders weekly', targetKey: role.key, formattedText: 'Counted orders weekly.',
   }));
-  assert.equal(reformatted.entries[0].formattedText, 'Counted daily orders across shifts.');
-  const textEdited = await library.mutate(masterPath, MASTER, mutation(reformatted, 'save', {
-    id, text: 'at example cafe I counted orders every day',
-  }));
-  assert.equal(textEdited.entries[0].formattedText, undefined);
-  const readdedFormatted = await library.mutate(masterPath, MASTER, mutation(textEdited, 'save', {
-    id, formattedText: 'Counted daily orders across shifts.',
-  }));
-  const backToExact = await library.mutate(masterPath, MASTER, mutation(readdedFormatted, 'save', {
+  assert.equal(reformatted.entries[0].formattedText, 'Counted orders weekly.');
+  const backToExact = await library.mutate(masterPath, MASTER, mutation(reformatted, 'save', {
     id, wordingMode: 'exact',
   }));
   assert.equal(backToExact.entries[0].formattedText, undefined);
@@ -197,6 +191,37 @@ test('preserves the original note and its chosen wording mode when reopened or r
   await assert.rejects(library.mutate(masterPath, MASTER, mutation(backToExact, 'remove', {
     id, formattedText: 'Should fail.',
   })), { statusCode: 400 });
+});
+
+test('requires review when editing or moving a legacy polished entry without a bullet', async (t) => {
+  const { dataDir, library, masterPath } = await fixture(t);
+  const before = await library.review(masterPath, MASTER);
+  const [role, project] = before.targets;
+  const saved = await library.mutate(masterPath, MASTER, mutation(before, 'save', {
+    text: 'I counted orders weekly.', targetKey: role.key,
+  }));
+  const { id } = saved.entries[0];
+  const file = path.join(dataDir, 'experience-library.json');
+  const stored = JSON.parse(await fs.readFile(file, 'utf8'));
+  Object.values(stored.masters)[0].entries[0].wordingMode = 'polish';
+  await fs.writeFile(file, JSON.stringify(stored));
+
+  const legacy = await library.review(masterPath, MASTER);
+  assert.equal(legacy.entries[0].formattedText, undefined);
+  const unchanged = await library.mutate(masterPath, MASTER, mutation(legacy, 'save', { id }));
+  assert.deepEqual(unchanged.entries, legacy.entries);
+  for (const edit of [{ text: 'I counted orders daily.' }, { targetKey: project.key }]) {
+    await assert.rejects(library.mutate(masterPath, MASTER, mutation(unchanged, 'save', { id, ...edit })), {
+      statusCode: 422,
+    });
+  }
+  assert.deepEqual(await library.review(masterPath, MASTER), unchanged);
+
+  const reviewed = await library.mutate(masterPath, MASTER, mutation(unchanged, 'save', {
+    id, targetKey: project.key, text: 'I counted orders daily.', formattedText: 'Counted orders daily.',
+  }));
+  assert.equal(reviewed.entries[0].formattedText, 'Counted orders daily.');
+  assert.equal(reviewed.entries[0].targetKey, project.key);
 });
 
 test('lists and updates the selected master through the local JSON API', async (t) => {
@@ -218,6 +243,19 @@ test('lists and updates the selected master through the local JSON API', async (
   assert.equal(alternate.master, 'second.tex');
   assert.equal(alternate.candidates[0].text, 'Checked daily totals.');
   assert.equal((await fetch(endpoint + '?master=../resume.tex')).status, 404);
+  const savePolished = (formattedText) => fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(mutation(initial, 'save', {
+      text: 'I helped count 12 incoming orders.', targetKey: initial.targets[0].key,
+      wordingMode: 'polish', formattedText,
+    })),
+  });
+  assert.equal((await savePolished(undefined)).status, 422);
+  assert.equal((await savePolished('   ')).status, 422);
+  assert.equal((await savePolished('Helped count 50 incoming orders.')).status, 422);
+  assert.equal((await savePolished('Led the count of 12 incoming orders.')).status, 422);
+  assert.deepEqual(await (await fetch(endpoint)).json(), initial);
   const body = JSON.stringify(mutation(initial, 'save', {
     text: 'Counted incoming inventory.', targetKey: initial.targets[0].key,
   }));

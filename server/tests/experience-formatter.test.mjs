@@ -57,7 +57,7 @@ test('formatExperienceWithAgent passes apiConfig for API backend and validates i
     ['api', {
       async runStructuredPrompt(opts) {
         calls.push(opts);
-        return { data: { formatted: '• Coordinated cross-team release schedules.' } };
+        return { data: { formatted: '• Helped coordinate cross-team release schedules.' } };
       },
     }],
     ['broken', {
@@ -80,7 +80,7 @@ test('formatExperienceWithAgent passes apiConfig for API backend and validates i
     apiKey: 'sk-secret',
     apiBaseUrl: 'https://api.openai.com/v1',
   });
-  assert.equal(apiResult.formatted, 'Coordinated cross-team release schedules.');
+  assert.equal(apiResult.formatted, 'Helped coordinate cross-team release schedules.');
   assert.equal(calls[0].cwd, undefined);
   assert.deepEqual(calls[0].apiConfig, {
     provider: 'openai',
@@ -109,6 +109,10 @@ test('formatExperienceWithAgent passes apiConfig for API backend and validates i
     formatExperienceWithAgent(registry, { text: 'Valid note', agentId: 'empty' }),
     { statusCode: 502 },
   );
+  await assert.rejects(
+    formatExperienceWithAgent(registry, { text: 'Watched a release planning discussion.', agentId: 'api' }),
+    { statusCode: 422 },
+  );
 });
 
 test('POST /api/experiences/format formats experience notes via HTTP route', async (t) => {
@@ -123,7 +127,7 @@ test('POST /api/experiences/format formats experience notes via HTTP route', asy
     ['antigravity', {
       async runStructuredPrompt({ prompt }) {
         assert.match(prompt, /unorganized note about migrating legacy batch jobs/);
-        return { data: { formatted: 'Migrated legacy batch jobs to scheduled cloud workflows.' } };
+        return { data: { formatted: 'Migrated legacy batch jobs.' } };
       },
     }],
   ]);
@@ -165,6 +169,6 @@ test('POST /api/experiences/format formats experience notes via HTTP route', asy
   });
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), {
-    formatted: 'Migrated legacy batch jobs to scheduled cloud workflows.',
+    formatted: 'Migrated legacy batch jobs.',
   });
 });
