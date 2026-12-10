@@ -1798,7 +1798,7 @@
   .resume-row-actions .resume-delete {
     margin-inline-start: auto;
     background: transparent;
-    border-color: transparent;
+    border-color: var(--danger-fg);
     color: var(--danger-fg);
 
     &:hover:not(:disabled) {
