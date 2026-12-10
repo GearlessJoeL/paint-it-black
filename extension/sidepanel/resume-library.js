@@ -1,6 +1,9 @@
 import { displayUrlHost, filterResumePositions, groupResumePositions, safeHttpUrl } from './resume-positions.js';
 import { companionFetch } from '../companion-client.js';
 
+const EYE_ICON = 'M2.5 10S5.2 5 10 5s7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5Z M12 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z';
+const OPEN_LINK_ICON = 'M11 4h5v5 M9 11l7-7 M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V6.5A1.5 1.5 0 0 1 5 5h3.5';
+
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
   if (text) node.textContent = text;
@@ -8,10 +11,22 @@ function element(tag, text = '', className = '') {
   return node;
 }
 
-function action(label, className, run) {
+function action(label, className, run, iconPath) {
   const button = element('button', label, `btn btn-secondary btn-xs ${className}`);
   button.type = 'button';
   button.addEventListener('click', run);
+  if (iconPath) {
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace, 'svg');
+    for (const [name, value] of Object.entries({
+      'aria-hidden': 'true', viewBox: '0 0 20 20', width: '14', height: '14', fill: 'none',
+      stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    })) icon.setAttribute(name, value);
+    const path = document.createElementNS(namespace, 'path');
+    path.setAttribute('d', iconPath);
+    icon.append(path);
+    button.prepend(icon);
+  }
   return button;
 }
 
@@ -36,7 +51,7 @@ function archiveLabel(archive) {
   return [origin, displayDate(archive.updatedAt)].filter(Boolean).join(' · ') || 'Saved archive';
 }
 
-export function wireResumeLibrary({ getServerUrl, activate, openQuickView, setEditorVisible, onDeleted }) {
+export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview, setEditorVisible, onDeleted }) {
   const byId = (id) => document.getElementById(id);
   const view = byId('resumes-view');
   const toggle = byId('btn-open-resumes');
@@ -180,11 +195,17 @@ export function wireResumeLibrary({ getServerUrl, activate, openQuickView, setEd
     });
   }
 
-  async function quickView(position) {
+  async function viewResume(position) {
     const archive = selectedArchive(position);
-    if (!canPreviewArchive(archive)) return;
     await mutate(async () => {
-      announce('Opening preview…');
+      announce('Opening resume…');
+      if (archive.canLoad) {
+        const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body: {} });
+        await activate(result);
+        setOpen(false);
+        return;
+      }
+
       const version = preferredPreviewVersion(archive);
       const data = await request(`/api/resumes/${encodeURIComponent(archive.id)}`, { body: version ? { version } : {} });
       if (!data?.draft || !data.resumeId) {
@@ -192,18 +213,8 @@ export function wireResumeLibrary({ getServerUrl, activate, openQuickView, setEd
       }
       const viewingVersion = data.viewingVersion || data.draft.viewingVersion || data.draft.activeVersion || 1;
       const details = { ...data.draft, resumeId: data.resumeId, retrievedVersion: viewingVersion };
-      await openQuickView({ serverUrl: baseUrl, result: details, viewingVersion });
+      await openReadOnlyPreview({ serverUrl: baseUrl, result: details, viewingVersion });
       announce('');
-    });
-  }
-
-  async function retrieve(position) {
-    const archive = selectedArchive(position);
-    await mutate(async () => {
-      announce('Opening resume…');
-      const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body: {} });
-      await activate(result);
-      setOpen(false);
     });
   }
 
@@ -224,10 +235,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openQuickView, setEd
     row.dataset.position = position.key;
     const actions = element('div', '', 'resume-row-actions');
     const selectedUrl = () => safeHttpUrl(selectedArchive(position)?.sourceUrl);
-    const quickViewButton = action('Quick View', 'resume-quick-view', () => { void quickView(position); });
-    quickViewButton.disabled = !canPreviewArchive(selectedArchive(position));
-    if (quickViewButton.disabled) quickViewButton.title = 'No preview is available for this position yet.';
-    const retrieveButton = action('Open in Editor', 'resume-retrieve', () => { void retrieve(position); });
+    const viewButton = action('View', 'resume-retrieve', () => { void viewResume(position); }, EYE_ICON);
     const openJobButton = action('Job Post', 'resume-open-job', async () => {
       const url = selectedUrl();
       if (!url) return;
@@ -236,8 +244,11 @@ export function wireResumeLibrary({ getServerUrl, activate, openQuickView, setEd
       } catch (error) {
         announce(error?.message || 'Could not open job post.', true);
       }
-    });
-    const syncOpenJobButton = () => {
+    }, OPEN_LINK_ICON);
+    const syncArchiveActions = () => {
+      const archive = selectedArchive(position);
+      viewButton.disabled = !archive.canLoad && !canPreviewArchive(archive);
+      viewButton.title = viewButton.disabled ? 'No preview is available for this position yet.' : '';
       const url = selectedUrl();
       openJobButton.hidden = !url;
       if (url) {
@@ -249,10 +260,10 @@ export function wireResumeLibrary({ getServerUrl, activate, openQuickView, setEd
         openJobButton.removeAttribute('aria-label');
       }
     };
-    syncOpenJobButton();
+    syncArchiveActions();
     const deleteButton = action('Delete', 'resume-delete', () => { void deleteResume(position); });
     deleteButton.disabled = !position.archives.some(({ canDelete }) => canDelete);
-    actions.append(quickViewButton, retrieveButton, openJobButton, deleteButton);
+    actions.append(viewButton, openJobButton, deleteButton);
     row.append(element('h2', position.name, 'resume-row-name'));
     const date = displayDate(position.updatedAt);
     if (date) row.append(element('p', date, 'resume-row-meta'));
@@ -264,9 +275,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openQuickView, setEd
       archiveSelect.value = selectedArchive(position).id;
       archiveSelect.addEventListener('change', () => {
         selections.set(position.key, archiveSelect.value);
-        quickViewButton.disabled = !canPreviewArchive(selectedArchive(position));
-        quickViewButton.title = quickViewButton.disabled ? 'No preview is available for this position yet.' : '';
-        syncOpenJobButton();
+        syncArchiveActions();
       });
       row.append(archiveSelect);
     }

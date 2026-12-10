@@ -108,8 +108,9 @@ keep that target and save a longer manual render. Use **Save & Download PDF** to
 apply and export the preview in one action.
 
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
-**Quick View** opens the PDF viewer. **Open in Editor** switches to the selected
-resume. **Restore as Latest** adds an older version to the same history. **Delete** permanently
+**View** opens the selected resume in the editor or the PDF viewer for read-only
+archives. **Job Post** opens the original listing when its link is available.
+**Restore as Latest** adds an older version to the same history. **Delete** permanently
 removes the selected archive and its versions after confirmation. Open **Settings →
 Set up & Advanced settings** to switch master resumes, change the **Resume archive
 folder**, or toggle **Resume preferences** (**Open Save As when a new PDF is generated**

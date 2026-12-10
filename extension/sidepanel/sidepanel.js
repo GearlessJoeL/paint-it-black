@@ -3653,7 +3653,7 @@ function wireEvents() {
   wireResumeLibrary({
     getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
     activate: activateResume,
-    openQuickView: openLibraryPreview,
+    openReadOnlyPreview: openLibraryPreview,
     setEditorVisible,
     onDeleted: handleDeletedResume,
   });
