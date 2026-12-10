@@ -1,31 +1,26 @@
-import { clearPdfPreviewCache, renderPdfPreview } from '../sidepanel/pdf-preview.js';
+import { renderNativePdfFrame } from './native-pdf-viewer.js';
+import { computeTexWindowUpdate } from './window-layout.js';
 import { displayUrlHost, safeHttpUrl } from '../sidepanel/resume-positions.js';
 import { draftPdfPath, draftRestorePath } from '../resume-artifacts.js';
 import { normalizeServerUrl } from '../settings-store.js';
 import { createTexEditor, revisionAssets, viewerDocumentKey } from './tex-editor.js';
 
-const ZOOM_MIN = 0.6;
-const ZOOM_MAX = 2.25;
-const ZOOM_STEP = 0.15;
-
 const state = {
   session: null,
-  zoom: 1,
-  renderAbort: null,
-  resizeTimer: null,
-  lastWindowWidth: window.innerWidth,
+  reloadCounter: 0,
   pendingSession: undefined,
   restoring: false,
+  texLayoutOpen: false,
+  savedWindowBounds: null,
+  windowResizeQueue: Promise.resolve(),
 };
 
 const els = {
+  previewMain: document.getElementById('preview-main'),
   title: document.getElementById('preview-title'),
   filename: document.getElementById('preview-filename'),
   pageBadge: document.getElementById('preview-page-badge'),
   toolbar: document.getElementById('preview-toolbar'),
-  btnZoomOut: document.getElementById('btn-zoom-out'),
-  btnZoomFit: document.getElementById('btn-zoom-fit'),
-  btnZoomIn: document.getElementById('btn-zoom-in'),
   btnSaveAs: document.getElementById('btn-save-as'),
   btnOpenTab: document.getElementById('btn-open-tab'),
   btnOpenJobPost: document.getElementById('btn-open-job-post'),
@@ -52,16 +47,42 @@ const els = {
 };
 
 const tex = createTexEditor({
-  onViewChange({ expiredUrl, redraw = true } = {}) {
-    if (expiredUrl) clearPdfPreviewCache(expiredUrl);
+  onViewChange({ redraw = true } = {}) {
     updateToolbarEnabled();
     updatePageBadge();
-    if (redraw) void renderCanvas();
+    if (redraw) renderPdf();
   },
+  onLayoutChange: syncWindowWidthForTexLayout,
   onCommit: publishSavedRevision,
   onRefresh: refreshArchive,
   announce,
 });
+
+function syncWindowWidthForTexLayout(targetOpen) {
+  const open = Boolean(targetOpen);
+  if (open === state.texLayoutOpen) return state.windowResizeQueue;
+  state.texLayoutOpen = open;
+
+  state.windowResizeQueue = state.windowResizeQueue.then(async () => {
+    try {
+      if (!chrome?.windows?.getCurrent || !chrome?.windows?.update) return;
+      const win = await chrome.windows.getCurrent();
+      const { update, savedBounds } = computeTexWindowUpdate({
+        open,
+        windowInfo: win,
+        screenBounds: globalThis.screen,
+        savedBounds: state.savedWindowBounds,
+      });
+      state.savedWindowBounds = savedBounds;
+      if (update && typeof win?.id === 'number') {
+        await chrome.windows.update(win.id, update);
+      }
+    } catch {
+      // Ignore window API errors (e.g. closing window or OS bounds constraints)
+    }
+  });
+  return state.windowResizeQueue;
+}
 
 function announce(msg) {
   els.toolbarStatus.textContent = '';
@@ -100,7 +121,6 @@ function updateToolbarEnabled() {
   };
   const hasPreview = Boolean(getCurrentPdfUrl());
   const hasSavedPdf = hasPreview && !tex.currentPdf();
-  for (const btn of [els.btnZoomOut, els.btnZoomFit, els.btnZoomIn]) setEnabled(btn, hasPreview);
   for (const btn of [els.btnSaveAs, els.btnOpenTab]) setEnabled(btn, hasSavedPdf);
   const result = state.session?.result;
   const pathVersion = result?.retrievedVersion || result?.activeVersion;
@@ -285,13 +305,9 @@ async function refreshArchive(previous) {
   if (!applied) throw new Error('The selected resume changed. Reload the source again.');
 }
 
-async function renderCanvas({ forceReload = false } = {}) {
+function renderPdf({ forceReload = false } = {}) {
   const result = state.session?.result;
   if (!result) return;
-
-  state.renderAbort?.abort();
-  const abortController = new AbortController();
-  state.renderAbort = abortController;
 
   const pdfUrl = getCurrentPdfUrl();
   if (!pdfUrl) {
@@ -301,34 +317,27 @@ async function renderCanvas({ forceReload = false } = {}) {
     els.previewStage.replaceChildren(unavailable);
     return;
   }
-  els.btnZoomFit.textContent = state.zoom === 1 ? 'Fit' : `${Math.round(state.zoom * 100)}%`;
-  els.btnZoomFit.setAttribute('aria-pressed', String(state.zoom === 1));
 
-  // Keep existing rendered pages visible during re-renders (atomic swap avoids flashing);
-  // only show placeholder text when the stage has no rendered page yet.
-  if (!els.previewStage.querySelector('canvas')) {
-    els.previewStage.replaceChildren();
-    const loading = document.createElement('p');
-    loading.className = 'pdf-placeholder';
-    loading.textContent = 'Rendering PDF…';
-    els.previewStage.append(loading);
+  if (forceReload) {
+    state.reloadCounter += 1;
   }
+  const cacheBust = state.session.revisionNonce
+    ? `${state.session.revisionNonce}-${state.reloadCounter}`
+    : (state.reloadCounter ? String(state.reloadCounter) : '');
 
   try {
-    await renderPdfPreview({
+    renderNativePdfFrame({
       pdfUrl,
       containerEl: els.previewStage,
-      zoom: state.zoom,
+      title: `Resume PDF preview — ${result.pdfFilename || 'PDF'}`,
+      cacheBust,
       forceReload,
-      signal: abortController.signal,
     });
   } catch (err) {
-    if (err.name === 'AbortError' || abortController.signal.aborted) return;
-    els.previewStage.replaceChildren();
     const errEl = document.createElement('p');
     errEl.className = 'pdf-placeholder';
-    errEl.textContent = `Could not render PDF: ${err.message}`;
-    els.previewStage.append(errEl);
+    errEl.textContent = `Could not load PDF: ${err.message}`;
+    els.previewStage.replaceChildren(errEl);
   }
 }
 
@@ -364,7 +373,6 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
   els.sidebarHint.hidden = isRegenerating;
 
   if (!result) {
-    state.renderAbort?.abort();
     document.title = 'Resume Preview — Paint It Black';
     els.title.textContent = 'Resume Preview';
     els.filename.textContent = 'Waiting for tailored PDF…';
@@ -407,10 +415,7 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
     prevNonce !== state.session.revisionNonce;
 
   if (docChanged) {
-    if (prevNonce !== state.session.revisionNonce) {
-      clearPdfPreviewCache(getCurrentPdfUrl());
-    }
-    await renderCanvas({ forceReload: prevNonce !== state.session.revisionNonce || forceReload });
+    renderPdf({ forceReload: prevNonce !== state.session.revisionNonce || forceReload });
   }
 }
 
@@ -456,24 +461,6 @@ function wireEvents() {
 
   els.btnPending.addEventListener('click', () => {
     if (state.pendingSession !== undefined) void applySession(state.pendingSession, { follow: true });
-  });
-
-  els.btnZoomOut.addEventListener('click', async () => {
-    if (!guardEnabled(els.btnZoomOut)) return;
-    state.zoom = Math.max(ZOOM_MIN, Number((state.zoom - ZOOM_STEP).toFixed(2)));
-    await renderCanvas();
-  });
-
-  els.btnZoomFit.addEventListener('click', async () => {
-    if (!guardEnabled(els.btnZoomFit)) return;
-    state.zoom = 1;
-    await renderCanvas();
-  });
-
-  els.btnZoomIn.addEventListener('click', async () => {
-    if (!guardEnabled(els.btnZoomIn)) return;
-    state.zoom = Math.min(ZOOM_MAX, Number((state.zoom + ZOOM_STEP).toFixed(2)));
-    await renderCanvas();
   });
 
   els.btnSaveAs.addEventListener('click', async () => {
@@ -544,37 +531,6 @@ function wireEvents() {
     }
   });
 
-  // Keyboard zoom shortcuts (Ctrl/Cmd + / - / 0)
-  document.addEventListener('keydown', async (event) => {
-    if (!(event.ctrlKey || event.metaKey) || event.defaultPrevented || event.isComposing ||
-        event.target.closest?.('#tex-pane, input, textarea, [contenteditable]') || !getCurrentPdfUrl()) return;
-    if (event.key === '=' || event.key === '+') {
-      event.preventDefault();
-      state.zoom = Math.min(ZOOM_MAX, Number((state.zoom + ZOOM_STEP).toFixed(2)));
-      await renderCanvas();
-    } else if (event.key === '-') {
-      event.preventDefault();
-      state.zoom = Math.max(ZOOM_MIN, Number((state.zoom - ZOOM_STEP).toFixed(2)));
-      await renderCanvas();
-    } else if (event.key === '0') {
-      event.preventDefault();
-      state.zoom = 1;
-      await renderCanvas();
-    }
-  });
-
-  // Re-fit only when the actual popup window width changes (avoids scrollbar-induced ResizeObserver loops)
-  window.addEventListener('resize', () => {
-    if (!state.session?.result) return;
-    const widthDelta = Math.abs(window.innerWidth - state.lastWindowWidth);
-    if (widthDelta < 8) return;
-    state.lastWindowWidth = window.innerWidth;
-    clearTimeout(state.resizeTimer);
-    state.resizeTimer = setTimeout(() => {
-      renderCanvas({ forceReload: false });
-    }, 180);
-  });
-
   // Live sync whenever the Side Panel generates, regenerates, or switches revisions
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'session' || !changes.previewSession) return;
@@ -583,12 +539,6 @@ function wireEvents() {
 }
 
 async function init() {
-  const isMac = /mac/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '');
-  const mod = isMac ? '⌘' : 'Ctrl+';
-  els.btnZoomOut.title = `Zoom out (${mod}-)`;
-  els.btnZoomFit.title = `Fit width (${mod}0)`;
-  els.btnZoomIn.title = `Zoom in (${mod}=)`;
-
   wireEvents();
   const { previewSession } = await chrome.storage.session.get('previewSession');
   const initialSession = previewSession === undefined

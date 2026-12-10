@@ -29,21 +29,26 @@
       aria-label="Resume viewer controls"
       aria-controls="preview-stage"
     >
-      <div class="toolbar-group toolbar-segmented" role="group" aria-label="Zoom">
-        <button type="button" id="btn-zoom-out" class="tb-btn" aria-label="Zoom out" title="Zoom out (Ctrl+-)">−</button>
-        <button type="button" id="btn-zoom-fit" class="tb-btn" aria-pressed="true" aria-label="Fit width" title="Fit width (Ctrl+0)">Fit</button>
-        <button type="button" id="btn-zoom-in" class="tb-btn" aria-label="Zoom in" title="Zoom in (Ctrl+=)">+</button>
-      </div>
-
-      <span class="toolbar-sep" role="separator" aria-orientation="vertical"></span>
-
       <div class="toolbar-group" role="group" aria-label="Document actions">
         <button type="button" id="btn-save-as" class="tb-btn tb-btn-primary">Save PDF As…</button>
         <button type="button" id="btn-open-tab" class="tb-btn">Open Tab</button>
         <button type="button" id="btn-open-job-post" class="tb-btn" hidden>Job Post</button>
         <button type="button" id="btn-copy-path" class="tb-btn">Copy Path</button>
-        <button type="button" id="btn-toggle-tex" class="tb-btn" aria-controls="tex-pane" aria-expanded="false" hidden>TeX</button>
       </div>
+      <button
+        type="button"
+        id="btn-toggle-tex"
+        class="tex-switch"
+        role="switch"
+        aria-checked="false"
+        aria-controls="tex-pane"
+        hidden
+      >
+        <span class="tex-switch-label">TeX</span>
+        <span class="tex-switch-track" aria-hidden="true">
+          <span class="tex-switch-thumb"></span>
+        </span>
+      </button>
     </div>
   </header>
 
@@ -77,7 +82,11 @@
       </div>
       <div class="tex-input-row" id="tex-input-row" hidden>
         <pre id="tex-gutter" class="tex-gutter" aria-hidden="true">1</pre>
-        <textarea id="tex-source" aria-labelledby="tex-title" aria-describedby="tex-status" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" readonly></textarea>
+        <div class="tex-editor-stack" id="tex-editor-stack">
+          <pre id="tex-highlight" class="tex-highlight" aria-hidden="true"></pre>
+          <textarea id="tex-source" aria-labelledby="tex-title" aria-describedby="tex-status" aria-autocomplete="list" aria-controls="tex-suggest" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" readonly></textarea>
+          <ul id="tex-suggest" class="tex-suggest" role="listbox" aria-label="LaTeX suggestions" hidden></ul>
+        </div>
       </div>
       <div class="tex-footer">
         <p id="tex-status" class="tex-status" role="status"></p>
@@ -90,6 +99,18 @@
         </div>
       </div>
     </section>
+    <div
+      id="tex-splitter"
+      class="tex-splitter"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize TeX editor and PDF preview"
+      aria-valuemin="28"
+      aria-valuemax="72"
+      aria-valuenow="48"
+      tabindex="0"
+      hidden
+    ></div>
     <section id="pdf-pane" class="pdf-pane" aria-label="PDF preview">
       <div class="pdf-candidate-status" id="pdf-candidate-status" hidden>Unsaved PDF preview</div>
       <div class="pdf-preview-stage" id="preview-stage">

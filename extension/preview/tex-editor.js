@@ -1,4 +1,5 @@
 import { normalizeServerUrl } from '../settings-store.js';
+import { getTexSuggestions, highlightTexLines, lintTexSource } from './tex-intelligence.js';
 
 const EXPERIENCE_MESSAGES = {
   applied: 'Saved experience is included in this preview.',
@@ -68,16 +69,20 @@ function pdfObjectUrl(base64) {
   return URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
 }
 
-export function createTexEditor({ onViewChange, onCommit, onRefresh, announce }) {
+export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefresh, announce }) {
   const byId = (id) => document.getElementById(id);
   const main = byId('preview-main');
   const toggle = byId('btn-toggle-tex');
   const pane = byId('tex-pane');
+  const splitter = byId('tex-splitter');
   const version = byId('tex-version');
   const copy = byId('btn-copy-tex');
   const row = byId('tex-input-row');
   const gutter = byId('tex-gutter');
+  const stack = byId('tex-editor-stack');
+  const highlight = byId('tex-highlight');
   const input = byId('tex-source');
+  const suggest = byId('tex-suggest');
   const status = byId('tex-status');
   const diagnostics = byId('tex-diagnostics');
   const experience = byId('tex-experience');
@@ -97,8 +102,17 @@ export function createTexEditor({ onViewChange, onCommit, onRefresh, announce })
   let reloading = false;
   let conflict = false;
   let candidate = null;
-  let lineCount = 1;
   let open = false;
+  let paneOpen = false;
+  let layoutToken = 0;
+  let splitPercent = 48;
+  let activePointerId = null;
+  let compilerDiagnostics = [];
+  let lintDiagnostics = [];
+  let suggestState = null;
+  let lintTimer = null;
+  let cachedCharWidth = 0;
+  let cachedFont = '';
 
   const storageKey = (key) => `viewerTexBuffer:${key}`;
   const activeBuffer = () => context?.active ? buffers.get(context.bufferKey) : null;
@@ -141,29 +155,317 @@ export function createTexEditor({ onViewChange, onCommit, onRefresh, announce })
     }
   }
 
-  function updateLines() {
-    const count = input.value.split('\n').length;
-    if (lineCount !== count) {
-      gutter.textContent = Array.from({ length: count }, (_, index) => index + 1).join('\n');
-      lineCount = count;
-    }
+  function syncScroll() {
     gutter.scrollTop = input.scrollTop;
+    highlight.scrollTop = input.scrollTop;
+    highlight.scrollLeft = input.scrollLeft;
   }
 
-  function paint() {
+  function buildLineSeverities() {
+    const severities = new Map();
+    for (const entry of lintDiagnostics) {
+      if (Number.isSafeInteger(entry?.line) && entry.line > 0) {
+        const next = entry.severity === 'error' ? 'error' : 'warning';
+        if (severities.get(entry.line) !== 'error') {
+          severities.set(entry.line, next);
+        }
+      }
+    }
+    for (const entry of compilerDiagnostics) {
+      if (Number.isSafeInteger(entry?.line) && entry.line > 0) {
+        const next = entry.severity === 'warning' ? 'warning' : 'error';
+        if (severities.get(entry.line) !== 'error' || next === 'error') {
+          severities.set(entry.line, next);
+        }
+      }
+    }
+    return severities;
+  }
+
+  function renderHighlights() {
+    if (row.hidden) {
+      highlight.textContent = '';
+      gutter.textContent = '1';
+      return;
+    }
+    const lineSeverities = buildLineSeverities();
+    highlight.innerHTML = highlightTexLines(input.value, lineSeverities);
+
+    const count = input.value.split('\n').length;
+    const gutterLines = [];
+    for (let line = 1; line <= count; line += 1) {
+      const severity = lineSeverities.get(line);
+      const attr = severity ? ` data-severity="${severity}"` : '';
+      gutterLines.push(`<span class="tex-gutter-line"${attr}>${line}</span>`);
+    }
+    gutter.innerHTML = gutterLines.join('\n');
+    syncScroll();
+  }
+
+  function renderDiagnosticsList() {
+    diagnostics.replaceChildren();
+    const combined = [];
+    const seen = new Set();
+    for (const entry of compilerDiagnostics) {
+      if (typeof entry?.message !== 'string') continue;
+      const severity = entry.severity === 'warning' ? 'warning' : 'error';
+      const key = `${entry.line || 0}:${severity}:${entry.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push({ ...entry, severity });
+    }
+    for (const entry of lintDiagnostics) {
+      if (typeof entry?.message !== 'string') continue;
+      const severity = entry.severity === 'error' ? 'error' : 'warning';
+      const key = `${entry.line || 0}:${severity}:${entry.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push({ ...entry, severity });
+    }
+
+    for (const diagnostic of combined.slice(0, 12)) {
+      const item = document.createElement('li');
+      item.dataset.severity = diagnostic.severity;
+      if (Number.isSafeInteger(diagnostic.line) && diagnostic.line > 0) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = `Line ${diagnostic.line} · ${diagnostic.message}`;
+        button.addEventListener('click', () => {
+          const lines = input.value.split('\n');
+          const index = Math.min(diagnostic.line, lines.length) - 1;
+          const lineStart = lines.slice(0, index).reduce((total, line) => total + line.length + 1, 0);
+          const colOffset = Number.isSafeInteger(diagnostic.column) && diagnostic.column > 0
+            ? Math.min(diagnostic.column - 1, lines[index].length)
+            : 0;
+          input.focus();
+          if (colOffset > 0) {
+            input.setSelectionRange(lineStart + colOffset, lineStart + lines[index].length);
+          } else {
+            input.setSelectionRange(lineStart, lineStart + lines[index].length);
+          }
+          input.scrollTop = Math.max(0, index * parseFloat(getComputedStyle(input).lineHeight) - 32);
+          syncScroll();
+        });
+        item.append(button);
+      } else {
+        item.textContent = diagnostic.message;
+      }
+      diagnostics.append(item);
+    }
+    diagnostics.hidden = !diagnostics.childElementCount;
+  }
+
+  function refreshLintAndHighlight() {
+    clearTimeout(lintTimer);
+    lintTimer = null;
+    lintDiagnostics = row.hidden ? [] : lintTexSource(input.value);
+    renderHighlights();
+    renderDiagnosticsList();
+  }
+
+  function scheduleLint() {
+    renderHighlights();
+    clearTimeout(lintTimer);
+    lintTimer = setTimeout(() => {
+      lintTimer = null;
+      refreshLintAndHighlight();
+    }, 100);
+  }
+
+  function getCharWidth() {
+    const style = getComputedStyle(input);
+    const fontKey = style.font || `${style.fontSize} ${style.fontFamily}`;
+    if (cachedCharWidth && cachedFont === fontKey) return cachedCharWidth;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.font = fontKey;
+      const measured = ctx.measureText('M').width;
+      if (measured > 0) {
+        cachedCharWidth = measured;
+        cachedFont = fontKey;
+        return cachedCharWidth;
+      }
+    }
+    return 7.2;
+  }
+
+  function hideSuggestions() {
+    suggestState = null;
+    suggest.hidden = true;
+    suggest.replaceChildren();
+    input.removeAttribute('aria-activedescendant');
+  }
+
+  function positionSuggestions(caretIndex) {
+    const before = input.value.slice(0, caretIndex);
+    const linesBefore = before.split('\n');
+    const lineIndex = linesBefore.length - 1;
+    const rawColText = linesBefore[lineIndex];
+    let expandedCol = 0;
+    for (const ch of rawColText) {
+      expandedCol += ch === '\t' ? 2 - (expandedCol % 2) : 1;
+    }
+
+    const style = getComputedStyle(input);
+    const paddingTop = parseFloat(style.paddingTop) || 9;
+    const paddingLeft = parseFloat(style.paddingLeft) || 10;
+    const parsedLineHeight = parseFloat(style.lineHeight);
+    const lineHeight = Number.isFinite(parsedLineHeight) ? parsedLineHeight : (parseFloat(style.fontSize) || 12) * 1.55;
+    const charWidth = getCharWidth();
+
+    const caretBottom = paddingTop + (lineIndex + 1) * lineHeight - input.scrollTop;
+    const caretX = paddingLeft + expandedCol * charWidth - input.scrollLeft;
+
+    const popupWidth = suggest.offsetWidth || 240;
+    const popupHeight = suggest.offsetHeight || 180;
+    const maxLeft = Math.max(4, stack.clientWidth - popupWidth - 4);
+    const left = Math.min(maxLeft, Math.max(4, Math.round(caretX)));
+
+    let top = Math.round(caretBottom + 2);
+    if (top + popupHeight > stack.clientHeight - 4) {
+      const aboveTop = Math.round(caretBottom - lineHeight - popupHeight - 2);
+      if (aboveTop >= 4) {
+        top = aboveTop;
+      } else {
+        top = Math.max(4, stack.clientHeight - popupHeight - 4);
+      }
+    }
+
+    suggest.style.left = `${left}px`;
+    suggest.style.top = `${Math.max(4, top)}px`;
+  }
+
+  function renderSuggestOptions() {
+    if (!suggestState) return;
+    suggest.replaceChildren();
+    suggestState.items.forEach((item, index) => {
+      const li = document.createElement('li');
+      li.className = 'tex-suggest-item';
+      li.id = `tex-suggest-opt-${index}`;
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(index === suggestState.activeIndex));
+      li.dataset.index = String(index);
+
+      const label = document.createElement('span');
+      label.className = 'tex-suggest-label';
+      label.textContent = item.label;
+
+      const detail = document.createElement('span');
+      detail.className = 'tex-suggest-detail';
+      detail.textContent = item.detail;
+
+      li.append(label, detail);
+      suggest.append(li);
+    });
+
+    const activeId = `tex-suggest-opt-${suggestState.activeIndex}`;
+    input.setAttribute('aria-activedescendant', activeId);
+    const activeEl = suggest.children[suggestState.activeIndex];
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function updateSuggestions({ explicit = false } = {}) {
+    if (input.readOnly || pane.hidden || row.hidden || input.selectionStart !== input.selectionEnd) {
+      hideSuggestions();
+      return;
+    }
+    const result = getTexSuggestions(input.value, input.selectionStart, { explicit });
+    if (!result || result.items.length === 0) {
+      hideSuggestions();
+      return;
+    }
+    suggestState = { ...result, activeIndex: 0 };
+    suggest.hidden = false;
+    renderSuggestOptions();
+    positionSuggestions(input.selectionStart);
+  }
+
+  function applySuggestion(index) {
+    const current = suggestState;
+    const item = current?.items?.[index];
+    if (!current || !item || input.readOnly) {
+      hideSuggestions();
+      return;
+    }
+    input.focus();
+    input.setRangeText(item.insertText, current.replaceStart, current.replaceEnd, 'end');
+    const nextPos = current.replaceStart + item.cursorOffset;
+    input.setSelectionRange(nextPos, nextPos);
+    hideSuggestions();
+    updateBuffer();
+    refreshLintAndHighlight();
+  }
+
+  async function waitForTransitions(el, maxMs = 240) {
+    if (!el || typeof el.getAnimations !== 'function') return;
+    const animations = el.getAnimations();
+    if (!animations.length) return;
+    await Promise.race([
+      Promise.allSettled(animations.map((animation) => animation.finished)),
+      new Promise((resolve) => setTimeout(resolve, maxMs)),
+    ]);
+  }
+
+  function applySplit(nextPercent) {
+    splitPercent = Math.min(72, Math.max(28, Math.round(nextPercent)));
+    main.style.setProperty('--tex-split', `${splitPercent}fr`);
+    main.style.setProperty('--pdf-split', `${100 - splitPercent}fr`);
+    splitter?.setAttribute('aria-valuenow', String(splitPercent));
+  }
+
+  async function setOpenState(nextOpen, { animate = true } = {}) {
+    open = Boolean(nextOpen);
+    const token = ++layoutToken;
+    const available = Boolean(context);
+    toggle.setAttribute('aria-checked', String(open && available));
+
+    if (open && available) {
+      if (animate && onLayoutChange) {
+        await onLayoutChange(true);
+      }
+      if (token !== layoutToken || !open || !context) return;
+      paneOpen = true;
+      paint();
+      onViewChange();
+      if (source || activeBuffer()) input.focus();
+      if (!source) void load({ focus: true });
+      return;
+    }
+
+    paneOpen = false;
+    paint();
+    onViewChange({ redraw: false });
+    if (animate) {
+      await waitForTransitions(pane, 240);
+    }
+    if (token !== layoutToken) return;
+    if (onLayoutChange) {
+      await onLayoutChange(false);
+    }
+  }
+
+  function paint({ deferLint = false } = {}) {
     const dirty = activeBuffer();
     const available = Boolean(context);
+    const shown = paneOpen && available;
     toggle.hidden = !available;
-    pane.hidden = !open || !available;
-    toggle.setAttribute('aria-expanded', String(!pane.hidden));
-    main.toggleAttribute('data-tex-open', !pane.hidden);
+    toggle.setAttribute('aria-checked', String(open && available));
+    pane.hidden = !shown;
+    if (splitter) splitter.hidden = !shown;
+    main.toggleAttribute('data-tex-open', shown);
     row.hidden = !source && !dirty;
     const value = dirty?.latex ?? source?.latex ?? '';
     if (input.value !== value) input.value = value;
-    updateLines();
 
     const editable = canEdit();
     input.readOnly = !editable || saving || reloading;
+    if (input.readOnly || pane.hidden || row.hidden) {
+      hideSuggestions();
+    }
+    if (!deferLint) {
+      refreshLintAndHighlight();
+    }
     const versionLabel = dirty && isStale() ? dirty.version : context?.version;
     version.textContent = versionLabel ? `v${versionLabel}${editable ? dirty ? ' · Unsaved' : '' : ' · Read only'}` : '';
     version.hidden = !version.textContent;
@@ -192,29 +494,9 @@ export function createTexEditor({ onViewChange, onCommit, onRefresh, announce })
   }
 
   function setDiagnostics(entries = []) {
-    diagnostics.replaceChildren();
-    for (const diagnostic of (Array.isArray(entries) ? entries.slice(0, 12) : [])) {
-      if (typeof diagnostic?.message !== 'string') continue;
-      const item = document.createElement('li');
-      if (Number.isSafeInteger(diagnostic.line) && diagnostic.line > 0) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = `Line ${diagnostic.line} · ${diagnostic.message}`;
-        button.addEventListener('click', () => {
-          const lines = input.value.split('\n');
-          const index = Math.min(diagnostic.line, lines.length) - 1;
-          const start = lines.slice(0, index).reduce((total, line) => total + line.length + 1, 0);
-          input.focus();
-          input.setSelectionRange(start, start + lines[index].length);
-          input.scrollTop = index * parseFloat(getComputedStyle(input).lineHeight);
-        });
-        item.append(button);
-      } else {
-        item.textContent = diagnostic.message;
-      }
-      diagnostics.append(item);
-    }
-    diagnostics.hidden = !diagnostics.childElementCount;
+    compilerDiagnostics = Array.isArray(entries) ? entries.slice(0, 12) : [];
+    renderHighlights();
+    renderDiagnosticsList();
   }
 
   async function load({ focus = false } = {}) {
@@ -276,12 +558,21 @@ export function createTexEditor({ onViewChange, onCommit, onRefresh, announce })
     source = null;
     conflict = false;
     context = next;
+    clearTimeout(lintTimer);
+    lintTimer = null;
+    compilerDiagnostics = [];
+    lintDiagnostics = [];
+    hideSuggestions();
     setCandidate(null);
     setStatus();
     setDiagnostics();
-    paint();
+    if (!next && (open || paneOpen)) {
+      void setOpenState(false, { animate: false });
+    } else {
+      paint();
+    }
     if (next) void hydrate(next.bufferKey).then(() => { if (context?.key === next.key) paint(); });
-    if (open) void load();
+    if (open && paneOpen) void load();
   }
 
   function updateBuffer() {
@@ -294,9 +585,10 @@ export function createTexEditor({ onViewChange, onCommit, onRefresh, announce })
     renderRequest?.abort();
     renderRequest = null;
     void store(context.bufferKey, buffer);
+    compilerDiagnostics = [];
     setStatus(dirty ? 'Unsaved TeX changes.' : '');
-    setDiagnostics();
-    paint();
+    paint({ deferLint: true });
+    scheduleLint();
     onViewChange({ redraw: false });
   }
 
@@ -392,15 +684,112 @@ export function createTexEditor({ onViewChange, onCommit, onRefresh, announce })
   }
 
   toggle.addEventListener('click', () => {
-    open = pane.hidden;
-    paint();
-    onViewChange();
-    if (!open) return;
-    if (source || activeBuffer()) input.focus();
-    if (!source) void load({ focus: true });
+    void setOpenState(!open, { animate: true });
   });
-  input.addEventListener('input', updateBuffer);
-  input.addEventListener('scroll', () => { gutter.scrollTop = input.scrollTop; });
+
+  if (splitter) {
+    const stopResize = (event) => {
+      if (activePointerId === null || (event?.pointerId !== undefined && event.pointerId !== activePointerId)) return;
+      if (splitter.hasPointerCapture?.(activePointerId)) {
+        splitter.releasePointerCapture(activePointerId);
+      }
+      activePointerId = null;
+      main.removeAttribute('data-resizing');
+    };
+
+    splitter.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || splitter.hidden) return;
+      event.preventDefault();
+      activePointerId = event.pointerId;
+      splitter.setPointerCapture?.(event.pointerId);
+      main.setAttribute('data-resizing', '');
+    });
+
+    splitter.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== activePointerId) return;
+      const rect = main.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((event.clientX - rect.left) / rect.width) * 100;
+      applySplit(pct);
+    });
+
+    splitter.addEventListener('pointerup', stopResize);
+    splitter.addEventListener('pointercancel', stopResize);
+
+    splitter.addEventListener('dblclick', () => {
+      applySplit(48);
+    });
+
+    splitter.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        applySplit(splitPercent - 4);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        applySplit(splitPercent + 4);
+      } else if (event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        applySplit(48);
+      }
+    });
+  }
+  input.addEventListener('input', () => {
+    updateBuffer();
+    updateSuggestions();
+  });
+  input.addEventListener('scroll', () => {
+    syncScroll();
+    hideSuggestions();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Space') {
+      event.preventDefault();
+      updateSuggestions({ explicit: true });
+      return;
+    }
+    if (!suggestState) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      suggestState.activeIndex = (suggestState.activeIndex + 1) % suggestState.items.length;
+      renderSuggestOptions();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      suggestState.activeIndex = (suggestState.activeIndex - 1 + suggestState.items.length) % suggestState.items.length;
+      renderSuggestOptions();
+    } else if ((event.key === 'Tab' || event.key === 'Enter') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      applySuggestion(suggestState.activeIndex);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      hideSuggestions();
+    }
+  });
+  input.addEventListener('keyup', (event) => {
+    if (!suggestState || ['ArrowDown', 'ArrowUp', 'Tab', 'Enter', 'Escape'].includes(event.key)) return;
+    if (input.selectionStart !== input.selectionEnd ||
+        input.selectionStart < suggestState.replaceStart ||
+        input.selectionStart > suggestState.replaceEnd) {
+      hideSuggestions();
+    }
+  });
+  input.addEventListener('click', () => {
+    if (!suggestState) return;
+    if (input.selectionStart !== input.selectionEnd ||
+        input.selectionStart < suggestState.replaceStart ||
+        input.selectionStart > suggestState.replaceEnd) {
+      hideSuggestions();
+    }
+  });
+  input.addEventListener('blur', hideSuggestions);
+  suggest.addEventListener('mousedown', (event) => {
+    const option = event.target.closest?.('.tex-suggest-item');
+    if (!option) return;
+    event.preventDefault();
+    const index = Number(option.dataset.index);
+    if (Number.isInteger(index)) applySuggestion(index);
+  });
   disableExperience.addEventListener('change', updateBuffer);
   copy.addEventListener('click', async () => {
     try {
