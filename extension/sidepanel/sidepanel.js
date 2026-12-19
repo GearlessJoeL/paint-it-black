@@ -18,6 +18,7 @@ import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifa
 import { wireResumeLibrary } from './resume-library.js';
 import { displayUrlHost, safeHttpUrl } from './resume-positions.js';
 import { describeBackendRoute, inferencePolicyFor, modelEndpointOrigin } from '../shared/backend-route.js';
+import { resolveJobIdentity, sameJobPosting } from '../shared/job-identity.js';
 import {
   CUSTOM_CAREERS_ORIGINS_KEY, allowCustomCareersSite, customCareersSite,
   customCareersSiteAllowed, jobBoardPattern, removeCustomCareersSite, wireJobBoardPermission,
@@ -1793,8 +1794,6 @@ async function applyDraftResult(donePayload, baseUrl, {
   if (donePayload.jobTitle) {
     els.jobTitleInput.value = donePayload.jobTitle;
   }
-  state.companyManual = false;
-  state.jobTitleManual = false;
   updateJobDisplay();
   renderActiveDraftStrip();
 
@@ -3061,7 +3060,10 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       });
       renderChatThread();
       await persistActiveSession();
-      if (versionConflict) {
+      if (err.code === 'JOB_IDENTITY_UNCLEAR') {
+        setJobEditorOpen(true);
+        (els.companyInput.value.trim() ? els.jobTitleInput : els.companyInput).focus();
+      } else if (versionConflict) {
         state.activeAbortController = null;
         await refreshActiveResume();
       } else if (err.code === 'AUTH_REQUIRED') {
@@ -3315,7 +3317,7 @@ async function handleDeletedResume(item) {
 
 const CAPTURE_SOURCE_LABELS = {
   ashby: 'Ashby', greenhouse: 'Greenhouse', lever: 'Lever', linkedin: 'LinkedIn',
-  workday: 'Workday', indeed: 'Indeed', 'json-ld': 'Structured posting', selection: 'Highlighted text',
+  workday: 'Workday', indeed: 'Indeed', 'json-ld': 'Structured posting', 'job-details': 'Job details', selection: 'Highlighted text',
 };
 function jobPageOrigin(value) {
   try {
@@ -3398,31 +3400,50 @@ async function getActiveTab() {
   return tab;
 }
 
-function sourcePostingKey({ company, jobTitle } = {}) {
-  return company && jobTitle ? JSON.stringify([company.trim().toLowerCase(), jobTitle.trim().toLowerCase()]) : '';
+function previousPosting(key) {
+  if (!key) return null;
+  try {
+    const [companyName, jobTitle] = JSON.parse(key);
+    return { companyName, jobTitle };
+  } catch {
+    return null;
+  }
 }
 
-async function captureDigest({ company, jobTitle, jobDescription }) {
-  const source = JSON.stringify([company, jobTitle, jobDescription]);
+function postingIdentity(extracted, tab) {
+  return resolveJobIdentity({
+    companyName: extracted.company,
+    jobTitle: extracted.jobTitle,
+    jobDescription: extracted.jobDescription,
+    pageTitle: extracted.pageTitle || tab.title,
+  });
+}
+
+async function captureDigest({ companyName, jobTitle }, jobDescription) {
+  const source = JSON.stringify([companyName, jobTitle, jobDescription]);
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function showJobSession(extracted, tab, { isCurrent }) {
   const jobUrl = normalizeJobUrl(extracted.url || tab.url);
-  const sourceKey = sourcePostingKey(extracted);
+  const posting = postingIdentity(extracted, tab);
+  const { companyName, jobTitle } = posting;
+  const sourceKey = companyName || jobTitle ? JSON.stringify([companyName, jobTitle]) : '';
   const [stored, digest] = await Promise.all([
     readJobSession(jobUrl).catch(() => null),
-    captureDigest(extracted),
+    captureDigest(posting, extracted.jobDescription),
   ]);
   if (!isCurrent()) return false;
-  const changedPosting = sourceKey && state.capturedSourceKey && sourceKey !== state.capturedSourceKey;
-  const sameSession = jobUrl === state.jobSessionUrl && !changedPosting && state.archiveTabId == null;
-  const sameStoredPosting = !sourceKey || !stored?.capturedSourceKey || sourceKey === stored.capturedSourceKey;
+  const current = { ...posting, jobDescription: extracted.jobDescription };
+  const matches = (session, jobDescription) => session?.confirmedCaptureDigest === digest ||
+    sameJobPosting(current, { ...previousPosting(session?.capturedSourceKey), jobDescription });
+  const sameSession = jobUrl === state.jobSessionUrl && state.archiveTabId == null && matches(state, els.jdTextarea.value);
+  const sameStoredPosting = stored && matches(stored, stored.jobDescription);
   const selected = extracted.extractorSource === 'selection';
   const confirmedDigest = sameSession ? state.confirmedCaptureDigest : sameStoredPosting && stored?.confirmedCaptureDigest;
   const uncertain = !selected && confirmedDigest !== digest && (
-    !extracted.isJobPage || !extracted.company || !extracted.jobTitle || !CAPTURE_SOURCE_LABELS[extracted.extractorSource]
+    !extracted.isJobPage || !companyName || !jobTitle || !CAPTURE_SOURCE_LABELS[extracted.extractorSource]
   );
   const pageFields = {
     sourceUrl: safeHttpUrl(jobUrl),
@@ -3431,8 +3452,8 @@ async function showJobSession(extracted, tab, { isCurrent }) {
   };
   if (sameSession) {
     Object.assign(state, pageFields);
-    if (!state.companyManual && !state.lastResult && extracted.company) els.companyInput.value = extracted.company;
-    if (!state.jobTitleManual && !state.lastResult && extracted.jobTitle) els.jobTitleInput.value = extracted.jobTitle;
+    if (!state.companyManual && !state.lastResult) els.companyInput.value = companyName;
+    if (!state.jobTitleManual && !state.lastResult) els.jobTitleInput.value = jobTitle;
     if (selected || (!state.jobDescriptionManual && extracted.jobDescription)) els.jdTextarea.value = extracted.jobDescription;
     if (selected) state.jobDescriptionManual = true;
   } else {
@@ -3440,8 +3461,8 @@ async function showJobSession(extracted, tab, { isCurrent }) {
     await replaceEditorSession({
       ...resume,
       ...pageFields,
-      company: resume?.companyManual || resume?.lastResult ? resume.company : extracted.company,
-      jobTitle: resume?.jobTitleManual || resume?.lastResult ? resume.jobTitle : extracted.jobTitle,
+      company: resume?.companyManual || resume?.lastResult ? resume.company : companyName,
+      jobTitle: resume?.jobTitleManual || resume?.lastResult ? resume.jobTitle : jobTitle,
       jobDescription: !selected && resume?.jobDescriptionManual ? resume.jobDescription : extracted.jobDescription,
       jobDescriptionManual: selected || Boolean(resume?.jobDescriptionManual),
       sessionUrl: jobUrl,
@@ -3585,7 +3606,8 @@ async function validateActiveJobCapture({ generate = false } = {}) {
       ? await capturePageIdentity(active.id, capture.documentId)
       : await extractTabFields(active.id);
     if (state.capture !== capture || !current || current.documentId !== capture.documentId ||
-        normalizeJobUrl(current.url) !== capture.url || (!capture.selected && await captureDigest(current) !== capture.digest)) {
+        normalizeJobUrl(current.url) !== capture.url || (!capture.selected &&
+          await captureDigest(postingIdentity(current, active), current.jobDescription) !== capture.digest)) {
       if (state.capture === capture) scheduleAutoPageCheck(active.id, { allowRetry: true });
       return false;
     }
@@ -3710,6 +3732,15 @@ function wireEvents() {
   });
   els.jdTextarea.addEventListener('input', () => {
     state.jobDescriptionManual = true;
+    if (!state.lastResult) {
+      const posting = resolveJobIdentity({
+        ...previousPosting(state.capturedSourceKey),
+        pageTitle: state.pageTitle,
+        jobDescription: els.jdTextarea.value,
+      });
+      if (!state.companyManual) els.companyInput.value = posting.companyName;
+      if (!state.jobTitleManual) els.jobTitleInput.value = posting.jobTitle;
+    }
     updateJobDisplay();
     setBusy(Boolean(state.activeAbortController));
     void persistActiveSession();

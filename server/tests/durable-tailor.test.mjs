@@ -29,9 +29,22 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
   await fs.copyFile(SAMPLE_TEX, path.join(root, 'resume.tex'));
   const registry = new AgentRegistry();
   let providerCalls = 0;
-  registry.register({ id: 'api', label: 'Fixture', async runUnifiedTurn({ prompt }) {
+  registry.register({ id: 'api', label: 'Fixture', async runUnifiedTurn({ prompt, schema }) {
     providerCalls += 1;
     const { revision, targets } = JSON.parse(prompt.split('Editable targets and candidate sources:\n')[1]);
+    if (prompt.includes('Unverified company: 742198')) {
+      assert.match(prompt, /Verify the proposed resume title/);
+      assert.match(prompt, /Unverified job title: Assistant/);
+      assert.match(prompt, /Unverified browser page title: Beacon Entry Level Software Engineer - 742198 - Northstar/);
+      assert.match(prompt, /Maintain the event streaming platform/);
+      assert.ok(schema.required.includes('jobIdentityEvidence'));
+      assert.deepEqual(schema.properties.jobIdentityEvidence.required, ['companyName', 'jobTitle']);
+      return { data: {
+        companyName: 'Northstar', jobTitle: 'Beacon Entry Level Software Engineer',
+        jobIdentityEvidence: { companyName: 'Northstar', jobTitle: 'Beacon Entry Level Software Engineer' },
+        baseRevision: revision, operations: [],
+      } };
+    }
     const list = targets.find(({ bulletIds }) => bulletIds?.length > 2);
     const other = targets.find((target) => target.operation === 'rewrite_bullet' && !list.bulletIds.includes(target.id));
     const lowRelevance = targets.find(({ text }) => text.startsWith('Uses station checklists'));
@@ -115,6 +128,31 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
   assert.notEqual(separate.resumeId, original.resumeId);
   const fromJob = await finish('/api/tailor', { ...posting, runId: 'fixture-same-job' });
   assert.equal(fromJob.find(([name]) => name === 'candidate')?.[1].candidate.resumeId, original.resumeId, JSON.stringify(fromJob));
+
+  // A different job at the same URL must not inherit the previous draft's name or pending review.
+  const previousCalls = providerCalls;
+  const corrected = await finish('/api/tailor', {
+    ...posting, runId: 'fixture-updated-posting', companyName: '742198', jobTitle: 'Assistant',
+    pageTitle: 'Beacon Entry Level Software Engineer - 742198 - Northstar',
+    jobDescription: 'Maintain the event streaming platform and implement code reviews.',
+  });
+  const draft = corrected.find(([name]) => name === 'done')?.[1];
+  assert.ok(draft, JSON.stringify(corrected));
+  assert.equal(providerCalls, previousCalls + 1);
+  assert.notEqual(draft.resumeId, original.resumeId);
+  assert.equal(draft.companyName, 'Northstar');
+  assert.equal(draft.jobTitle, 'Beacon Entry Level Software Engineer');
+  assert.equal(draft.folderSlug, 'northstar-beacon-entry-level-software-engineer');
+  assert.equal(draft.pdfFilename, 'resume-' + draft.folderSlug + '.pdf');
+  assert.equal((await fs.readFile(draft.jobMdPath, 'utf8')).split('\n')[0], '# Northstar — Beacon Entry Level Software Engineer');
+  const saved = JSON.parse(await fs.readFile(path.join(draft.wslDir, 'metadata.json'), 'utf8'));
+  assert.deepEqual([saved.companyName, saved.jobTitle, saved.pdfFilename], [draft.companyName, draft.jobTitle, draft.pdfFilename]);
+  assert.equal(Object.hasOwn(saved, 'jobIdentityEvidence'), false);
+
+  const missing = await finish('/api/tailor', { ...posting, runId: 'fixture-unverified',
+    jobDescription: 'The team will work on community events and logistics.' });
+  assert.equal(missing.find(([name]) => name === 'error')?.[1].code, 'JOB_IDENTITY_UNCLEAR', JSON.stringify(missing));
+  assert.ok(!missing.some(([name]) => name === 'done'));
 });
 
 test('a detached run is independently cancellable and cancellation survives restart', async (t) => {

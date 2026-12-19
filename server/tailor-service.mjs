@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
+import { resolveJobIdentity } from '../extension/shared/job-identity.js';
 import { requestBackendSettings, runPrivateResumeModel } from './agents/private-run.mjs';
 import { ExperienceLibrary, ExperienceLibraryError, plainExperienceText } from './experience-library.mjs';
 import { experienceProvenance, matchesSavedExperience, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
@@ -26,6 +27,7 @@ import {
   UNIFIED_OUTPUT_SCHEMA,
   buildChatPrompt,
   buildFeedbackPrompt,
+  buildJobIdentityPrompt,
   buildJobMarkdown,
   buildRepairPrompt,
   buildStructuredChatPrompt,
@@ -190,14 +192,23 @@ function resumePageOverflow(summary, pageTarget = 1) {
 
 const STRUCTURED_GENERATION_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['companyName', 'jobTitle', 'baseRevision', 'operations', 'matchedKeywords', 'missingKeywords'],
+  required: ['companyName', 'jobTitle', 'jobIdentityEvidence', 'baseRevision', 'operations', 'matchedKeywords', 'missingKeywords'],
   properties: {
     companyName: { type: 'string' }, jobTitle: { type: 'string' }, baseRevision: { type: 'string' },
+    jobIdentityEvidence: TAILOR_OUTPUT_SCHEMA.properties.jobIdentityEvidence,
     operations: STRUCTURED_CHAT_OUTPUT_SCHEMA.properties.operations,
     matchedKeywords: { type: 'array', items: { type: 'string' } },
     missingKeywords: { type: 'array', items: { type: 'string' } },
   },
 };
+
+function requireJobIdentity({ companyName, jobTitle }) {
+  const missing = [!companyName && 'company', !jobTitle && 'job title'].filter(Boolean).join(' and ');
+  if (missing) {
+    throw reviewError(`I couldn’t verify the ${missing} for this résumé. Enter the ${missing} in Edit job details and try again.`,
+      'JOB_IDENTITY_UNCLEAR', 422);
+  }
+}
 
 function noteExperience(payload, experience) {
   if (!experience) return;
@@ -673,7 +684,8 @@ export class TailorService {
       'Use delete_bullet with empty text to omit a low-relevance bullet within a role. Keep at least one bullet and preserve linked and job-relevant evidence. Return no operations when no sound edit helps.',
       'Use plain text with optional **bold**. Every substantive claim needs an exact candidate-source quote and exact claim span. Preserve contribution, attribution, scope, technologies, and numbers. Do not derive new metrics.',
       ...(fitting ? ['This revision overflows. Shorten or omit eligible text only. Preserve all required and explicitly requested facts.'] : []),
-      `Job hints: ${companyName || ''} · ${jobTitle || ''}`,
+      buildJobIdentityPrompt({ companyName, jobTitle, companyManual: input.companyManual,
+        jobTitleManual: input.jobTitleManual, pageTitle: input.pageTitle }),
       `Job description (requirements only):\n${jobDescription.slice(0, 12000)}`,
       ...(skillDoc ? [`Writing preferences (style only):\n${skillDoc.slice(0, 2400)}`] : []),
       `Current user request: ${userMessage || ''}`,
@@ -684,7 +696,9 @@ export class TailorService {
     const data = result.data || {};
     const offeredIds = new Set(context.targets.map(({ id }) => id));
     const targets = new Map(prepared.document.targets.filter(({ id }) => offeredIds.has(id)).map((target) => [target.id, target]));
-    const requirements = { companyName: companyName || data.companyName, jobDescription };
+    // A revision or layout retry stays bound to the original archive.
+    const jobIdentity = revisionId === 0 ? resolveJobIdentity(input, data) : { companyName, jobTitle };
+    const requirements = { companyName: jobIdentity.companyName, jobDescription };
     const protectedSlots = protectedJobEvidence(baseTex, requirements);
     const sourceSlots = extractLatexSlots(baseTex).slots;
     const normalizeTargetText = (text) => plainExperienceText(text).replace(/\s+/g, ' ').trim();
@@ -722,7 +736,7 @@ export class TailorService {
     const plan = selected.length ? resolveStructuredEdit({ tex: baseTex, revisionId, prepared,
       payload: { ...data, operations: selected }, privacy, confirmed: true }) : null;
     const descriptions = { reorder_bullets: 'Reordered bullets in', delete_bullet: 'Removed a bullet from' };
-    return { ...result, latex: plan?.latex || baseTex, data: {
+    return { ...result, jobIdentity, latex: plan?.latex || baseTex, data: {
       ...data, changeSummary: plan?.outcomes.filter(({ status }) => status === 'applied')
         .map(({ operation, target }) => `${descriptions[operation] || 'Updated'} ${target}.`) || [],
       ...(plan?.outcomes && { editOutcomes: plan.outcomes }),
@@ -1066,7 +1080,7 @@ export class TailorService {
 
     const masterFilename = selectMasterResume({
       requestedMaster: input.masterResume || this.config.resumeMasterFilename || 'auto',
-      jobTitle: input.jobTitle || '',
+      jobTitle: resolveJobIdentity(input).jobTitle,
       jobDescription,
       availableMasters,
     });
@@ -1103,7 +1117,6 @@ export class TailorService {
       companyManual: Boolean(input.companyManual),
       jobTitleManual: Boolean(input.jobTitleManual),
       pageTitle: input.pageTitle || '',
-      sourceUrl: input.sourceUrl || '',
       userPrompt: input.userPrompt || '',
       polishPasses,
       unified: typeof agent.runUnifiedTurn === 'function',
@@ -1135,19 +1148,9 @@ export class TailorService {
     });
 
     const payload = agentResult.data || {};
-    // Prefer AI-extracted canonical company & job title from the JD unless the user explicitly typed overrides
-    const companyName = String(
-      (input.companyManual && input.companyName) ||
-        payload.companyName ||
-        input.companyName ||
-        'Company',
-    ).trim();
-    const jobTitle = String(
-      (input.jobTitleManual && input.jobTitle) ||
-        payload.jobTitle ||
-        input.jobTitle ||
-        'Role',
-    ).trim();
+    const identity = agentResult.jobIdentity || resolveJobIdentity(input, payload);
+    requireJobIdentity(identity);
+    const { companyName, jobTitle } = identity;
     const tailoredLatex = authorizedEdit?.latex || agentResult.latex || this.#resolveOutputLatex(masterLatex, payload, {
       privacy, evidenceTex: masterLatex, jobDescription, companyName, preserveJobEvidence: true, userEvidence: input.userPrompt, emit, jobId,
     });
@@ -1427,7 +1430,7 @@ export class TailorService {
             jobDescription,
             companyHint: companyName,
             jobTitleHint: jobTitle,
-            sourceUrl: existingMeta.sourceUrl || '',
+            pageTitle: input.pageTitle || '',
             userPrompt: feedback,
             polishPasses,
             unified: typeof agent.runUnifiedTurn === 'function',
@@ -1737,6 +1740,7 @@ export class TailorService {
     const structuredPromptOptions = prepared && {
       context: prepared.context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription,
       companyName: companyHint, jobTitle: jobTitleHint, history: input.history, pageTarget,
+      companyManual: input.companyManual, jobTitleManual: input.jobTitleManual, pageTitle: input.pageTitle,
     };
     const stageChatCandidate = stageCandidate && hasDraft ? async (rendered, outcomes, changeSummary) => {
       if (await fs.readFile(masterPath, 'utf8').catch(() => null) !== masterSource) throw revisionConflict();
@@ -1769,7 +1773,6 @@ export class TailorService {
       companyManual: Boolean(input.companyManual),
       jobTitleManual: Boolean(input.jobTitleManual),
       pageTitle: input.pageTitle || '',
-      sourceUrl,
       history: input.history,
       userMessage,
       polishPasses,
@@ -1824,6 +1827,12 @@ export class TailorService {
         !/\b(?:regenerate|start (?:over|fresh)|from (?:the |my )?master)\b|重新生成|从母版/iu.test(userMessage)) {
       return emitChat('clarify', 'Which section should I edit in the current draft? Use Regenerate Fresh to rebuild from the master.');
     }
+    const identity = hasDraft
+      ? { companyName: existingMeta.companyName || companyHint, jobTitle: existingMeta.jobTitle || jobTitleHint }
+      : resolveJobIdentity(input, payload);
+    if (!hasDraft && jobDescription && (intent === 'generate' || intent === 'edit')) requireJobIdentity(identity);
+    const companyName = identity.companyName || 'Company';
+    const jobTitle = identity.jobTitle || 'Role';
     const buildOverflowMeta = async (plan) => {
       const workspace = await fs.realpath(resumeRepoDir).catch(() => path.resolve(resumeRepoDir));
       const basePlan = plan?.pending || plan;
@@ -1839,12 +1848,6 @@ export class TailorService {
         ...(entry.sourceQuote ? { sourceQuote: entry.sourceQuote } : {}),
         ...(entry.originalText ? { originalText: entry.originalText } : {}),
       }));
-      const pendingCompany = String(
-        (input.companyManual && input.companyName) || payload.companyName || companyHint || 'Company',
-      ).trim();
-      const pendingTitle = String(
-        (input.jobTitleManual && input.jobTitle) || payload.jobTitle || jobTitleHint || 'Role',
-      ).trim();
       const pendingOutcomes = (basePlan?.outcomes || []).map((item) =>
         item.status === 'applied' || item.status === 'needs_confirm'
           ? { ...item, status: 'needs_confirm', selected: true }
@@ -1865,8 +1868,8 @@ export class TailorService {
           approved: approvedList,
           outcomes: pendingOutcomes,
           userMessage,
-          companyName: pendingCompany,
-          jobTitle: pendingTitle,
+          companyName,
+          jobTitle,
           sourceUrl,
           jobDescription,
           prepared,
@@ -1936,12 +1939,6 @@ export class TailorService {
 
     const stageAndEmitPendingConfirm = async (pendingPlan, { precomputedReceipt = null } = {}) => {
       const workspace = await fs.realpath(resumeRepoDir).catch(() => path.resolve(resumeRepoDir));
-      const pendingCompany = String(
-        (input.companyManual && input.companyName) || payload.companyName || companyHint || 'Company',
-      ).trim();
-      const pendingTitle = String(
-        (input.jobTitleManual && input.jobTitle) || payload.jobTitle || jobTitleHint || 'Role',
-      ).trim();
 
       const capturePendingReceipt = (candidateLatex, repairedFlag) => this.#captureStagingReceipt({
         jobId,
@@ -1953,7 +1950,7 @@ export class TailorService {
         masterPath,
         masterLatex,
         previousExperience,
-        companyName: pendingCompany,
+        companyName,
         jobDescription,
         userMessage,
         privacy,
@@ -2033,8 +2030,8 @@ export class TailorService {
         approved: fittedPending.pending.approved,
         outcomes: fittedPending.pending.outcomes,
         userMessage,
-        companyName: pendingCompany,
-        jobTitle: pendingTitle,
+        companyName,
+        jobTitle,
         sourceUrl,
         jobDescription,
         prepared,
@@ -2080,22 +2077,10 @@ export class TailorService {
       throw new Error('The draft structure differs from the master. Use Regenerate Fresh to tailor from the master.');
     }
     const isFreshGenerate = intent === 'generate' || !hasDraft;
-    const companyName = String(
-      (input.companyManual && input.companyName) ||
-        payload.companyName ||
-        companyHint ||
-        'Company',
-    ).trim();
     const rawTex = editPlan?.latex || authorizedEdit?.latex || this.#resolveOutputLatex(baseTexForCompile, payload, {
       privacy, evidenceTex: masterLatex, jobDescription, companyName, preserveJobEvidence: intent === 'generate',
       userEvidence: userMessage, emit, jobId,
     });
-    const jobTitle = String(
-      (input.jobTitleManual && input.jobTitle) ||
-        payload.jobTitle ||
-        jobTitleHint ||
-        'Role',
-    ).trim();
 
     const names = buildOutputNames(companyName, jobTitle);
     const resolvedSlug = hasDraft && intent === 'edit' ? folderSlug : names.folderSlug;

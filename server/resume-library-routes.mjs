@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
+import { resolveJobIdentity, sameJobPosting } from '../extension/shared/job-identity.js';
 import { ResumeLibrary } from './resume-library.mjs';
 import { createResumeEditor, RESUME_EDITOR_ORIGIN } from './resume-editor.mjs';
 import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mjs';
@@ -524,21 +525,26 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
           !listMasterResumes(config.resumeRepoDir).some(({ filename }) => filename === config.resumeMasterFilename)) {
         fail(409, 'The active master is unavailable. Choose another resume.');
       }
+      const tailor = item ? await scopedService(workspace) : service;
+      let existing = options.durable && item?.kind === 'draft' ? await tailor.getTailoredDetails(item.folderSlug) : null;
       if (options.durable && pathname === '/api/tailor' && item?.kind !== 'draft' && body.sourceUrl) {
         const { items } = await library.list();
+        // A job board may replace the selected posting without changing the URL.
+        const posting = { ...resolveJobIdentity(body), jobDescription: body.jobDescription };
         const matches = items.filter((entry) => entry.kind === 'draft' && entry.canLoad && entry.sourceUrl === body.sourceUrl);
         for (const match of matches) {
           const candidate = await library.lookup(match.id);
           if (candidate?.workspace === workspace && (!item || candidate.masterFilename === item.masterFilename)) {
+            const details = await tailor.getTailoredDetails(candidate.folderSlug);
+            if (!sameJobPosting(posting, details)) continue;
             item = candidate;
+            existing = details;
             break;
           }
         }
       }
       const request = item ? { ...body, resumeId: item.id, masterResume: item.masterFilename,
         folderSlug: item.kind === 'draft' ? item.folderSlug : '' } : body;
-      const tailor = item ? await scopedService(workspace) : service;
-      const existing = options.durable && item?.kind === 'draft' ? await tailor.getTailoredDetails(item.folderSlug) : null;
       if (existing && options.durable && pathname !== '/api/chat') {
         const pending = await readCandidate(item, tailor, existing);
         if (pending && pending.id !== body.replacesCandidateId) {

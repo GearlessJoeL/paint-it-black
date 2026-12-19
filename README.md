@@ -95,6 +95,11 @@ to export it automatically. Allow automatic capture for common job boards or a
 specific careers site in Settings. On other tabs, invoke the toolbar, shortcut,
 or context menu again, or paste the job description.
 
+Before naming a new resume, the model checks the captured company and position
+against the job description and browser title. Use **Edit job details** to correct
+either field. Your edits take priority. If a field is still missing after analysis,
+the panel opens the editor so you can fill it in before saving.
+
 In chat, ask to rewrite a summary or bullet, add, delete, or reorder bullets, rewrite
 skills, or apply `**bold**` formatting. Before saving, the sidebar shows a
 review where you can edit wording inline, select changes, shorten bullets to fit,
@@ -120,8 +125,8 @@ To connect a local model server, choose **Local URL** in side panel **Settings**
 Enter the server URL, click **Load models**, choose a model, and use **Test connection**
 before saving.
 
-Drafts are archived on your computer. AI requests send the relevant resume content
-and job description to the backend you choose.
+Drafts are archived on your computer. AI requests send the relevant resume content,
+job description, company, position and available page title to the backend you choose.
 
 Open **Experience library** to review bullets from your master resume, including
 commented-out bullets, or add a casual note. You can also use **Save as experience**
