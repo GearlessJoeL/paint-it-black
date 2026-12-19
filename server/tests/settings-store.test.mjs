@@ -106,9 +106,16 @@ test('hosted preferences can be saved while a legacy Local URL remains active', 
   assert.equal(saved.apiProvider, 'local');
   assert.equal(saved.fastMode, false);
   assert.deepEqual(getLocalApiSettings(saved), {
-    apiProvider: 'local', apiKey: 'local-key', apiBaseUrl: 'http://127.0.0.1:1234/v1', customModel: 'legacy-local-model',
+    apiProvider: 'local', apiKey: '', apiBaseUrl: 'http://127.0.0.1:1234/v1', customModel: 'legacy-local-model',
   });
   assert.deepEqual(getHostedApiSettings(saved), { apiProvider: 'gemini', apiKey: 'hosted-key', apiBaseUrl: '', customModel: '' });
+});
+
+test('changing a provider endpoint origin clears a stored key while changing its path preserves it', async (t) => {
+  mockSettings(t, { agentId: 'api', apiProvider: 'openai', apiKey: 'current-key', apiBaseUrl: 'https://one.example.test/v1' });
+  assert.equal((await saveSettings({ apiBaseUrl: 'https://one.example.test/proxy/v1' })).apiKey, 'current-key');
+  assert.equal((await saveSettings({ apiBaseUrl: 'https://two.example.test/v1', apiKey: 'current-key' })).apiKey, '');
+  assert.equal((await saveSettings({ apiKey: 'new-destination-key' })).apiKey, 'new-destination-key');
 });
 
 test('switching to a different hosted provider never restores another connection’s credentials', async (t) => {

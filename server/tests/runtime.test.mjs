@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createCompanionAuth, PAIRING_NONCE_HEADER, PAIRING_PROOF_HEADER } from '../companion-auth.mjs';
 
 const projectDir = fileURLToPath(new URL('../../', import.meta.url));
 const runtimePath = path.join(projectDir, 'scripts', 'runtime.sh');
@@ -251,8 +252,12 @@ test('macOS setup persists a durable runtime and native messaging survives the t
   const scripts = path.join(project, 'scripts');
   await fs.mkdir(scripts, { recursive: true });
   await fs.mkdir(path.join(project, 'extension'));
-  for (const file of ['install-autostart.sh', 'start-server.sh', 'native-host.mjs', 'wsl-autostart.sh']) {
+  await fs.mkdir(path.join(project, 'server'));
+  for (const file of ['install-autostart.sh', 'start-server.sh', 'native-host.mjs', 'companion-pair.mjs', 'wsl-autostart.sh']) {
     await fs.copyFile(path.join(projectDir, 'scripts', file), path.join(scripts, file));
+  }
+  for (const file of ['companion-auth.mjs', 'config.mjs']) {
+    await fs.copyFile(path.join(projectDir, 'server', file), path.join(project, 'server', file));
   }
   await fs.copyFile(fixture.runtime, path.join(scripts, 'runtime.sh'));
   await fs.copyFile(path.join(projectDir, 'extension', 'manifest.json'), path.join(project, 'extension', 'manifest.json'));
@@ -286,8 +291,13 @@ test('macOS setup persists a durable runtime and native messaging survives the t
   await fs.symlink(durableBin, transientBin);
 
   const requests = [];
+  const auth = createCompanionAuth({ dataDir: path.join(fixture.home, '.local', 'share', 'paint-it-black') });
   const server = http.createServer((req, res) => {
     requests.push(req.url);
+    const origin = auth.requestOrigin(req);
+    const proof = req.url === '/api/ping' && auth.proof(origin, req.headers[PAIRING_NONCE_HEADER]);
+    if (proof) res.setHeader(PAIRING_PROOF_HEADER, proof);
+    if (req.url === '/api/health' && !auth.verify(req, origin)) res.statusCode = 401;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify(req.url === '/api/health'
       ? { status: 'ok', platform: 'darwin', latex: { installed: true, compiler: 'pdflatex' }, agents: [] }
@@ -321,11 +331,11 @@ test('macOS setup persists a durable runtime and native messaging survives the t
   assert.match(nativeManifest.allowed_origins[0], /^chrome-extension:\/\/[a-p]{32}\/$/);
 
   await fs.rm(path.dirname(transientBin), { recursive: true });
-  const inputJson = Buffer.from(JSON.stringify({ action: 'ensure_server' }));
-  const header = Buffer.alloc(4);
-  header.writeUInt32LE(inputJson.length);
-  const input = Buffer.concat([header, inputJson]);
-  const checkNativeMessage = async () => {
+  const checkNativeMessage = async (message = { action: 'ensure_server' }) => {
+    const inputJson = Buffer.from(JSON.stringify(message));
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(inputJson.length);
+    const input = Buffer.concat([header, inputJson]);
     const result = await runChild('/bin/bash', [nativeManifest.path], {
       env: { HOME: fixture.home, PATH: fixture.utilityBin },
       input,
@@ -334,11 +344,14 @@ test('macOS setup persists a durable runtime and native messaging survives the t
     assert.equal(result.stderr, '');
     const responseLength = result.stdout.readUInt32LE(0);
     assert.equal(result.stdout.length, responseLength + 4, 'Unexpected native messaging stdout');
-    assert.deepEqual(JSON.parse(result.stdout.subarray(4).toString()), {
-      ok: true, alreadyRunning: true, ready: true,
-    });
+    return JSON.parse(result.stdout.subarray(4).toString());
   };
-  await checkNativeMessage();
+  assert.deepEqual(await checkNativeMessage(), { ok: true, alreadyRunning: true, ready: true });
+  const origin = `http://127.0.0.1:${port}`;
+  const pairing = await checkNativeMessage({ action: 'pair', protocolVersion: 1, origin });
+  assert.equal(pairing.origin, origin);
+  assert.equal(pairing.protocolVersion, 1);
+  assert.equal((await fetch(`${origin}/api/health`, { headers: { Authorization: `Bearer ${pairing.token}` } })).status, 200);
 
   // Simulate uninstalling the pinned Node after setup; runtime discovery must
   // recover using the fnm default rather than require reinstalling the host.
@@ -348,7 +361,7 @@ test('macOS setup persists a durable runtime and native messaging survives the t
   const staleWrapper = wrapper.replace(/^export NODE_BIN=.*$/m, `export NODE_BIN=${shellQuote(path.join(fixture.dir, 'deleted-node'))}`);
   assert.notEqual(staleWrapper, wrapper);
   await fs.writeFile(nativeManifest.path, staleWrapper);
-  await checkNativeMessage();
+  assert.deepEqual(await checkNativeMessage(), { ok: true, alreadyRunning: true, ready: true });
   assert.ok(requests.includes('/api/health'));
   assert.ok(requests.filter((url) => url === '/api/ping').length >= 3);
 

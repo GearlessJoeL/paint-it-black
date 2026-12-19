@@ -28,6 +28,7 @@
           <li><a href="#backend-section">AI Backend</a></li>
           <li><a href="#resume-section">Resume</a></li>
           <li><a href="#preferences-section">Preferences</a></li>
+          <li><a href="#browser-section">Browser</a></li>
         </ol>
       </nav>
 
@@ -52,6 +53,17 @@
           <button id="retry" class="secondary" type="button">Reconnect</button>
         </div>
         <p class="hint" id="connection-detail" role="status"></p>
+        <details id="manual-pairing" hidden>
+          <summary>Pair a manually started companion</summary>
+          <p class="hint">Run <code>npm run pair</code> in the companion folder and enter the one-time code from your terminal.</p>
+          <div class="connection-row">
+            <div class="field">
+              <label for="pairing-code">Local pairing code</label>
+              <input id="pairing-code" type="password" maxlength="24" autocomplete="off" spellcheck="false">
+            </div>
+            <button id="pair-with-code" class="secondary" type="button">Pair</button>
+          </div>
+        </details>
       </section>
 
       <section id="backend-section" tabindex="-1" aria-labelledby="backend-title">
@@ -63,13 +75,14 @@
         <p class="hint">Used to turn a PDF into editable LaTeX and tailor your resume later. A LaTeX import is compiled locally without AI conversion.</p>
         <div class="field">
           <label for="agent">AI backend</label>
-          <select id="agent">
+          <select id="agent" aria-describedby="backend-disclosure">
             <option value="codex">Codex CLI</option>
             <option value="claude">Claude Code CLI</option>
             <option value="antigravity">Antigravity CLI</option>
             <option value="api">API key / local endpoint</option>
           </select>
         </div>
+        <p class="hint" id="backend-disclosure" role="status"></p>
         <p class="hint" id="backend-detail"></p>
         <div id="api-options" hidden>
           <div class="field-grid">
@@ -88,6 +101,10 @@
               <input id="api-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="Default provider endpoint" aria-describedby="api-base-url-hint">
               <p class="hint" id="api-base-url-hint" hidden>Leave blank for the default Ollama endpoint. For another server, enter its base URL with the port, such as <code>http://127.0.0.1:1234/v1</code>.</p>
             </div>
+          </div>
+          <div class="check-field" id="local-only-option" hidden>
+            <input type="checkbox" id="local-only-inference">
+            <label for="local-only-inference">Require on-device Ollama</label>
           </div>
           <div class="field">
             <label for="api-key">API key</label>
@@ -152,13 +169,14 @@
         <p id="progress" class="progress" role="status" aria-live="polite"></p>
         <p id="error" class="error" role="alert" hidden></p>
         <div id="success" class="success" hidden aria-labelledby="success-title">
-          <h3 id="success-title">You're ready.</h3>
+          <h3 id="success-title">Review your import</h3>
           <p id="success-detail"></p>
           <p><a id="review-pdf" target="_blank" rel="noopener noreferrer">Review imported PDF</a></p>
-          <p class="hint">Find your editable <code>resume.tex</code> and tailoring rules in:</p>
+          <button type="button" id="activate-import">Use this resume</button>
+          <button type="button" id="discard-import" class="secondary">Discard import</button>
+          <p id="resume-folder-hint" class="hint" hidden>Your editable <code>resume.tex</code> and tailoring rules are saved in:</p>
           <p><code id="resume-folder" class="folder-path"></code></p>
-          <p>Open a job posting, then click the Paint It Black extension to tailor your resume.</p>
-          <button type="button" id="done" class="secondary">Close tab</button>
+          <button type="button" id="done" class="secondary" hidden>Close tab</button>
         </div>
       </section>
 
@@ -178,6 +196,16 @@
             <p class="hint" id="fast-mode-hint">Use one writing polish pass instead of two.</p>
           </div>
         </div>
+      </section>
+
+      <section id="browser-section" tabindex="-1" aria-labelledby="browser-title">
+        <div class="section-heading">
+          <span class="step">5</span>
+          <h2 id="browser-title">Browser capture</h2>
+        </div>
+        <p class="hint">Allow automatic capture on Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards.</p>
+        <p class="hint" id="ats-permission-status" role="status">Off by default. Use the toolbar button, highlighted text, or paste.</p>
+        <button type="button" id="btn-ats-permission" class="secondary" aria-describedby="ats-permission-status" disabled>Allow job boards</button>
       </section>
 
       <footer class="save-bar">

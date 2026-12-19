@@ -1,4 +1,4 @@
-import { normalizeServerUrl } from './settings-store.js';
+import { companionFetch, CompanionConnectionError } from './companion-client.js';
 
 export async function testAgentConnection({ serverUrl, signal, ...selection }) {
   const slowReasoning = selection.agentId === 'antigravity' && /^(xhigh|max)$/i.test(selection.effort);
@@ -7,7 +7,7 @@ export async function testAgentConnection({ serverUrl, signal, ...selection }) {
   let response;
   let result;
   try {
-    response = await fetch(`${normalizeServerUrl(serverUrl)}/api/test-connection`, {
+    response = await companionFetch(serverUrl, '/api/test-connection', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(selection),
@@ -18,7 +18,7 @@ export async function testAgentConnection({ serverUrl, signal, ...selection }) {
     if (response.status !== 404) result = await response.json().catch(() => null);
     requestSignal.throwIfAborted();
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error instanceof CompanionConnectionError) throw error;
     throw new Error(timeout.aborted
       ? 'The connection test timed out. Check that the selected backend is responding, then try again.'
       : 'Could not reach the companion. Check the companion URL and make sure it is running.');

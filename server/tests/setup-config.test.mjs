@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createCompanionServer } from '../index.mjs';
+import { COMPANION_EXTENSION_ORIGIN, createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { pickArchiveFolder } from '../folder-picker.mjs';
 
 const configUrl = pathToFileURL(fileURLToPath(new URL('../config.mjs', import.meta.url))).href;
@@ -144,7 +144,7 @@ async function serveSetup(t, dataDir, { folderPicker } = {}) {
 test('GET /api/setup/status reports required user import without running AI or creating a master', async (t) => {
   const f = await fixture(t);
   const base = await serveSetup(t, f.dataDir);
-  const response = await fetch(`${base}/api/setup/status`, { headers: { Origin: 'chrome-extension://fixture' } });
+  const response = await fetch(`${base}/api/setup/status`, { headers: { Origin: COMPANION_EXTENSION_ORIGIN } });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const status = await response.json();

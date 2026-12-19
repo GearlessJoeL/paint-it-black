@@ -30,16 +30,31 @@
   },
   "permissions": [
     "sidePanel",
+    "activeTab",
     "tabs",
     "scripting",
     "storage",
     "downloads",
     "contextMenus",
-    "alarms",
     "nativeMessaging"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://[::1]/*"
+  ],
+  "optional_host_permissions": [
+    "https://boards.greenhouse.io/*",
+    "https://boards.eu.greenhouse.io/*",
+    "https://job-boards.greenhouse.io/*",
+    "https://job-boards.eu.greenhouse.io/*",
+    "https://jobs.lever.co/*",
+    "https://jobs.eu.lever.co/*",
+    "https://jobs.ashbyhq.com/*",
+    "https://*.myworkdayjobs.com/*",
+    "https://*.myworkdaysite.com/*",
+    "https://www.linkedin.com/*",
+    "https://*/*"
   ],
   "commands": {
     "open-resume-tailor": {

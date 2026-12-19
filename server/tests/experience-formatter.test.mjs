@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { formatExperienceWithAgent } from '../experience-formatter.mjs';
 import { experienceTargets } from '../experience-library.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { createCompanionServer, fetch } from './companion-http-fixture.mjs';
 
 const MASTER = String.raw`\documentclass{article}
 \begin{document}

@@ -9,6 +9,10 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-12-19 · Joel H (@GearlessJoeL), with Codex** — Check the employer and position against the posting before naming a resume. Keep manual corrections, reject job IDs as employers, and recover missing qualifications from matching page text. [PR #28](https://github.com/GearlessJoeL/paint-it-black/pull/28)
+
+- **2026-12-10 · Joel H (@GearlessJoeL), with Codex** — Keep first-generation export fast while making edits recoverable. Add explicit page targets, authenticated previews, and opt-in job capture and on-device inference. [Implementation commit](https://github.com/GearlessJoeL/paint-it-black/commit/db630cb4e87b3a740a123790d2dc9840de8a6d27)
+
 - **2026-12-10 · Joel H (@GearlessJoeL), with Codex** — Require review of editable Experience Library bullets before saving and flag common changes to facts or ownership in both AI suggestions and manual edits. [PR #27](https://github.com/GearlessJoeL/paint-it-black/pull/27)
 
 - **2026-11-29 · Joel H (@GearlessJoeL), with Antigravity** — Preserved sanitized job post URLs across history resumes (including revision snapshots and `job.md` fallbacks) and added one-click **Job Post** buttons in the Resumes list, editor job strip, and Resume Preview toolbar to jump back to the original posting. [PR #24](https://github.com/GearlessJoeL/paint-it-black/pull/24)

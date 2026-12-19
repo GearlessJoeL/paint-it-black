@@ -110,9 +110,8 @@ function headerRange(source) {
 function plainLatexText(value) {
   return value
     .replace(/\\begin\s*\{[^}]*\}|\\end\s*\{[^}]*\}/g, '')
-    .replace(/\\([%_#&$])/g, '$1')
-    .replace(/\\[A-Za-z@]+\*?(?:\[[^\]]*\])?/g, '')
-    .replace(/[{}]/g, '')
+    .replace(/\\([A-Za-z@]+)\*?(?:\[[^\]]*\])?|\\([%_#&${}])|[{}]/g,
+      (_, command, literal) => literal ?? TEX_TEXT_SYMBOLS.get(command) ?? '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -190,6 +189,10 @@ function headerNames(value) {
  * never an editable value; the original header stays in the local document.
  */
 export function createResumePrivacy(...latexSources) {
+  return createPrivacyProjection(latexSources);
+}
+
+function createPrivacyProjection(latexSources, contactText = []) {
   const values = new Map();
   const needles = new Set();
   const documents = [];
@@ -209,6 +212,7 @@ export function createResumePrivacy(...latexSources) {
       for (const separator of ['-', '_', '\\_', '%20']) remember(value.replace(/\s+/g, separator));
     }
   };
+  for (const value of contactText) rememberName(value);
 
   for (const source of latexSources) {
     if (!source) continue;
@@ -281,9 +285,135 @@ export function createResumePrivacy(...latexSources) {
     },
     // The caller validates which scalar tokens may appear in each editable
     // slot before doing a local restoration. Structural markers stay opaque.
-    restoreText(value) {
+    restoreText(value, format = (original) => original) {
       const byToken = new Map([...values].map(([original, token]) => [token, original]));
-      return String(value ?? '').replace(PRIVATE_VALUE_TOKEN, (token) => byToken.get(token) ?? token);
+      return String(value ?? '').replace(PRIVATE_VALUE_TOKEN, (token) => byToken.has(token) ? format(byToken.get(token)) : token);
+    },
+  };
+}
+
+const PDF_SECTION_TITLE = /^(?:(?:professional |work |relevant |technical |academic |core )*(?:summary|profile|objective|experience|employment|education|certifications?|qualifications?|awards?|publications?|projects?|skills?|competencies|languages?|volunteering|interests)|个人简介|個人簡介|工作经历|工作經歷|专业技能|專業技能|教育背景|项目经历|項目經歷|学歴|職歴|経験|경력|학력|기술)\s*:?$/iu;
+const PDF_REFERENCE_PLACEHOLDER = 'PBPDFREFERENCESEND';
+const TEX_LITERAL_ESCAPE = {
+  '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&', '%': '\\%',
+  '#': '\\#', '_': '\\_', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}',
+  '<': '\\textless{}', '>': '\\textgreater{}', '|': '\\textbar{}',
+};
+const TEX_TEXT_SYMBOLS = new Map(Object.entries(TEX_LITERAL_ESCAPE)
+  .filter(([, escaped]) => escaped.startsWith('\\text'))
+  .map(([symbol, escaped]) => [escaped.slice(1, -2), symbol]));
+
+function latexLiteral(text) {
+  return text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\\{}$&%#_~^<>|]/g, (character) => TEX_LITERAL_ESCAPE[character]);
+}
+
+function latexUriLiteral(text) {
+  // Hyperref normalizes the URL argument separately from the printed label.
+  // Keep URI punctuation literal where possible and protect TeX syntax even
+  // when the link is nested in a command argument.
+  return text.replace(/[\\{}^<>|"\x60\u0000-\u0020\u007f]|%(?![a-f0-9]{2})/gi, encodeURIComponent)
+    .replace(/[%#&]/g, (character) => '\\' + character);
+}
+
+function linkArguments(source) {
+  const structure = stripLatexComments(source, { maskLiterals: true });
+  const targets = [];
+  const commands = /\\(?:[A-Za-z@]+|[^\r\n])/g;
+  for (let match; (match = commands.exec(structure));) {
+    const command = match[0];
+    if (!['\\href', '\\url', '\\nolinkurl'].includes(command)) continue;
+    const argument = /^(?:\s*\[[^\]\n]*\])?\s*\{/.exec(structure.slice(commands.lastIndex));
+    if (!argument) continue;
+    const target = groupAt(source, commands.lastIndex + argument[0].length - 1);
+    if (!target) continue;
+    targets.push({ ...target, commandStart: match.index, hidden: command === '\\href' });
+    commands.lastIndex = target.end + 1;
+  }
+  return targets;
+}
+
+function restoreLinkTarget(argument, redaction) {
+  if (!/PBPRIVATE\d+END/i.test(argument)) return argument;
+  // Never substitute private text into a model-authored destination prefix,
+  // path or query. Only whole contact links can receive a private value.
+  const match = /^(mailto:)?(PBPRIVATE\d+END)$/i.exec(argument.trim());
+  if (!match) return null;
+  const [, scheme = '', token] = match;
+  const value = redaction.restoreText(token);
+  if (value === token) return null;
+  const isWholeValue = (pattern) => [...value.matchAll(pattern)].some(([found]) => found === value);
+  if (!isWholeValue(EMAIL) && (scheme || ![CONTACT_URL, PROFILE].some(isWholeValue))) return null;
+  return scheme + latexUriLiteral(value);
+}
+
+function restorePdfContacts(source, redaction) {
+  const uncommented = stripLatexComments(source);
+  const restoreText = (value) => redaction.restoreText(value, latexLiteral);
+  let latex = '';
+  let visible = '';
+  let copied = 0;
+  for (const { start, end, commandStart, hidden } of linkArguments(source)) {
+    latex += restoreText(source.slice(copied, commandStart));
+    visible += restoreText(uncommented.slice(copied, commandStart));
+    const argument = source.slice(start, end);
+    const target = restoreLinkTarget(argument, redaction);
+    if (target !== null) {
+      latex += source.slice(commandStart, start) + target + '}';
+      if (!hidden) visible += ' ' + restoreText(argument) + ' ';
+    }
+    // For a rejected \href, leave its label as normal, visible TeX text.
+    copied = end + 1;
+  }
+  return {
+    latex: latex + restoreText(source.slice(copied)),
+    visible: plainLatexText(visible + restoreText(uncommented.slice(copied))).toLowerCase(),
+  };
+}
+
+// PDF text has no stable template slots. Keep recognizable identity and
+// reference content in a local projection that also survives compile retries.
+export function createPdfImportPrivacy(text) {
+  const lines = String(text).split(/\r?\n/);
+  const firstHeading = lines.findIndex((line) => PDF_SECTION_TITLE.test(line.trim()));
+  const name = firstHeading === 0 ? '' : headerNames(lines.slice(0, 3).join('\n'))[0] || '';
+  const header = lines.slice(0, firstHeading >= 0 ? Math.min(firstHeading, 8) : 4).join('\n');
+  const contact = new Set([name, ...[EMAIL, PHONE, PROFILE, CONTACT_URL, STREET_ADDRESS]
+    .flatMap((pattern) => [...header.matchAll(pattern)].map((match) => match[0].replace(/[.,;]+$/, '')))]);
+  contact.delete('');
+  const redaction = createPrivacyProjection([], [...contact]);
+  const projected = [];
+  const references = [];
+  let current;
+  for (const line of lines) {
+    const label = line.trim();
+    if (isReferenceSectionTitle(label)) {
+      current = { label, lines: [] };
+      references.push(current);
+      projected.push(PDF_REFERENCE_PLACEHOLDER);
+    } else if (current && !PDF_SECTION_TITLE.test(label)) {
+      if (label && !/^--\s*\d+\s+of\s+\d+\s*--$/i.test(label)) current.lines.push(label);
+    } else {
+      current = null;
+      projected.push(line);
+    }
+  }
+
+  return {
+    text: redaction.sanitizeText(projected.join('\n')),
+    projectLatex: redaction.sanitizeText,
+    referenceSections: references.length,
+    referenceParagraphs: references.reduce((count, { lines: entries }) => count + entries.length, 0),
+    restoreLatex(latex) {
+      const source = latex.replaceAll(PDF_REFERENCE_PLACEHOLDER, '');
+      const { latex: restored, visible } = restorePdfContacts(source, redaction);
+      const missingContact = [...contact].filter((value) => !visible.includes(value.toLowerCase()));
+      const headerLatex = missingContact.length
+        ? '\n\\begin{center}\\small ' + missingContact.map(latexLiteral).join(' \\quad ') + '\\end{center}\n'
+        : '';
+      const referenceLatex = references.map(({ label, lines: entries }) =>
+        '\n\\section*{' + latexLiteral(label) + '}\n' + entries.map(latexLiteral).join('\\par\n') + '\n').join('');
+      return restored.replace('\\begin{document}', (begin) => begin + headerLatex)
+        .replace('\\end{document}', (end) => referenceLatex + end);
     },
   };
 }

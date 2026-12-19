@@ -26,13 +26,20 @@ test('the experience editor saves only reviewed wording or explicitly chosen exa
   };
   const previousDocument = globalThis.document;
   const previousOption = globalThis.Option;
+  const previousChrome = globalThis.chrome;
   globalThis.document = { getElementById: getElement, createElement: () => new Element() };
   globalThis.Option = class Option {};
+  globalThis.chrome = { storage: { session: { get: async (key) => ({ [key]: {
+    origin: 'http://localhost:8787', protocolVersion: 1, apiMajor: 1, expiresAt: Date.now() + 60_000,
+    token: `${Date.now()}.${'f'.repeat(24)}.${'f'.repeat(43)}`,
+  } }) } } };
   t.after(() => {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
     if (previousOption === undefined) delete globalThis.Option;
     else globalThis.Option = previousOption;
+    if (previousChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previousChrome;
   });
 
   const library = {
@@ -48,7 +55,7 @@ test('the experience editor saves only reviewed wording or explicitly chosen exa
     if (options.method === 'POST') posts.push({ pathname, body: JSON.parse(options.body) });
     return Response.json(pathname === '/api/experiences/format'
       ? { formatted: 'Helped automate reconciliation reports using Python.' }
-      : library);
+      : library, { headers: { 'x-paint-it-black-api': '1' } });
   });
   wireExperienceLibrary({
     getServerUrl: () => 'http://localhost:8787',

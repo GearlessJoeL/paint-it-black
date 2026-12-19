@@ -1,12 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { experienceProvenance, matchesSavedExperience, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
 import { describeStructuredEditDocument } from './structured-edit-document.mjs';
 
-const manifest = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
-const extensionId = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex')
-  .slice(0, 32).replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
-export const RESUME_EDITOR_ORIGIN = 'chrome-extension://' + extensionId;
+export { COMPANION_EXTENSION_ORIGIN as RESUME_EDITOR_ORIGIN } from './companion-auth.mjs';
 
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_PDF_BYTES = 8 * 1024 * 1024;
@@ -41,7 +37,7 @@ function compileError(diagnostics = []) {
   throw Object.assign(error, { statusCode: 422, diagnostics });
 }
 
-export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster, readJobDescription = async () => '', publish }) {
+export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster, readJobDescription = async () => '', publish, stageCandidate }) {
   const receipts = new Map();
   let active;
   let pending;
@@ -61,16 +57,23 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     const fingerprint = createHash('sha256').update(String(version) + '\0').update(bytes).digest('hex');
     return {
       item, bytes, version, fingerprint, unwrapped,
-      writable: !historical && item.kind === 'draft' && item.canLoad && bytes.length <= MAX_SOURCE_BYTES,
+      writable: item.kind === 'draft' && item.canLoad && bytes.length <= MAX_SOURCE_BYTES,
     };
+  }
+
+  async function editorBase(resumeId, version) {
+    const head = await getBase(resumeId);
+    const selected = version !== undefined && version !== head.version ? await getBase(resumeId, version) : head;
+    const fingerprint = selected === head ? head.fingerprint : hash(`${selected.fingerprint}\0${head.fingerprint}`);
+    return { head, selected, fingerprint };
   }
 
   async function read(resumeId, { version } = {}) {
     if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) fail(400, 'Invalid resume version.');
-    const base = await getBase(resumeId, version);
-    const status = base.writable ? await compiler.status() : null;
+    const { head, selected: base, fingerprint } = await editorBase(resumeId, version);
+    const status = head.writable && base.writable ? await compiler.status() : null;
     return {
-      latex: base.unwrapped.latex, version: base.version, fingerprint: base.fingerprint,
+      latex: base.unwrapped.latex, version: base.version, fingerprint,
       editable: status?.ready === true, hasExperience: Boolean(base.unwrapped.usage),
       ...(status && !status.ready ? { reason: status.reason } : {}),
       ...(base.bytes.length > MAX_SOURCE_BYTES ? { reason: 'This source exceeds the 512 KiB editor limit.' } : {}),
@@ -133,19 +136,20 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     return id;
   }
 
-  async function render(resumeId, { version, fingerprint, latex, editorId, disableExperience = false }, signal) {
+  async function render(resumeId, { version, fingerprint, latex, editorId, disableExperience = true, pageTarget = 1, replacesId }, signal) {
     if (!Number.isSafeInteger(version) || version < 1 || !/^[0-9a-f]{64}$/.test(fingerprint || '') ||
         typeof editorId !== 'string' || !ID.test(editorId) || typeof disableExperience !== 'boolean' ||
+        !Number.isSafeInteger(pageTarget) || pageTarget < 1 ||
         typeof latex !== 'string' || !latex.trim() || Buffer.byteLength(latex) > MAX_SOURCE_BYTES) {
-      fail(400, 'Provide the active resume version and up to 512 KiB of TeX.');
+      fail(400, 'Provide a resume version, page target, and up to 512 KiB of TeX.');
     }
     if (/%\s*paint-it-black-experience\b/i.test(latex)) fail(400, 'The editor source contains a reserved experience marker.');
     const status = await compiler.status();
     if (!status.ready) fail(503, status.reason || 'Isolated TeX compilation is unavailable.');
 
     return schedule(JSON.stringify([resumeId, editorId]), signal, async (renderSignal, deadline) => {
-      const base = await getBase(resumeId);
-      if (!base.writable || version !== base.version || fingerprint !== base.fingerprint) conflict();
+      const { head, selected: base, fingerprint: currentFingerprint } = await editorBase(resumeId, version);
+      if (!head.writable || !base.writable || fingerprint !== currentFingerprint) conflict();
       let archivedTex = latex;
       let compiled = await compiler.compile({ latex, signal: renderSignal, deadline });
       renderSignal.throwIfAborted();
@@ -181,7 +185,7 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
             experienceStatus = 'compile_failed';
             if (printablePdf(candidate)) {
               experienceStatus = 'overflow';
-              if (candidate.logSummary.isOnePage && !candidate.logSummary.hasSevereOverfull) {
+              if (candidate.logSummary.pageCount <= pageTarget && !candidate.logSummary.hasSevereOverfull) {
                 compiled = { ...candidate, diagnostics: [] };
                 archivedTex = overlay.latex;
                 experience = experienceProvenance(overlay.usage);
@@ -195,24 +199,33 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
 
       renderSignal.throwIfAborted();
       const current = await getBase(resumeId);
-      if (!current.writable || current.fingerprint !== fingerprint) conflict();
+      if (!current.writable || current.fingerprint !== head.fingerprint) conflict();
       const { pdf, logSummary } = compiled;
-      const canSave = logSummary.isOnePage && !logSummary.hasSevereOverfull;
+      const rendered = { pdf, logSummary, latex: archivedTex, experience };
+      const canSave = Number.isSafeInteger(logSummary.pageCount) && logSummary.pageCount > 0;
+      const staged = canSave && stageCandidate ? await stageCandidate(resumeId, {
+        baseVersion: head.version, baseFingerprint: head.fingerprint, rendered, pageTarget,
+        mode: 'manual', replacesId, applied, changeSummary: ['Edited LaTeX in the Resume Viewer.'],
+      }) : null;
       const renderId = canSave ? storeReceipt({
-        resumeId, editorId, fingerprint, version, applied,
-        rendered: { pdf, logSummary, latex: archivedTex, experience },
+        resumeId, editorId, fingerprint: head.fingerprint, version: head.version, applied,
+        rendered, pageTarget, candidateId: staged?.id,
         size: pdf.length + Buffer.byteLength(archivedTex),
       }) : null;
       const aiTargetsLost = describeStructuredEditDocument(base.unwrapped.latex).targets.length > 0 &&
         describeStructuredEditDocument(latex).targets.length === 0;
       return {
-        pdfBase64: pdf.toString('base64'), renderId, pageCount: logSummary.pageCount, canSave, experienceStatus, aiTargetsLost,
+        pdfBase64: pdf.toString('base64'), renderId, candidate: staged, pageCount: logSummary.pageCount,
+        pageTarget, canSave, experienceStatus, aiTargetsLost,
         diagnostics: compiled.diagnostics || [],
       };
     });
   }
 
-  async function save(resumeId, { renderId, editorId }) {
+  async function save(resumeId, { renderId, editorId, pageTarget }) {
+    if (pageTarget !== undefined && (!Number.isSafeInteger(pageTarget) || pageTarget < 1)) {
+      fail(400, 'Choose a valid page target.');
+    }
     pruneReceipts();
     const receipt = typeof renderId === 'string' && receipts.get(renderId);
     if (!receipt || receipt.resumeId !== resumeId || receipt.editorId !== editorId || receipt.expires <= Date.now()) {
@@ -235,7 +248,8 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
       }
       return service.saveManualRevision({
         folderSlug: base.item.folderSlug, masterFilename: base.item.masterFilename, base,
-        rendered: receipt.rendered, checkExperience,
+        rendered: receipt.rendered, checkExperience, candidateId: receipt.candidateId,
+        pageTarget: pageTarget ?? receipt.pageTarget,
       });
     });
     try {

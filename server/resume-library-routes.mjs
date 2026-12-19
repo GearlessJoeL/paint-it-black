@@ -1,19 +1,25 @@
 import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
+import { resolveJobIdentity, sameJobPosting } from '../extension/shared/job-identity.js';
 import { ResumeLibrary } from './resume-library.mjs';
 import { createResumeEditor, RESUME_EDITOR_ORIGIN } from './resume-editor.mjs';
 import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mjs';
 import { resumeItemId } from './resume-workspaces.mjs';
 import { discardPendingEdit, peekPendingEdit } from './structured-edit-confirm.mjs';
 import { TailorService } from './tailor-service.mjs';
+import { createReviewStore, publicCandidate, reviewError, reviewFingerprint } from './review-store.mjs';
+import { matchesSavedExperience } from './experience-overlay.mjs';
 
 const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|delete|pdf|tex)$/;
 const DETAILS_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})$/;
 const EDITOR_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/editor(?:\/(render|save))?$/;
+const CANDIDATE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/candidate(?:\/(pdf))?$/;
 const VERSION_RESTORE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/revisions\/(\d+)\/restore$/;
+const PAGE_TARGET_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/page-target$/;
 const TAILOR_METHODS = {
   '/api/chat': 'runChatTurn', '/api/regenerate': 'runRegenerateJob', '/api/tailor': 'runTailorJob',
 };
@@ -35,8 +41,10 @@ function presentDraft(draft, workspace) {
   const directory = `/api/resumes/${resumeId}`;
   const hasPdf = draft.hasPdf !== false;
   const hasTex = draft.hasTex !== false;
-  const downloadUrl = hasPdf ? `${directory}/pdf` : null;
-  const texUrl = hasTex ? `${directory}/tex` : null;
+  const pinned = draft.revisions?.find(({ version }) => version === draft.activeVersion);
+  const query = pinned ? `?version=${pinned.version}` : '';
+  const downloadUrl = hasPdf ? `${directory}/pdf${query}` : null;
+  const texUrl = hasTex ? `${directory}/tex${query}` : null;
   return {
     ...draft, resumeId, downloadUrl, tailoredDownloadUrl: downloadUrl, texUrl, hasPdf, hasTex,
     activePdfUrl: downloadUrl, activeTexUrl: texUrl, activeHasPdf: hasPdf, activeHasTex: hasTex,
@@ -111,6 +119,7 @@ async function sendAsset(res, asset, type, inline) {
 export function createResumeLibraryRoutes({ config, registry, service, experienceLibrary, resumeSetup, manualTexCompiler, sendJson, readJsonBody }) {
   const library = new ResumeLibrary({ config, activateMaster: (item) =>
     activateResumeMaster(config, item.workspace, { filename: item.masterFilename }) });
+  const reviewStore = createReviewStore(config.dataDir);
   const activeWorkspaces = new Set();
   let pendingJobs = 0;
   let mutatingLibrary = false;
@@ -135,7 +144,8 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
   async function scopedService(workspace) {
     if (await localWorkspacePath(workspace) === config.resumeRepoDir) return service;
     return new TailorService({ config: { ...config, resumeRepoDir: workspace,
-      resumeLibraryRoots: [...new Set([config.resumeRepoDir, ...(config.resumeLibraryRoots || [])])] }, registry, experienceLibrary });
+      resumeLibraryRoots: [...new Set([config.resumeRepoDir, ...(config.resumeLibraryRoots || [])])] }, registry,
+      experienceLibrary, renderer: manualTexCompiler });
   }
 
   async function readExperienceMaster(resumeId, expectedMaster) {
@@ -158,6 +168,12 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
 
   const editor = createResumeEditor({
     compiler: manualTexCompiler, library, experienceLibrary, readExperienceMaster,
+    async stageCandidate(resumeId, candidate) {
+      const item = await library.lookup(resumeId);
+      if (item?.kind !== 'draft' || !item.canLoad) fail(409, 'This draft is no longer editable.');
+      await candidateBase(item, candidate);
+      return reviewStore.stage(resumeId, { ...candidate, sourceUrl: item.sourceUrl || '' });
+    },
     async readJobDescription(item) {
       const service = await scopedService(item.workspace);
       return (await service.getTailoredDetails(item.folderSlug))?.jobDescription || '';
@@ -182,7 +198,10 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     publish(resumeId, save) {
       return inWorkspace(resumeId, async (item, workspace) => {
         if (item?.kind !== 'draft' || !item.canLoad) fail(409, 'This draft is no longer editable.');
-        return presentDraft(await save(await scopedService(workspace), item), workspace);
+        const result = await save(await scopedService(workspace), item);
+        const published = result.revisions?.find(({ version }) => version === result.activeVersion)?.candidateId;
+        if (published) await reviewStore.remove(resumeId, published).catch(() => {});
+        return presentDraft(result, workspace);
       });
     },
   });
@@ -192,7 +211,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     const versions = new Map(item.versions.map((revision) => [revision.version, revision]));
     const activeVersion = item.activeVersion ?? item.versions.at(-1)?.version ?? 1;
     const viewingVersion = version ?? activeVersion;
-    const activeSnapshot = item.kind === 'legacy' ? versions.get(activeVersion) : null;
+    const activeSnapshot = versions.get(activeVersion);
     const selectedSnapshot = version === undefined ? activeSnapshot : versions.get(version);
     if (version !== undefined && !selectedSnapshot && version !== activeVersion) {
       fail(404, 'This resume version is unavailable. Refresh the resume list.');
@@ -220,6 +239,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       sourceUrl: details?.sourceUrl || item.sourceUrl || '',
       pdfFilename: details?.pdfFilename || item.filename.replace(/\.(?:pdf|tex)$/i, '.pdf'),
       readOnly: !details,
+      pageTarget: details?.pageTarget ?? 1,
       activeVersion,
       activeHasPdf: active.hasPdf,
       activeHasTex: active.hasTex,
@@ -236,6 +256,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       draft.pdfPath = selectedSnapshot.files.pdf?.path || null;
       draft.pdfSizeBytes = selectedSnapshot.files.pdf?.size ?? null;
     }
+    if (details) draft.candidate = await readCandidate(item, draftService, details).catch(() => null);
     return { kind: 'draft', resumeId: item.id, viewingVersion, draft };
   }
 
@@ -273,6 +294,25 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       return true;
     }
 
+    const candidateRoute = CANDIDATE_ROUTE.exec(url.pathname);
+    if (candidateRoute && req.method === 'GET' && candidateRoute[2]) {
+      const [, resumeId] = candidateRoute;
+      const item = await library.lookup(resumeId);
+      const entry = item?.kind === 'draft' && await reviewStore.read(resumeId);
+      if (!entry || entry.id !== url.searchParams.get('candidateId')) fail(404, 'This candidate is unavailable.');
+      const { pdf } = reviewStore.rendered(entry);
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdf.length,
+        'Content-Disposition': 'inline', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      res.end(pdf);
+      return true;
+    }
+    if (candidateRoute && req.method === 'POST' && !candidateRoute[2]) {
+      requireEditorRequest(req);
+      const body = await readJsonBody(req, 16 * 1024);
+      sendJson(res, 200, await handleCandidate(candidateRoute[1], body));
+      return true;
+    }
+
     const details = DETAILS_ROUTE.exec(url.pathname);
     if (req.method === 'POST' && details) {
       requireEditorRequest(req);
@@ -294,6 +334,20 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       res.once('close', () => { if (!res.writableEnded) abort.abort(); });
       const result = await editor[operation || 'read'](resumeId, body, abort.signal);
       if (!res.destroyed) sendJson(res, 200, result);
+      return true;
+    }
+
+    const target = PAGE_TARGET_ROUTE.exec(url.pathname);
+    if (req.method === 'POST' && target) {
+      const { pageTarget, baseVersion } = await readJsonBody(req, 4096) || {};
+      if (!Number.isSafeInteger(pageTarget) || pageTarget < 1 ||
+          !Number.isSafeInteger(baseVersion) || baseVersion < 1) fail(400, 'Choose a valid page target and draft revision.');
+      const draft = await inWorkspace(target[1], async (item, workspace) => {
+        if (item?.kind !== 'draft' || !item.canLoad) fail(409, 'This draft is no longer editable.');
+        const service = await scopedService(workspace);
+        return presentDraft(await service.setPageTarget(item.folderSlug, pageTarget, baseVersion), workspace);
+      });
+      sendJson(res, 200, draft);
       return true;
     }
 
@@ -367,9 +421,103 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     }
   }
 
+  async function candidateBase(item, entry) {
+    const version = item.activeVersion ?? item.versions.at(-1)?.version ?? 1;
+    const asset = item.files.tex && await openAsset(item.files.tex).catch(() => null);
+    const bytes = asset && await asset.file.readFile().finally(() => asset.file.close());
+    if (!bytes || entry.baseVersion !== version || entry.baseFingerprint !== reviewFingerprint(version, bytes)) {
+      throw reviewError('The saved draft changed. Compare your candidate with the latest revision before applying.', 'RESUME_VERSION_CONFLICT');
+    }
+    return { version, bytes };
+  }
+
+  async function readCandidate(item, tailor, details) {
+    const entry = await reviewStore.read(item.id);
+    if (!entry) return null;
+    const existing = details || await tailor.getTailoredDetails(item.folderSlug);
+    if (existing?.revisions?.some(({ candidateId, version }) => candidateId === entry.id && version <= existing.activeVersion)) return null;
+    const conflict = (entry.basePageTarget !== undefined && entry.basePageTarget !== existing?.pageTarget) ||
+      await candidateBase(item, entry).then(() => false, () => true);
+    return { ...publicCandidate(entry), conflict };
+  }
+
+  async function recoverRunResult(runId, requestedResumeId) {
+    const { items } = await library.list();
+    const drafts = items.filter(({ kind }) => kind === 'draft');
+    const selected = drafts.find(({ id }) => id === requestedResumeId);
+    const ordered = selected ? [selected, ...drafts.filter((item) => item !== selected)] : drafts;
+    for (const { id } of ordered) {
+      const item = await library.lookup(id);
+      if (!item?.canLoad) continue;
+      const tailor = await scopedService(item.workspace);
+      const details = await tailor.getTailoredDetails(item.folderSlug);
+      const saved = details?.revisions?.find((revision) => revision.runId === runId || revision.candidateId === runId);
+      if (saved) return { draft: { resumeId: id, version: saved.version } };
+      const candidate = await readCandidate(item, tailor, details);
+      if (candidate?.id === runId) return { candidate };
+    }
+    return null;
+  }
+
+  async function handleCandidate(resumeId, body) {
+    if (!body || !['read', 'apply', 'discard'].includes(body.action) ||
+        (body.action !== 'read' && typeof body.candidateId !== 'string')) fail(400, 'Choose a candidate action.');
+
+    if (body.action === 'read') {
+      const item = await library.lookup(resumeId);
+      if (item?.kind !== 'draft') return { candidate: null };
+      return { candidate: await readCandidate(item, await scopedService(item.workspace)) };
+    }
+
+    return inWorkspace(resumeId, async (item, workspace) => {
+      if (item?.kind !== 'draft' || !item.canLoad) fail(409, 'This draft is no longer editable.');
+      const tailor = await scopedService(workspace);
+      const { candidateId } = body;
+      if (body.action === 'discard') return reviewStore.remove(resumeId, candidateId).then(() => ({ candidate: null }));
+      return reviewStore.use(resumeId, async (entry, remove) => {
+        const existing = await tailor.getTailoredDetails(item.folderSlug);
+        const saved = existing?.revisions?.find((revision) => revision.candidateId === candidateId && revision.version <= existing.activeVersion);
+        if (saved) {
+          if (entry?.id === candidateId) await remove();
+          return { candidate: entry?.id !== candidateId ? publicCandidate(entry) : null,
+            draft: presentDraft(existing, workspace), revision: { ...saved, ...archivedFiles(resumeId, { pdf: true, tex: true }, saved.version) } };
+        }
+        if (entry?.id !== candidateId) throw reviewError('This candidate is unavailable.', 'RESUME_REVIEW_NOT_FOUND', 404);
+        if (entry.basePageTarget !== undefined && entry.basePageTarget !== existing?.pageTarget) {
+          throw reviewError('The page target changed. Review a new candidate before applying.', 'RESUME_VERSION_CONFLICT');
+        }
+        if (body.pageTarget !== undefined && (entry.mode !== 'manual' || !Number.isSafeInteger(body.pageTarget) ||
+            body.pageTarget < 1)) fail(400, 'Choose a valid manual page target.');
+        const base = await candidateBase(item, entry);
+        async function checkExperience() {
+          if (!entry.evidenceHash && !entry.applied) return;
+          const master = await readExperienceMaster(resumeId, item.masterFilename);
+          if (entry.evidenceHash && reviewFingerprint(0, master.masterTex) !== entry.evidenceHash) {
+            throw reviewError('The master resume changed. Review a new candidate before applying.', 'RESUME_VERSION_CONFLICT');
+          }
+          if (entry.applied) {
+            const entries = await experienceLibrary.confirmed(master.masterPath).catch(() => []);
+            if (createHash('sha256').update(master.masterTex).digest('hex') !== entry.applied.masterFingerprint ||
+                !entries.some((experience) => matchesSavedExperience(experience, entry.applied))) {
+              throw reviewError('The saved experience changed. Render the candidate again.', 'RENDER_STALE');
+            }
+          }
+        }
+        const result = await tailor.saveManualRevision({ folderSlug: item.folderSlug, masterFilename: item.masterFilename,
+          base, rendered: { ...reviewStore.rendered(entry), changeSummary: entry.changeSummary }, checkExperience,
+          candidateId, pageTarget: body.pageTarget ?? (entry.mode === 'manual' ? existing?.pageTarget : entry.pageTarget), mode: entry.mode,
+          retainedReview: { editOutcomes: entry.review?.outcomes } });
+        await remove().catch(() => {});
+        const draft = presentDraft(result, workspace);
+        return { candidate: null, draft, revision: draft.revisions.find(({ version }) => version === draft.activeVersion) };
+      });
+    });
+  }
+
   async function runJob(pathname, body, options) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid resume request.');
-    return inWorkspace(body.resumeId, async (item, workspace) => {
+    return inWorkspace(body.resumeId, async (selectedItem, workspace) => {
+      let item = selectedItem;
       if (body.resumeId && (!item?.canLoad || !['draft', 'master'].includes(item.kind))) {
         fail(409, 'The selected resume source is unavailable. Load it again from Resumes.');
       }
@@ -377,11 +525,47 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
           !listMasterResumes(config.resumeRepoDir).some(({ filename }) => filename === config.resumeMasterFilename)) {
         fail(409, 'The active master is unavailable. Choose another resume.');
       }
-      const request = item ? { ...body, masterResume: item.masterFilename,
-        folderSlug: item.kind === 'draft' ? item.folderSlug : '' } : body;
       const tailor = item ? await scopedService(workspace) : service;
-      return tailor[TAILOR_METHODS[pathname]](request, {
+      let existing = options.durable && item?.kind === 'draft' ? await tailor.getTailoredDetails(item.folderSlug) : null;
+      if (options.durable && pathname === '/api/tailor' && item?.kind !== 'draft' && body.sourceUrl) {
+        const { items } = await library.list();
+        // A job board may replace the selected posting without changing the URL.
+        const posting = { ...resolveJobIdentity(body), jobDescription: body.jobDescription };
+        const matches = items.filter((entry) => entry.kind === 'draft' && entry.canLoad && entry.sourceUrl === body.sourceUrl);
+        for (const match of matches) {
+          const candidate = await library.lookup(match.id);
+          if (candidate?.workspace === workspace && (!item || candidate.masterFilename === item.masterFilename)) {
+            const details = await tailor.getTailoredDetails(candidate.folderSlug);
+            if (!sameJobPosting(posting, details)) continue;
+            item = candidate;
+            existing = details;
+            break;
+          }
+        }
+      }
+      const request = item ? { ...body, resumeId: item.id, masterResume: item.masterFilename,
+        folderSlug: item.kind === 'draft' ? item.folderSlug : '' } : body;
+      if (existing && options.durable && pathname !== '/api/chat') {
+        const pending = await readCandidate(item, tailor, existing);
+        if (pending && pending.id !== body.replacesCandidateId) {
+          throw reviewError('Review or discard the current candidate before regenerating.', 'RESUME_REVIEW_EXISTS');
+        }
+      }
+      const method = options.durable && pathname === '/api/tailor' && item?.kind === 'draft'
+        ? 'runRegenerateJob' : TAILOR_METHODS[pathname];
+      if (method === 'runRegenerateJob' && pathname === '/api/tailor') {
+        request.mode = 'fresh';
+        request.feedback = body.userPrompt || 'Tailor this resume to the current job.';
+      }
+      return tailor[method](request, {
         signal: options.signal,
+        durable: options.durable,
+        stageCandidate: options.durable && item?.kind === 'draft' ? async (candidate) => {
+          await candidateBase(item, candidate);
+          options.signal?.throwIfAborted();
+          return reviewStore.stage(item.id, { ...candidate, candidateId: body.runId,
+            replacesId: body.replacesCandidateId, sourceUrl: item.sourceUrl || '', basePageTarget: existing?.pageTarget });
+        } : null,
         emit: (event, payload) => options.emit(event, event === 'done' ? presentDraft(payload, workspace) : payload),
       });
     });
@@ -436,7 +620,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     return discardPendingEdit(service.registry, body);
   }
 
-  return { handle, runJob, confirmPendingEdit, previewPendingEdit, discardPendingEdit: discardPendingEditRoute, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
+  return { handle, runJob, recoverRunResult, confirmPendingEdit, previewPendingEdit, discardPendingEdit: discardPendingEditRoute, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
     importResume: (body) => exclusive(() => importResume(body)),
     restoreRevision: (slug, version) => exclusive(() => service.restoreRevision(slug, version)) };
 }

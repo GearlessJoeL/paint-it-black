@@ -3,37 +3,28 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { URL, pathToFileURL } from 'node:url';
+import { COMPANION_API_MAJOR, createCompanionAuth, createManualPairingCode, PAIRING_NONCE_HEADER, PAIRING_PROOF_HEADER } from './companion-auth.mjs';
 import { buildToolEnv, listMasterResumes, loadConfig } from './config.mjs';
 import { createDefaultRegistry } from './agents/registry.mjs';
 import { formatExperienceWithAgent } from './experience-formatter.mjs';
 import { ExperienceLibrary, ExperienceLibraryError, experienceTargets } from './experience-library.mjs';
 import { createManualTexCompiler } from './manual-tex-compiler.mjs';
 import { TailorService } from './tailor-service.mjs';
+import { createTailorRuns } from './tailor-runs.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
 import { createResumeLibraryRoutes } from './resume-library-routes.mjs';
 import { saveChatExperience } from './structured-edit-experiences.mjs';
 import { ConnectionTestError, testAgentConnection } from './test-connection.mjs';
 
-function isAllowedOrigin(origin) {
-  if (!origin) return true; // Direct local CLI / curl / non-browser client
-  return (
-    origin.startsWith('chrome-extension://') ||
-    origin === 'http://127.0.0.1' ||
-    origin.startsWith('http://127.0.0.1:') ||
-    origin === 'http://localhost' ||
-    origin.startsWith('http://localhost:')
-  );
-}
-
 function setCorsHeaders(req, res) {
   const origin = req.headers.origin;
-  if (origin && isAllowedOrigin(origin)) {
+  if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, WWW-Authenticate, X-Paint-It-Black-API');
 }
 
 function sendJson(res, statusCode, body) {
@@ -100,22 +91,26 @@ function requireExperienceJson(req) {
   }
 }
 
-export function createCompanionServer({ config: customConfig, registry: customRegistry, manualTexCompiler, folderPicker } = {}) {
+export function createCompanionServer({ config: customConfig, registry: customRegistry, manualTexCompiler, folderPicker, authenticator } = {}) {
   const config = loadConfig(customConfig);
+  const auth = authenticator || createCompanionAuth({ dataDir: config.dataDir });
   const env = buildToolEnv(config);
   const registry = customRegistry || createDefaultRegistry({ config, env });
   const experienceLibrary = new ExperienceLibrary({ dataDir: config.dataDir });
-  const service = new TailorService({ config, registry, experienceLibrary });
+  const renderer = manualTexCompiler || createManualTexCompiler({ config });
+  const service = new TailorService({ config, registry, experienceLibrary, renderer });
+  const runs = createTailorRuns(config.dataDir);
   const resumeSetup = createResumeSetup({ config, registry, folderPicker });
   const libraryRoutes = createResumeLibraryRoutes({
     config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody,
-    manualTexCompiler: manualTexCompiler || createManualTexCompiler({ config }),
+    manualTexCompiler: renderer,
   });
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin;
-    if (origin && !isAllowedOrigin(origin)) {
-      sendJson(res, 403, { error: 'Forbidden origin. Only Chrome extensions and localhost are permitted.' });
+    const requestOrigin = auth.requestOrigin(req);
+    if (!requestOrigin || !auth.originAllowed(origin)) {
+      sendJson(res, 403, { error: 'Open the local companion from Paint It Black.' });
       return;
     }
 
@@ -127,16 +122,44 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       return;
     }
 
-    const url = new URL(req.url || '/', `http://${config.host}:${config.port}`);
-    const pathname = url.pathname;
-
     try {
-      if (await libraryRoutes.handle(req, res, url)) return;
-
+      const url = new URL(req.url || '/', requestOrigin);
+      const pathname = url.pathname;
       if (req.method === 'GET' && pathname === '/api/ping') {
+        const proof = auth.proof(requestOrigin, req.headers[PAIRING_NONCE_HEADER]);
+        if (proof) res.setHeader(PAIRING_PROOF_HEADER, proof);
         sendJson(res, 200, { ok: true });
         return;
       }
+
+      if (req.method === 'POST' && pathname === '/api/pair/redeem') {
+        if (!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type'] || '')) {
+          sendJson(res, 415, { error: 'Send pairing requests as JSON.' });
+          return;
+        }
+        const body = await readJsonBody(req, 1024);
+        const pairing = auth.redeem(requestOrigin, typeof body?.code === 'string' ? body.code : '');
+        if (!pairing) {
+          sendJson(res, 401, { error: 'The pairing code is invalid, expired, or already used.', code: 'COMPANION_PAIRING_REQUIRED' });
+          return;
+        }
+        sendJson(res, 200, pairing);
+        return;
+      }
+
+      if (!auth.verify(req, requestOrigin)) {
+        res.setHeader('WWW-Authenticate', 'Bearer');
+        sendJson(res, 401, { error: 'Reconnect Paint It Black to the local companion.', code: 'COMPANION_PAIRING_REQUIRED' });
+        return;
+      }
+
+      res.setHeader('X-Paint-It-Black-API', String(COMPANION_API_MAJOR));
+      if (req.method === 'GET' && pathname === '/api/pair/session') {
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (await libraryRoutes.handle(req, res, url)) return;
 
       if (req.method === 'GET' && pathname === '/api/setup/status') {
         sendJson(res, 200, await resumeSetup.getStatus());
@@ -156,12 +179,13 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       }
 
       if (req.method === 'GET' && pathname === '/api/setup/resume/pdf') {
-        if (!config.resumeConfigured) {
+        const review = url.searchParams.get('review');
+        if (!review && !config.resumeConfigured) {
           sendJson(res, 404, { error: 'Choose and import your resume first.' });
           return;
         }
         const filename = config.resumeMasterFilename?.replace(/\.tex$/i, '.pdf') || 'resume.pdf';
-        const bytes = await fs.readFile(path.join(config.resumeRepoDir, filename));
+        const bytes = review ? await resumeSetup.readReviewPdf(review) : await fs.readFile(path.join(config.resumeRepoDir, filename));
         res.writeHead(200, {
           'Content-Type': 'application/pdf', 'Content-Length': bytes.length,
           'Content-Disposition': 'inline; filename="resume.pdf"', 'Cache-Control': 'no-store',
@@ -177,9 +201,21 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         return;
       }
 
+      if (req.method === 'POST' && ['/api/setup/resume/activate', '/api/setup/resume/discard'].includes(pathname)) {
+        const { reviewId } = await readJsonBody(req, 4096) || {};
+        const activate = pathname.endsWith('/activate');
+        const result = await libraryRoutes.withLibraryMutation(() => activate
+          ? resumeSetup.activateReviewedImport(reviewId) : resumeSetup.discardReviewedImport(reviewId));
+        if (activate) service.env = buildToolEnv(config);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/health') {
         const forceRefresh = url.searchParams.get('refresh') === '1';
-        const health = await service.getHealth({ forceRefresh });
+        const health = await service.getHealth({
+          forceRefresh, inferencePolicy: url.searchParams.get('inferencePolicy'), warmCandidate: url.searchParams.get('warmCandidate') === '1',
+        });
         sendJson(res, 200, health);
         return;
       }
@@ -230,12 +266,14 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         const result = await formatExperienceWithAgent(registry, {
           text: body.text,
           target,
+          masterTex,
           agentId: body.agentId,
           model: body.model,
           effort: body.effort,
           apiProvider: body.apiProvider,
           apiKey: body.apiKey,
           apiBaseUrl: body.apiBaseUrl,
+          inferencePolicy: body.inferencePolicy,
         }, AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]));
         if (!res.destroyed) sendJson(res, 200, result);
         return;
@@ -279,7 +317,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
       if (req.method === 'POST' && pathname === '/api/models/local') {
         const body = await readJsonBody(req, 16 * 1024);
         if (!body || typeof body !== 'object' || Array.isArray(body) ||
-            ['baseUrl', 'apiKey'].some((key) => body[key] !== undefined && typeof body[key] !== 'string')) {
+            ['baseUrl', 'apiKey', 'inferencePolicy'].some((key) => body[key] !== undefined && typeof body[key] !== 'string')) {
           throw new Error('Provide a model server URL and optional API key.');
         }
         const api = registry.get('api');
@@ -290,7 +328,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         const controller = new AbortController();
         res.once('close', () => controller.abort());
         const models = await api.discoverLocalModels({
-          baseUrl: body.baseUrl, apiKey: body.apiKey, signal: controller.signal,
+          baseUrl: body.baseUrl, apiKey: body.apiKey, inferencePolicy: body.inferencePolicy, signal: controller.signal,
         }).catch((error) => {
           if (!controller.signal.aborted) throw error;
           return [];
@@ -434,12 +472,33 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         return;
       }
 
-      // Main tailoring, regenerate, and smart chat endpoints (Server-Sent Events stream over POST)
+      const runAction = /^\/api\/runs\/([a-z0-9_-]{8,100})(?:\/(cancel|events))?$/i.exec(pathname);
+      if (runAction && req.method === 'POST' && runAction[2] === 'cancel') {
+        const status = await runs.cancel(runAction[1]);
+        sendJson(res, status ? 200 : 404, status || { error: 'Run not found.' });
+        return;
+      }
+      if (runAction && req.method === 'GET' && runAction[2] !== 'cancel') {
+        const run = await runs.recoverCompleted(await runs.read(runAction[1]), libraryRoutes.recoverRunResult);
+        if (run && runAction[2] === 'events') watchRun(run, res);
+        else sendJson(res, run ? 200 : 404, run?.status || { error: 'Run not found.' });
+        return;
+      }
+
+      // Reopening the panel can attach to the same run without restarting a provider request.
       if (
         req.method === 'POST' &&
         (pathname === '/api/tailor' || pathname === '/api/regenerate' || pathname === '/api/chat')
       ) {
         const body = await readJsonBody(req);
+
+        if (typeof body?.runId === 'string' && body.runId) {
+          const record = await runs.start(body.runId, pathname, body, (options) =>
+            libraryRoutes.runJob(pathname, body, { ...options, durable: true }));
+          const run = await runs.recoverCompleted(record, libraryRoutes.recoverRunResult);
+          if (!res.destroyed) watchRun(run, res);
+          return;
+        }
 
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -495,6 +554,30 @@ export function createCompanionServer({ config: customConfig, registry: customRe
     }
   });
 
+  function watchRun(run, res) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders?.();
+    writeSseEvent(res, 'run', { ...run.status });
+    for (const [event, data] of run.events?.values() || []) writeSseEvent(res, event, data);
+    if (!run.completion || !['running', 'cancelling'].includes(run.status.state)) {
+      res.end();
+      return;
+    }
+    const listener = (event, data) => {
+      writeSseEvent(res, event, data);
+      if (event === 'run') res.end();
+    };
+    const keepalive = setInterval(() => {
+      if (!res.destroyed && !res.writableEnded) res.write(': keepalive\n\n');
+    }, 15_000);
+    run.listeners.add(listener);
+    res.on('close', () => {
+      clearInterval(keepalive);
+      run.listeners.delete(listener);
+    });
+  }
+
   server.once('listening', () => { void libraryRoutes.probeEditor().catch(() => {}); });
   server.on('close', () => {
     libraryRoutes.disposeEditor();
@@ -509,12 +592,16 @@ const entryHref = process.argv[1]
   ? pathToFileURL(fsSync.realpathSync(path.resolve(process.argv[1]))).href
   : '';
 if (import.meta.url === entryHref) {
-  const { server, config, service } = createCompanionServer();
+  const { server, config } = createCompanionServer();
   server.listen(config.port, config.host, () => {
     console.log(`[resume-tailor] Companion Server (${process.platform}) listening on http://${config.host}:${config.port}`);
     console.log(`[resume-tailor] Resume repository: ${config.resumeRepoDir}`);
     console.log(`[resume-tailor] Antigravity CLI:   ${config.agyBin}`);
-    // Background zero-token warmup (caches `agy models` & pre-inits 1 idle worker)
-    service.warmup().catch(() => {});
+    if (process.argv.includes('--pair')) {
+      const { port } = server.address();
+      const origin = `http://127.0.0.1:${port}`;
+      const code = createManualPairingCode({ dataDir: config.dataDir, origin });
+      console.log(`[resume-tailor] One-time code for loopback port ${port} (expires in five minutes): ${code}`);
+    }
   });
 }

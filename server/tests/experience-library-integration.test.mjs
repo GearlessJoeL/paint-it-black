@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
 
 const ORIGINAL = 'Organized inventory checklists.';

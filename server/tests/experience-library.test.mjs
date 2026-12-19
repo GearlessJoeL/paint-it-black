@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ExperienceLibrary, experienceTargets } from '../experience-library.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { createCompanionServer, fetch } from './companion-http-fixture.mjs';
 
 const MASTER = String.raw`\documentclass{article}
 \begin{document}

@@ -40,6 +40,7 @@ write_posix_native_wrapper() {
     printf 'export FNM_DIR=%q\n' "${FNM_DIR:-}"
     printf 'export XDG_DATA_HOME=%q\n' "${XDG_DATA_HOME:-}"
     printf 'export PORT=%q\n' "${PORT}"
+    printf 'export PAINT_IT_BLACK_OLLAMA_ORIGIN=%q\n' "${PAINT_IT_BLACK_OLLAMA_ORIGIN:-}"
     printf 'export PAINT_IT_BLACK_DATA_DIR=%q\n' "${PAINT_IT_BLACK_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/paint-it-black}"
     printf 'export PAINT_IT_BLACK_SERVICE_LABEL=%q\n' "${LAUNCHD_LABEL}"
     printf 'export RESUME_REPO_DIR=%q\n' "${RESUME_REPO_DIR:-}"
@@ -82,22 +83,13 @@ verify_live_health() {
     sleep 0.3
   done
 
-  "${NODE_BIN}" -e "
-    fetch('http://127.0.0.1:${PORT}/api/health', { signal: AbortSignal.timeout(15000) })
-      .then((r) => r.json())
-      .then((h) => {
-        console.log('  Status:       ', h.status);
-        console.log('  Platform:     ', h.isWsl ? 'Windows (WSL)' : h.platform);
-        console.log('  Extension ID: ', '${EXT_ID}');
-        console.log('  LaTeX:        ', h.latex?.installed ? h.latex.compiler : 'MISSING (rerun scripts/setup.sh)');
-        for (const agent of h.agents || []) {
-          console.log('  ' + agent.label + ':', agent.message);
-        }
-      })
-      .catch((e) => {
-        console.error('Health check failed:', e.message);
-        process.exit(1);
-      });
+  PORT="${PORT}" "${NODE_BIN}" "${SCRIPT_DIR}/companion-pair.mjs" health | "${NODE_BIN}" -e "
+    const h = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    console.log('  Status:       ', h.status);
+    console.log('  Platform:     ', h.isWsl ? 'Windows (WSL)' : h.platform);
+    console.log('  Extension ID: ', '${EXT_ID}');
+    console.log('  LaTeX:        ', h.latex?.installed ? h.latex.compiler : 'MISSING (rerun scripts/setup.sh)');
+    for (const agent of h.agents || []) console.log('  ' + agent.label + ':', agent.message);
   "
 }
 
@@ -120,6 +112,7 @@ const fs = require('node:fs');
 const [target, projectDir, label, port, runtimePath, logPath, nodeBin, fnmDir, xdgDataHome, dataDir, resumeRepoDir, revisionsDir] = process.argv.slice(2);
 const xml = (value) => String(value).replace(/[&<>"']/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&apos;'}[c]));
 const environment = { PORT: port, PATH: runtimePath, NODE_BIN: nodeBin, FNM_DIR: fnmDir, XDG_DATA_HOME: xdgDataHome, PAINT_IT_BLACK_DATA_DIR: dataDir, PAINT_IT_BLACK_SERVICE_LABEL: label, RESUME_REPO_DIR: resumeRepoDir, REVISIONS_DIR: revisionsDir };
+if (process.env.PAINT_IT_BLACK_OLLAMA_ORIGIN) environment.PAINT_IT_BLACK_OLLAMA_ORIGIN = process.env.PAINT_IT_BLACK_OLLAMA_ORIGIN;
 fs.writeFileSync(target, `
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -209,6 +202,7 @@ Environment="NODE_BIN=${NODE_BIN}"
 Environment="FNM_DIR=${FNM_DIR:-}"
 Environment="XDG_DATA_HOME=${XDG_DATA_HOME:-}"
 Environment="PAINT_IT_BLACK_DATA_DIR=${PAINT_IT_BLACK_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/paint-it-black}"
+Environment="PAINT_IT_BLACK_OLLAMA_ORIGIN=${PAINT_IT_BLACK_OLLAMA_ORIGIN:-}"
 Environment="RESUME_REPO_DIR=${RESUME_REPO_DIR:-}"
 Environment="REVISIONS_DIR=${REVISIONS_DIR:-}"
 Environment=PATH=$(dirname "${NODE_BIN}"):${HOME}/.gemini/bin:${HOME}/.local/bin:${HOME}/texlive/2024/bin/x86_64-linux:/usr/local/bin:/usr/bin:/bin
@@ -232,7 +226,7 @@ EOF
 
 install_wsl() {
   local distro_name linux_user win_appdata win_localappdata wsl_appdata wsl_localappdata
-  local systemd_available=0 launch_script
+  local systemd_available=0 launch_script pairing_helper
   distro_name="${WSL_DISTRO_NAME:-Ubuntu-24.04}"
   linux_user="$(id -un)"
 
@@ -257,11 +251,24 @@ install_wsl() {
     printf 'export XDG_DATA_HOME=%q\n' "${XDG_DATA_HOME:-}"
     printf 'export PAINT_IT_BLACK_DATA_DIR=%q\n' "${PAINT_IT_BLACK_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/paint-it-black}"
     printf 'export PORT=%q\n' "${PORT}"
+    printf 'export PAINT_IT_BLACK_OLLAMA_ORIGIN=%q\n' "${PAINT_IT_BLACK_OLLAMA_ORIGIN:-}"
     printf 'export RESUME_REPO_DIR=%q\n' "${RESUME_REPO_DIR:-}"
     printf 'export REVISIONS_DIR=%q\n' "${REVISIONS_DIR:-}"
     printf 'exec /bin/bash %q --keepalive\n' "${SCRIPT_DIR}/wsl-autostart.sh"
   } > "${launch_script}"
   chmod +x "${launch_script}"
+  pairing_helper="${STATE_DIR}/wsl-pairing.sh"
+  {
+    printf '#!/bin/bash\nset -euo pipefail\n'
+    printf 'export NODE_BIN=%q\n' "${NODE_BIN}"
+    printf 'export FNM_DIR=%q\n' "${FNM_DIR:-}"
+    printf 'export XDG_DATA_HOME=%q\n' "${XDG_DATA_HOME:-}"
+    printf 'export PAINT_IT_BLACK_DATA_DIR=%q\n' "${PAINT_IT_BLACK_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/paint-it-black}"
+    printf 'export PORT=%q\n' "${PORT}"
+    printf 'source %q\nresume_tailor_configure_runtime\n' "${SCRIPT_DIR}/runtime.sh"
+    printf 'exec "$NODE_BIN" %q native "$1"\n' "${SCRIPT_DIR}/companion-pair.mjs"
+  } > "${pairing_helper}"
+  chmod +x "${pairing_helper}"
 
   echo "[2/4] Installing silent Windows Startup launcher..."
   win_appdata="$(cmd.exe /c "echo %APPDATA%" 2>/dev/null | tr -d '\r\n')"
@@ -280,16 +287,17 @@ install_wsl() {
   local native_win_dir="${win_localappdata}\\ResumeTailor"
 
   mkdir -p "${startup_dir}" "${native_wsl_dir}"
-  "${NODE_BIN}" - "${vbs_wsl_path}" "${native_wsl_dir}/native-host.ps1" "${distro_name}" "${linux_user}" "${launch_script}" "${vbs_win_path}" <<'NODE'
+  "${NODE_BIN}" - "${vbs_wsl_path}" "${native_wsl_dir}/native-host.ps1" "${distro_name}" "${linux_user}" "${launch_script}" "${vbs_win_path}" "${pairing_helper}" <<'NODE'
 const fs = require('node:fs');
-const [vbsFile, psFile, distro, user, launcher, vbsPath] = process.argv.slice(2);
+const [vbsFile, psFile, distro, user, launcher, vbsPath, pairingHelper] = process.argv.slice(2);
 const winArg = (value) => '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1') + '"';
 const args = ['-d', distro, '-u', user, '--', '/bin/bash', launcher].map(winArg).join(' ');
 const command = 'wsl.exe ' + args;
 const psString = (value) => "'" + value.replaceAll("'", "''") + "'";
 fs.writeFileSync(vbsFile, 'Set shell = CreateObject("WScript.Shell")\n' +
   'shell.Run "' + command.replaceAll('"', '""') + '", 0, False\n');
-fs.writeFileSync(psFile, '$vbsPath = ' + psString(vbsPath) + '\n$wslArgs = ' + psString(args) + '\n');
+fs.writeFileSync(psFile, '$vbsPath = ' + psString(vbsPath) + '\n$wslArgs = ' + psString(args) +
+  '\n$pairArgs = @(' + ['-d', distro, '-u', user, '--', '/bin/bash', pairingHelper].map(psString).join(', ') + ')\n');
 NODE
 
   echo "[3/4] Installing Chrome Native Messaging on-demand auto-waker..."
@@ -341,10 +349,36 @@ function Test-Health([string]\$Url) {
 }
 
 \$rawMsg = Read-NativeMessage
+try { \$request = \$rawMsg | ConvertFrom-Json -ErrorAction Stop } catch { \$request = \$null }
+if (\$request.action -notin @('ensure_server', 'pair')) {
+  Write-NativeMessage @{ ok = \$false; code = 'COMPANION_UPDATE_REQUIRED' }
+  exit 0
+}
+if (\$request.action -eq 'pair' -and (\$request.protocolVersion -ne 1 -or
+    \$request.origin -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$')) {
+  Write-NativeMessage @{ ok = \$false; code = 'COMPANION_UPDATE_REQUIRED' }
+  exit 0
+}
 \$healthUrl = 'http://127.0.0.1:${PORT}/api/ping'
 
+function Write-Ready([bool]\$AlreadyRunning) {
+  if (\$request.action -eq 'ensure_server') {
+    Write-NativeMessage @{ ok = \$true; alreadyRunning = \$AlreadyRunning; ready = \$true }
+    return
+  }
+  try {
+    \$rawPairing = & wsl.exe @pairArgs ([string]\$request.origin)
+    \$pairing = (\$rawPairing -join '') | ConvertFrom-Json -ErrorAction Stop
+    \$result = @{}
+    foreach (\$property in \$pairing.PSObject.Properties) { \$result[\$property.Name] = \$property.Value }
+    Write-NativeMessage \$result
+  } catch {
+    Write-NativeMessage @{ ok = \$false; code = 'COMPANION_UNAVAILABLE' }
+  }
+}
+
 if (Test-Health \$healthUrl) {
-  Write-NativeMessage @{ ok = \$true; alreadyRunning = \$true; ready = \$true }
+  Write-Ready \$true
   exit 0
 }
 
@@ -364,7 +398,7 @@ for (\$i = 0; \$i -lt 35; \$i++) {
 }
 
 if (\$ready) {
-  Write-NativeMessage @{ ok = \$true; alreadyRunning = \$false; ready = \$true }
+  Write-Ready \$false
 } else {
   Write-NativeMessage @{ ok = \$false; ready = \$false; error = 'Timed out waiting for WSL companion server on 127.0.0.1:${PORT}' }
 }

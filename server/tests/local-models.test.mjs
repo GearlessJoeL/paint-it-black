@@ -4,7 +4,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { DirectApiAdapter } from '../agents/api-key.mjs';
 import { AgentRegistry } from '../agents/registry.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { COMPANION_EXTENSION_ORIGIN, createCompanionServer, fetch } from './companion-http-fixture.mjs';
 
 async function listen(t, server) {
   server.listen(0, '127.0.0.1');
@@ -42,7 +42,7 @@ test('the companion discovers local models from the selected endpoint with scope
   const registry = new AgentRegistry().register(adapter);
   const { server } = createCompanionServer({ registry });
   const companionUrl = await listen(t, server);
-  const discover = (payload, origin = 'chrome-extension://test-extension') =>
+  const discover = (payload, origin = COMPANION_EXTENSION_ORIGIN) =>
     fetch(`${companionUrl}/api/models/local`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: origin },

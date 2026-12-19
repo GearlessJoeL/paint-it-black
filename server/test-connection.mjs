@@ -1,7 +1,5 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { AntigravityIsolationError } from './agents/private-resume.mjs';
+import { requestBackendSettings, runPrivateResumeModel } from './agents/private-run.mjs';
 
 const CONNECTION_SCHEMA = {
   type: 'object',
@@ -10,7 +8,7 @@ const CONNECTION_SCHEMA = {
   required: ['ok'],
 };
 const CONNECTION_PROMPT = 'This is a connection test. Use no tools. Return exactly {"ok":true}.';
-const SETTING_FIELDS = ['agentId', 'model', 'effort', 'apiProvider', 'apiKey', 'apiBaseUrl'];
+const SETTING_FIELDS = ['agentId', 'model', 'effort', 'apiProvider', 'apiKey', 'apiBaseUrl', 'inferencePolicy'];
 const API_PROVIDERS = new Set(['openai', 'openrouter', 'anthropic', 'gemini', 'local']);
 
 export class ConnectionTestError extends Error {}
@@ -19,6 +17,7 @@ function failureMessage(error, agentId) {
   const isApi = agentId === 'api';
   const isAgy = agentId === 'antigravity';
   const detail = String(error?.message || '');
+  if (['LOCAL_INFERENCE_UNVERIFIED', 'API_DESTINATION_CHANGED'].includes(error?.code)) return detail;
   if (error instanceof AntigravityIsolationError) return error.message;
   if (error?.code === 'AUTH_REQUIRED' || /\b(HTTP (401|403)|unauthori[sz]ed|unauthenticated|not signed in)\b/i.test(detail)) {
     if (isApi) return 'The API rejected the credentials. Check the API key in Settings.';
@@ -71,7 +70,7 @@ export async function testAgentConnection(registry, input, signal) {
       SETTING_FIELDS.some((key) => input[key] !== undefined && typeof input[key] !== 'string')) {
     throw new ConnectionTestError('Provide an AI backend and its connection settings.');
   }
-  const { agentId = '', model = '', effort = '', apiProvider = '', apiKey = '', apiBaseUrl = '' } = input;
+  const { agentId = '', model = '', effort = '', apiProvider = '' } = input;
   const agent = registry.get(agentId);
   if (!agent?.runStructuredPrompt) {
     throw new ConnectionTestError('Choose an available AI backend.');
@@ -85,31 +84,18 @@ export async function testAgentConnection(registry, input, signal) {
   }
 
   signal.throwIfAborted();
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-it-black-connection-'));
+  let response;
   try {
+    response = await runPrivateResumeModel(agent, {
+      agentId, prompt: CONNECTION_PROMPT, schema: CONNECTION_SCHEMA, model, effort,
+      apiConfig: requestBackendSettings(input), signal, connectionTest: true,
+    });
+  } catch (error) {
     signal.throwIfAborted();
-    let response;
-    try {
-      response = await agent.runStructuredPrompt({
-        prompt: CONNECTION_PROMPT,
-        schema: CONNECTION_SCHEMA,
-        model,
-        effort,
-        ...(agentId === 'api' ? { apiConfig: { provider: apiProvider, apiKey, baseUrl: apiBaseUrl } } : {}),
-        cwd,
-        signal,
-        connectionTest: true,
-      });
-    } catch (error) {
-      signal.throwIfAborted();
-      // Backend errors can contain credentials or remote response bodies.
-      throw new ConnectionTestError(failureMessage(error, agentId));
-    }
-    signal.throwIfAborted();
-    if (response?.data?.ok !== true) {
-      throw new ConnectionTestError('The selected model replied in an unexpected format. Select another model and test again.');
-    }
-  } finally {
-    await fs.rm(cwd, { recursive: true, force: true }).catch(() => {});
+    throw new ConnectionTestError(failureMessage(error, agentId));
+  }
+  signal.throwIfAborted();
+  if (response?.data?.ok !== true) {
+    throw new ConnectionTestError('The selected model replied in an unexpected format. Select another model and test again.');
   }
 }

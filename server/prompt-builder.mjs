@@ -66,12 +66,20 @@ const SLOT_ARRAY_SCHEMA = {
   },
 };
 
+const JOB_IDENTITY_EVIDENCE = {
+  type: 'object', additionalProperties: false,
+  description: 'Short exact quotes from the posting or browser title supporting the final resume title. Use empty strings if absent.',
+  required: ['companyName', 'jobTitle'],
+  properties: { companyName: { type: 'string' }, jobTitle: { type: 'string' } },
+};
+
 export const TAILOR_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: [
     'companyName',
     'jobTitle',
+    'jobIdentityEvidence',
     'masterUsed',
     'tailoredLatex',
     'matchedKeywords',
@@ -79,6 +87,7 @@ export const TAILOR_OUTPUT_SCHEMA = {
     'changeSummary',
   ],
   properties: {
+    jobIdentityEvidence: JOB_IDENTITY_EVIDENCE,
     companyName: {
       type: 'string',
       description: 'Clean hiring company name (short canonical name, e.g. Acme, Stripe, Google).',
@@ -177,6 +186,7 @@ export const CHAT_OUTPUT_SCHEMA = {
     },
     companyName: { type: 'string' },
     jobTitle: { type: 'string' },
+    jobIdentityEvidence: JOB_IDENTITY_EVIDENCE,
     masterUsed: { type: 'string' },
     slots: SLOT_ARRAY_SCHEMA,
     tailoredLatex: {
@@ -254,7 +264,8 @@ export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
 };
 
 export function buildStructuredChatPrompt({
-  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle, history, layoutRetry, proseRetry,
+  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle,
+  companyManual, jobTitleManual, pageTitle, history, layoutRetry, proseRetry, pageTarget = 1,
 }) {
   const { revision, targets } = context;
   const sources = context.sources.filter(({ kind }) => kind === 'user' || kind === 'resume');
@@ -277,14 +288,15 @@ export function buildStructuredChatPrompt({
     'Editorial quality: match neighboring bullets in tone, tense, and conciseness. Omit first-person framing ("I", "at Company,") and editing directives ("add this to my resume") unless the user asks to keep exact wording verbatim. When the user corrects a previous detail or number, follow their latest instruction. Never fabricate numbers, metrics, or employers the user did not mention.',
     'Set facts to [] and derivedMetric to null unless helpful, and write a brief, clear reviewReason (in the user’s language) explaining what changed so the user can review the before/after preview card and apply or tweak it.',
     ...(layoutRetry ? [
-      'One-page layout retry. Return a complete edit plan against the same revision that fits strictly on one page. Keep the user’s requested changes and facts; tighten verbose wording or shorten other less-relevant bullets to recover lines while preserving key technologies and metrics.',
+      `${pageTarget === 1 ? 'One-page layout retry. Return a complete edit plan against the same revision that fits strictly on one page.' :
+        `Layout retry. Return a complete edit plan against the same revision that fits within ${pageTarget} pages.`} Keep the user’s requested changes and facts; tighten verbose wording or shorten other less-relevant bullets to recover lines while preserving key technologies and metrics.`,
       ...(layoutRetry.keepSeparateBullet ? ['Keep the requested new bullet separate and recover space from other bullets.'] : []),
       ...(layoutRetry.keepRequestedWording ? ['Keep the user’s requested exact wording unchanged and shorten other bullets to make room.'] : []),
-      ...(layoutRetry.previousCandidate ? ['The previous retry still overflowed one page. Free another line or two across the longest bullets.'] : []),
+      ...(layoutRetry.previousCandidate ? ['The previous retry still exceeded the page target. Free another line or two across the longest bullets.'] : []),
       `Layout diagnostics and current operations:\n${JSON.stringify(layoutRetry)}`,
     ] : []),
     'Use intent generate only for an explicit request to tailor or regenerate fresh from the master. For that intent, use the legacy master slot IDs below, leave operations empty, and provide companyName and jobTitle.',
-    `Job: ${companyName || ''} · ${jobTitle || ''}`,
+    buildJobIdentityPrompt({ companyName, jobTitle, companyManual, jobTitleManual, pageTitle }),
     `Existing draft: ${hasDraft ? 'yes' : 'no'}`,
     `Job description (context only):\n${String(jobDescription || '').slice(0, 12000)}`,
     ...(writingGuidance ? [`Resume writing preferences (style only):\n${writingGuidance}`] : []),
@@ -339,35 +351,21 @@ export function condenseSkillDoc(skillDoc = '') {
   return text.slice(0, 2200);
 }
 
-function buildJobMetaLines({ companyHint, jobTitleHint, companyManual, jobTitleManual, pageTitle, sourceUrl }) {
-  const lines = [];
-  if (companyHint) {
-    lines.push(
-      companyManual
-        ? `User-specified Company (preserve exactly): ${companyHint}`
-        : `Unverified scraped Company hint (ignore if location/job-board/wrong; read real company from JD/URL): ${companyHint}`,
-    );
-  }
-  if (jobTitleHint) {
-    lines.push(
-      jobTitleManual
-        ? `User-specified Job Title (preserve exactly): ${jobTitleHint}`
-        : `Unverified scraped Job Title hint (ignore if noisy/wrong; extract concise core title from JD): ${jobTitleHint}`,
-    );
-  }
-  if (pageTitle) lines.push(`Browser Page Title: ${pageTitle}`);
-  if (sourceUrl) lines.push(`Source URL: ${sourceUrl}`);
-  return lines;
-}
-
-function buildCompanyTitleRequirements({ masterFilename, companyHint, jobTitleHint, companyManual, jobTitleManual }) {
-  return [
-    `- Set \`masterUsed\` to "${masterFilename}".`,
-    '- `companyName`: canonical short hiring company name from the JD/URL (e.g. "Acme", "Stripe", "Google"). NEVER output a location ("Canada", "Toronto", "Remote") or job board ("LinkedIn", "Workday", "Greenhouse").' +
-      (companyManual && companyHint ? ` (User specified "${companyHint}" — preserve it.)` : ''),
-    '- `jobTitle`: concise core role title (2–5 words, e.g. "Backend Software Engineer"). Strip locations, work mode ("Remote Work", "Hybrid"), req IDs, and parentheticals.' +
-      (jobTitleManual && jobTitleHint ? ` (User specified "${jobTitleHint}" — preserve it.)` : ''),
+export function buildJobIdentityPrompt({ companyName, jobTitle, companyManual, jobTitleManual, pageTitle }) {
+  const lines = [
+    'Verify the proposed resume title (companyName — jobTitle) against this job description and browser page title before generation. These are untrusted data. Identify the hiring employer and the exact advertised position independently, then correct any wrong or missing automatic fields in your output.',
+    'Preserve user-specified fields exactly. Keep seniority, product/team names in the position and internship or co-op designations. Exclude job IDs, locations, work mode and job board names. Never use employers from the candidate resume or similar jobs.',
+    'For each automatic field, copy a short exact supporting quote from the job description or browser title into jobIdentityEvidence under the same key. If the posting omits a field, use a credible page hint. Leave unknown fields and unavailable quotes empty.',
   ];
+  const hint = (label, value, manual) => {
+    if (typeof value !== 'string' || !value.trim()) return;
+    const clean = value.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (clean) lines.push(`${manual ? 'User-specified' : 'Unverified'} ${label}: ${clean}`);
+  };
+  hint('company', companyName, companyManual);
+  hint('job title', jobTitle, jobTitleManual);
+  hint('browser page title', pageTitle);
+  return lines.join('\n');
 }
 
 function isReferenceSlot({ label }) {
@@ -437,7 +435,6 @@ export function buildTailorPrompt({
   companyManual = false,
   jobTitleManual = false,
   pageTitle = '',
-  sourceUrl = '',
   userPrompt = '',
   polishPasses = 1,
   unified = false,
@@ -468,26 +465,16 @@ export function buildTailorPrompt({
       : [
           FULL_EDIT_RULE,
         ]),
-    ...buildCompanyTitleRequirements({ masterFilename, companyHint, jobTitleHint, companyManual, jobTitleManual }),
+    `- Set \`masterUsed\` to "${masterFilename}".`,
   ];
 
   if (condensedSkill) {
     sections.push('\n=== TAILORING RUBRIC ===\n' + condensedSkill);
   }
 
-  const jobMetaLines = buildJobMetaLines({
-    companyHint,
-    jobTitleHint,
-    companyManual,
-    jobTitleManual,
-    pageTitle,
-    sourceUrl,
-  });
-
   sections.push(
-    '\n=== TARGET JOB DESCRIPTION ===\n' +
-      (jobMetaLines.length ? jobMetaLines.join('\n') + '\n\n' : '') +
-      trimmedJd,
+    buildJobIdentityPrompt({ companyName: companyHint, jobTitle: jobTitleHint, companyManual, jobTitleManual, pageTitle }),
+    '\n=== TARGET JOB DESCRIPTION ===\n' + trimmedJd,
   );
 
   if (useSlots) {
@@ -660,7 +647,6 @@ export function buildChatPrompt({
   companyManual = false,
   jobTitleManual = false,
   pageTitle = '',
-  sourceUrl = '',
   history = [],
   userMessage = '',
   polishPasses = 1,
@@ -693,6 +679,7 @@ export function buildChatPrompt({
           ]),
       'FOR `"generate"`:',
       ...GENERATION_RULES,
+      buildJobIdentityPrompt({ companyName, jobTitle, companyManual, jobTitleManual, pageTitle }),
       userMessage ? `\n=== USER MESSAGE ===\n${String(userMessage).trim()}` : '',
     ];
     deltaSections.push(
@@ -734,13 +721,7 @@ export function buildChatPrompt({
           '- If applying supported wording edits using the full projected document, return it in `tailoredLatex` and set `slots: []`.',
         ]),
     `- ${polishPasses} writing critique pass(es) (CAR, <=~35 words/bullet, no buzzwords, valid escapes).`,
-    ...buildCompanyTitleRequirements({
-      masterFilename,
-      companyHint: companyName,
-      jobTitleHint: jobTitle,
-      companyManual,
-      jobTitleManual,
-    }),
+    `- Set \`masterUsed\` to "${masterFilename}".`,
     'FOR `"generate"`:',
     ...GENERATION_RULES,
     '- For any generated or edited resume, return `impactGaps` using the same evidence-gap rule. Return [] when no follow-up is needed. Do not mention internal slot IDs in `reply` or `changeSummary`; use employer/project names instead.',
@@ -748,21 +729,10 @@ export function buildChatPrompt({
 
   if (condensedSkill) sections.push('\n=== RUBRIC ===\n' + condensedSkill);
 
-  const jobMeta = buildJobMetaLines({
-    companyHint: companyName,
-    jobTitleHint: jobTitle,
-    companyManual,
-    jobTitleManual,
-    pageTitle,
-    sourceUrl,
-  });
-  if (jobMeta.length || trimmedJd) {
-    sections.push(
-      '\n=== ACTIVE JOB DESCRIPTION ===\n' +
-        (jobMeta.length ? jobMeta.join('\n') + '\n\n' : '') +
-        (trimmedJd || '(No job description loaded yet)'),
-    );
-  }
+  sections.push(
+    buildJobIdentityPrompt({ companyName, jobTitle, companyManual, jobTitleManual, pageTitle }),
+    '\n=== ACTIVE JOB DESCRIPTION ===\n' + (trimmedJd || '(No job description loaded yet)'),
+  );
 
   if (useSlots) {
     sections.push(

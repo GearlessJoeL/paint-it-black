@@ -1,5 +1,8 @@
-import { resumeFilePath } from '../resume-artifacts.js';
 import { displayUrlHost, filterResumePositions, groupResumePositions, safeHttpUrl } from './resume-positions.js';
+import { companionFetch } from '../companion-client.js';
+
+const EYE_ICON = 'M2.5 10S5.2 5 10 5s7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5Z M12 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z';
+const OPEN_LINK_ICON = 'M11 4h5v5 M9 11l7-7 M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V6.5A1.5 1.5 0 0 1 5 5h3.5';
 
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
@@ -8,10 +11,22 @@ function element(tag, text = '', className = '') {
   return node;
 }
 
-function action(label, className, run) {
+function action(label, className, run, iconPath) {
   const button = element('button', label, `btn btn-secondary btn-xs ${className}`);
   button.type = 'button';
   button.addEventListener('click', run);
+  if (iconPath) {
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace, 'svg');
+    for (const [name, value] of Object.entries({
+      'aria-hidden': 'true', viewBox: '0 0 20 20', width: '14', height: '14', fill: 'none',
+      stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    })) icon.setAttribute(name, value);
+    const path = document.createElementNS(namespace, 'path');
+    path.setAttribute('d', iconPath);
+    icon.append(path);
+    button.prepend(icon);
+  }
   return button;
 }
 
@@ -20,12 +35,15 @@ function displayDate(date) {
     ? new Date(date).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '';
 }
 
-function availablePdfs(archive) {
-  const versions = (archive.versions || []).filter(({ hasPdf }) => hasPdf).slice().sort((a, b) => b.version - a.version);
-  if (archive.kind === 'legacy' && versions.length) return versions.map(({ version }) => String(version));
-  const historical = versions.filter(({ version }) => !archive.hasPdf || archive.activeVersion !== version)
-    .map(({ version }) => String(version));
-  return archive.hasPdf ? ['', ...historical] : historical;
+function canPreviewArchive(archive) {
+  return Boolean(archive && (archive.hasPdf || archive.hasTex || (archive.versions || []).some((v) => v.hasPdf || v.hasTex)));
+}
+
+function preferredPreviewVersion(archive) {
+  if (archive.hasPdf && archive.kind !== 'legacy') return undefined;
+  return (archive.versions || [])
+    .filter(({ hasPdf }) => hasPdf)
+    .sort((a, b) => b.version - a.version)[0]?.version;
 }
 
 function archiveLabel(archive) {
@@ -33,7 +51,7 @@ function archiveLabel(archive) {
   return [origin, displayDate(archive.updatedAt)].filter(Boolean).join(' · ') || 'Saved archive';
 }
 
-export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, onDeleted }) {
+export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview, setEditorVisible, onDeleted }) {
   const byId = (id) => document.getElementById(id);
   const view = byId('resumes-view');
   const toggle = byId('btn-open-resumes');
@@ -49,7 +67,6 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
   let positions = null;
   let baseUrl = '';
   let listRequest;
-  let preview;
   let busy = false;
   let listOffset = 0;
 
@@ -63,7 +80,7 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
     if (body !== undefined) Object.assign(options, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
-    const response = await fetch(`${baseUrl}${resource}`, options);
+    const response = await companionFetch(baseUrl, resource, options);
     if (response.status === 404 && resource === '/api/resumes') {
       throw new Error('This companion version does not support Resumes. Restart the companion from the updated installation, then click Reload resumes.');
     }
@@ -79,14 +96,6 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
     announce(notice);
   }
 
-  function clearPreview() {
-    if (!preview) return;
-    preview.controller?.abort();
-    preview.trigger.setAttribute('aria-expanded', 'false');
-    preview.markup.remove();
-    preview = null;
-  }
-
   function setOpen(open) {
     if (!open) listOffset = list.scrollTop;
     view.hidden = !open;
@@ -95,7 +104,6 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
     if (!open) {
       listRequest?.abort();
       listRequest = null;
-      clearPreview();
       toggle.focus();
       return;
     }
@@ -187,86 +195,26 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
     });
   }
 
-  function openPreview(position, row, trigger) {
-    const wasOpen = preview?.key === position.key;
-    clearPreview();
-    if (wasOpen) return;
-    const archives = position.archives.filter((archive) => availablePdfs(archive).length);
-    const selected = selectedArchive(position);
-    const markup = element('section', '', 'resume-inline-preview');
-    markup.id = 'resume-inline-preview';
-    markup.setAttribute('aria-label', `Quick view of ${position.name}`);
-    trigger.setAttribute('aria-expanded', 'true');
-    const controls = element('div', '', 'field-grid');
-    const stage = element('div', '', 'resume-preview-stage');
-    const progress = element('p', '', 'field-hint');
-    progress.setAttribute('role', 'status');
-    const archiveSelect = document.createElement('select');
-    archiveSelect.id = 'resume-preview-archive';
-    archiveSelect.replaceChildren(...archives.map((archive) => new Option(archiveLabel(archive), archive.id)));
-    archiveSelect.value = archives.includes(selected) ? selected.id : archives[0].id;
-    const archiveField = element('div', '', 'field');
-    const archiveHeading = element('label', 'Archive');
-    archiveHeading.htmlFor = archiveSelect.id;
-    archiveField.append(archiveHeading, archiveSelect);
-    archiveField.hidden = archives.length === 1;
-    const version = document.createElement('select');
-    version.id = 'resume-preview-version';
-    const versionField = element('div', '', 'field');
-    const versionLabel = element('label', 'Revision');
-    versionLabel.htmlFor = version.id;
-    versionField.append(versionLabel, version);
-    controls.append(archiveField, versionField);
-    markup.append(controls, progress, stage);
-    row.append(markup);
-    const currentPreview = { key: position.key, archiveId: archiveSelect.value, version: '', trigger, markup, controller: null };
-    preview = currentPreview;
-
-    async function renderPreview() {
-      currentPreview.controller?.abort();
-      const controller = new AbortController();
-      currentPreview.controller = controller;
-      currentPreview.version = version.value;
-      stage.replaceChildren();
-      progress.textContent = 'Loading preview…';
-      try {
-        const path = resumeFilePath(currentPreview.archiveId, 'pdf', currentPreview.version);
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
-        const { renderPdfPreview } = await import('./pdf-preview.js');
-        if (signal.aborted) return;
-        await renderPdfPreview({ pdfUrl: `${baseUrl}${path}`, containerEl: stage, signal, forceReload: true });
-        if (!controller.signal.aborted) progress.textContent = signal.aborted ? 'Preview timed out.' : '';
-      } catch (error) {
-        if (!controller.signal.aborted) progress.textContent = `Could not load preview. ${error.message}`;
-      }
-    }
-
-    function selectArchive() {
-      const archive = archives.find(({ id }) => id === archiveSelect.value);
-      const versions = availablePdfs(archive);
-      currentPreview.archiveId = archive.id;
-      selections.set(position.key, archive.id);
-      const current = archive.activeVersion ? `Current (v${archive.activeVersion})` : 'Current';
-      version.replaceChildren(...versions.map((entry) => new Option(entry ? `v${entry}` : current, entry)));
-      versionField.hidden = versions.length === 1;
-      controls.hidden = archiveField.hidden && versionField.hidden;
-      void renderPreview();
-    }
-
-    archiveSelect.addEventListener('change', selectArchive);
-    version.addEventListener('change', () => { void renderPreview(); });
-    selectArchive();
-  }
-
-  async function retrieve(position) {
+  async function viewResume(position) {
     const archive = selectedArchive(position);
-    const revision = preview?.key === position.key && preview.archiveId === archive.id ? preview.version : '';
     await mutate(async () => {
       announce('Opening resume…');
-      const body = revision ? { version: Number(revision) } : {};
-      const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body });
-      await activate(result);
-      setOpen(false);
+      if (archive.canLoad) {
+        const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body: {} });
+        await activate(result);
+        setOpen(false);
+        return;
+      }
+
+      const version = preferredPreviewVersion(archive);
+      const data = await request(`/api/resumes/${encodeURIComponent(archive.id)}`, { body: version ? { version } : {} });
+      if (!data?.draft || !data.resumeId) {
+        throw new Error('The companion could not open a preview for this resume.');
+      }
+      const viewingVersion = data.viewingVersion || data.draft.viewingVersion || data.draft.activeVersion || 1;
+      const details = { ...data.draft, resumeId: data.resumeId, retrievedVersion: viewingVersion };
+      await openReadOnlyPreview({ serverUrl: baseUrl, result: details, viewingVersion });
+      announce('');
     });
   }
 
@@ -286,12 +234,8 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
     const row = element('li', '', 'resume-row');
     row.dataset.position = position.key;
     const actions = element('div', '', 'resume-row-actions');
-    const selectedUrl = () => safeHttpUrl(selectedArchive(position)?.sourceUrl || position.sourceUrl);
-    const quickView = action('Quick View', 'resume-quick-view', () => openPreview(position, row, quickView));
-    quickView.setAttribute('aria-expanded', 'false');
-    quickView.disabled = !position.archives.some((archive) => availablePdfs(archive).length);
-    if (quickView.disabled) quickView.title = 'A PDF is not available for this position yet.';
-    const retrieveButton = action('Retrieve', 'resume-retrieve', () => { void retrieve(position); });
+    const selectedUrl = () => safeHttpUrl(selectedArchive(position)?.sourceUrl);
+    const viewButton = action('View', 'resume-retrieve', () => { void viewResume(position); }, EYE_ICON);
     const openJobButton = action('Job Post', 'resume-open-job', async () => {
       const url = selectedUrl();
       if (!url) return;
@@ -300,27 +244,47 @@ export function wireResumeLibrary({ getServerUrl, activate, setEditorVisible, on
       } catch (error) {
         announce(error?.message || 'Could not open job post.', true);
       }
-    });
-    const url = selectedUrl();
-    openJobButton.hidden = !url;
-    if (url) {
-      const host = displayUrlHost(url);
-      openJobButton.title = host ? `Open job post (${host})` : 'Open job post';
-      openJobButton.setAttribute('aria-label', `Open job post for ${position.name}`);
-    }
+    }, OPEN_LINK_ICON);
+    const syncArchiveActions = () => {
+      const archive = selectedArchive(position);
+      viewButton.disabled = !archive.canLoad && !canPreviewArchive(archive);
+      viewButton.title = viewButton.disabled ? 'No preview is available for this position yet.' : '';
+      const url = selectedUrl();
+      openJobButton.hidden = !url;
+      if (url) {
+        const host = displayUrlHost(url);
+        openJobButton.title = host ? `Open job post (${host})` : 'Open job post';
+        openJobButton.setAttribute('aria-label', `Open job post for ${position.name}`);
+      } else {
+        openJobButton.title = '';
+        openJobButton.removeAttribute('aria-label');
+      }
+    };
+    syncArchiveActions();
     const deleteButton = action('Delete', 'resume-delete', () => { void deleteResume(position); });
     deleteButton.disabled = !position.archives.some(({ canDelete }) => canDelete);
-    actions.append(quickView, retrieveButton, openJobButton, deleteButton);
+    actions.append(viewButton, openJobButton, deleteButton);
     row.append(element('h2', position.name, 'resume-row-name'));
     const date = displayDate(position.updatedAt);
     if (date) row.append(element('p', date, 'resume-row-meta'));
+    if (position.archives.length > 1) {
+      const archiveSelect = document.createElement('select');
+      archiveSelect.className = 'resume-archive-select';
+      archiveSelect.setAttribute('aria-label', 'Archive');
+      archiveSelect.replaceChildren(...position.archives.map((archive) => new Option(archiveLabel(archive), archive.id)));
+      archiveSelect.value = selectedArchive(position).id;
+      archiveSelect.addEventListener('change', () => {
+        selections.set(position.key, archiveSelect.value);
+        syncArchiveActions();
+      });
+      row.append(archiveSelect);
+    }
     row.append(actions);
     return row;
   }
 
   function renderRows() {
     const scrollTop = list.scrollTop;
-    clearPreview();
     if (!positions) {
       list.replaceChildren();
       return;

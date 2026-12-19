@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loopbackOrigin, pairInstalledCompanion, PAIRING_PROTOCOL } from '../server/companion-auth.mjs';
+import { loadConfig } from '../server/config.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -126,10 +128,28 @@ function wakeServer() {
 }
 
 async function main() {
-  await readNativeMessage();
+  const message = await readNativeMessage();
+  if (message?.action !== 'ensure_server' && message?.action !== 'pair') {
+    writeNativeMessage({ ok: false, code: 'COMPANION_UPDATE_REQUIRED', error: 'Update the companion and extension, then retry.' });
+    return;
+  }
+  const pairing = message.action === 'pair';
+  const origin = pairing ? loopbackOrigin(message.origin) : null;
+  if (pairing && (message.protocolVersion !== PAIRING_PROTOCOL || !origin || Number(new URL(origin).port || 80) !== PORT)) {
+    writeNativeMessage({ ok: false, code: !origin || Number(new URL(origin).port || 80) !== PORT
+      ? 'COMPANION_ORIGIN_MISMATCH' : 'COMPANION_UPDATE_REQUIRED' });
+    return;
+  }
+  const respond = async (alreadyRunning) => {
+    if (!pairing) writeNativeMessage({ ok: true, alreadyRunning, ready: true });
+    else {
+      const { dataDir } = loadConfig();
+      writeNativeMessage(await pairInstalledCompanion({ dataDir, origin, signal: AbortSignal.timeout(5000) }));
+    }
+  };
 
   if (await checkPing()) {
-    writeNativeMessage({ ok: true, alreadyRunning: true, ready: true });
+    await respond(true);
     return;
   }
 
@@ -138,7 +158,7 @@ async function main() {
   for (let i = 0; i < 30; i += 1) {
     await new Promise((r) => setTimeout(r, 400));
     if (await checkPing()) {
-      writeNativeMessage({ ok: true, alreadyRunning: false, ready: true });
+      await respond(false);
       return;
     }
   }
@@ -151,6 +171,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  writeNativeMessage({ ok: false, ready: false, error: err?.message || 'Native host failed' });
-  process.exit(1);
+  writeNativeMessage({ ok: false, ready: false, code: err.code || 'COMPANION_UNAVAILABLE', error: err?.message || 'Native host failed' });
+  process.exitCode = 1;
 });

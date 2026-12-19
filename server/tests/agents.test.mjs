@@ -279,7 +279,8 @@ test('DirectApiAdapter supports OpenAI, Anthropic, and Gemini APIs with session 
     }
 
     if (req.url.includes(':generateContent')) {
-      assert.match(req.url, /key=gem-test-key/);
+      assert.doesNotMatch(req.url, /gem-test-key/);
+      assert.equal(req.headers['x-goog-api-key'], 'gem-test-key');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -319,7 +320,7 @@ test('DirectApiAdapter supports OpenAI, Anthropic, and Gemini APIs with session 
     assert.equal(
       adapter.isSessionSeeded('s1', {
         model: 'gpt-4o-mini',
-        apiConfig: { provider: 'openai', baseUrl: `${baseUrl}/v1` },
+        apiConfig: { provider: 'openai', apiKey: 'sk-test', baseUrl: `${baseUrl}/v1` },
       }),
       true,
     );
@@ -354,7 +355,7 @@ test('DirectApiAdapter supports OpenAI, Anthropic, and Gemini APIs with session 
     assert.equal(g1.data.reply, 'gemini-ok');
 
     // 4. OpenRouter sends HTTP-Referer & X-Title headers and works with OPENROUTER_API_KEY
-    const orAdapter = new DirectApiAdapter({ env: { OPENROUTER_API_KEY: 'or-env-key' } });
+    const orAdapter = new DirectApiAdapter({ env: { OPENROUTER_API_KEY: 'or-env-key', API_PROVIDER: 'openrouter', API_BASE_URL: `${baseUrl}/v1` } });
     const orRes = await orAdapter.runUnifiedTurn({
       sessionKey: 's-or',
       prompt: 'hello openrouter',

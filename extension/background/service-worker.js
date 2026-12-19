@@ -1,26 +1,17 @@
 import { saveSettings } from '../settings-store.js';
+import { companionOrigin } from '../companion-client.js';
 import { pendingSelectionKey, removeWindowSession } from '../sidepanel/job-session-store.js';
 
 const CONTEXT_MENU_ID = 'tailor-resume-for-job';
-const CLEAR_BADGE_ALARM = 'clear-action-badge';
 const NATIVE_LAUNCHER_HOST = 'com.local.resume_tailor.launcher';
 const PREVIEW_WINDOW_KEY = 'previewWindowId';
+const nativePairings = new Map();
 
 async function configureSidePanelBehavior() {
   try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   } catch (err) {
     console.error('Failed to configure sidePanel behavior:', err);
-  }
-}
-
-async function flashBadge(text, color = '#161614') {
-  try {
-    await chrome.action.setBadgeText({ text });
-    await chrome.action.setBadgeBackgroundColor({ color });
-    await chrome.alarms.create(CLEAR_BADGE_ALARM, { delayInMinutes: 0.5 });
-  } catch (err) {
-    console.warn('Badge update failed:', err);
   }
 }
 
@@ -50,55 +41,44 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   }
 });
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== CONTEXT_MENU_ID || !tab) return;
-
+async function openPanelForCapture(tab, selectionText = '') {
+  if (tab?.id == null || tab.windowId == null) return;
+  const selection = selectionText.trim().slice(0, 25_000);
   try {
-    if (info.selectionText && info.selectionText.trim().length > 0) {
-      await chrome.storage.session.set({
+    await Promise.all([
+      chrome.sidePanel.open({ windowId: tab.windowId }),
+      chrome.storage.session.set({
         [pendingSelectionKey(tab.windowId)]: {
-          text: info.selectionText.trim(),
+          text: selection,
           url: tab.url || '',
           pageTitle: tab.title || '',
+          tabId: tab.id,
           windowId: tab.windowId,
           capturedAt: Date.now(),
         },
-      });
-    }
-
-    await chrome.sidePanel.open({ windowId: tab.windowId });
-    await flashBadge('JD', '#161614');
-
-    try {
-      await chrome.runtime.sendMessage({
-        type: 'CONTEXT_MENU_CAPTURED',
-        hasSelection: Boolean(info.selectionText?.trim()),
-        windowId: tab.windowId,
-      });
-    } catch {
-      // Side panel may still be initializing and will read pendingSelection from storage.session
-    }
+      }),
+    ]);
+    await chrome.runtime.sendMessage({
+      type: 'CAPTURE_ACTIVE_JOB',
+      tabId: tab.id,
+      windowId: tab.windowId,
+    }).catch(() => {});
   } catch (err) {
-    console.error('Failed to open side panel from context menu:', err);
+    console.error('Failed to open the job capture panel:', err);
   }
+}
+
+chrome.action.onClicked.addListener((tab) => {
+  void openPanelForCapture(tab);
 });
 
-chrome.commands.onCommand.addListener(async (command) => {
-  if (command !== 'open-resume-tailor') return;
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.windowId !== undefined) {
-      await chrome.sidePanel.open({ windowId: tab.windowId });
-    }
-  } catch (err) {
-    console.error('Failed to open side panel from command:', err);
-  }
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== CONTEXT_MENU_ID) return;
+  void openPanelForCapture(tab, info.selectionText);
 });
 
-chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === CLEAR_BADGE_ALARM) {
-    await chrome.action.setBadgeText({ text: '' });
-  }
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command === 'open-resume-tailor') void openPanelForCapture(tab);
 });
 
 chrome.windows.onRemoved.addListener(async (closedWindowId) => {
@@ -158,33 +138,22 @@ async function openOrFocusPreviewWindow({ focus = true } = {}) {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== 'object') return;
 
-  if (message.type === 'SAVE_PDF_AS') {
-    (async () => {
-      try {
-        const downloadId = await chrome.downloads.download({
-          url: message.url,
-          filename: message.filename,
-          saveAs: true,
-          conflictAction: 'uniquify',
-        });
-        await flashBadge(message.filename?.toLowerCase().endsWith('.tex') ? 'TeX' : 'PDF', '#1d6340');
-        sendResponse({ ok: true, downloadId });
-      } catch (err) {
-        sendResponse({ ok: false, error: err?.message || 'Save As download failed' });
-      }
-    })();
-    return true;
-  }
-
-  if (message.type === 'OPEN_PDF_PREVIEW') {
-    (async () => {
-      try {
-        await chrome.tabs.create({ url: message.url });
-        sendResponse({ ok: true });
-      } catch (err) {
-        sendResponse({ ok: false, error: err?.message || 'Could not open preview tab' });
-      }
-    })();
+  if (message.type === 'PAIR_COMPANION') {
+    if (_sender.id !== chrome.runtime.id || !_sender.url?.startsWith(chrome.runtime.getURL(''))) return;
+    let origin;
+    try { origin = companionOrigin(message.origin); }
+    catch {
+      sendResponse({ ok: false, code: 'COMPANION_ORIGIN_MISMATCH' });
+      return;
+    }
+    const key = JSON.stringify([origin, message.protocolVersion]);
+    if (!nativePairings.has(key)) {
+      const request = chrome.runtime.sendNativeMessage(NATIVE_LAUNCHER_HOST, {
+        action: 'pair', origin, protocolVersion: message.protocolVersion,
+      }).catch(() => ({ ok: false, code: 'COMPANION_PAIRING_REQUIRED' })).finally(() => nativePairings.delete(key));
+      nativePairings.set(key, request);
+    }
+    nativePairings.get(key).then(sendResponse);
     return true;
   }
 

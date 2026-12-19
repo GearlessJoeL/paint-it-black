@@ -1,19 +1,19 @@
-import { normalizeServerUrl } from './settings-store.js';
+import { companionFetch, CompanionConnectionError } from './companion-client.js';
 
-export async function discoverLocalModels({ serverUrl, baseUrl = '', apiKey = '', signal }) {
+export async function discoverLocalModels({ serverUrl, baseUrl = '', apiKey = '', inferencePolicy, signal }) {
   const timeout = AbortSignal.timeout(8_000);
   let response;
   try {
-    response = await fetch(`${normalizeServerUrl(serverUrl)}/api/models/local`, {
+    response = await companionFetch(serverUrl, '/api/models/local', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ baseUrl, apiKey }),
+      body: JSON.stringify({ baseUrl, apiKey, inferencePolicy }),
       credentials: 'omit',
       redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error instanceof CompanionConnectionError) throw error;
     throw new Error(timeout.aborted
       ? 'Model discovery timed out.'
       : 'Could not reach the companion to load models.');

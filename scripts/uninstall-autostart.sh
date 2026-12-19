@@ -33,7 +33,7 @@ stop_owned_wsl_keepalive() {
     fi
     rm -f "${pid_file}"
   fi
-  rm -f "${STATE_DIR}/wsl-launcher.sh"
+  rm -f "${STATE_DIR}/wsl-launcher.sh" "${STATE_DIR}/wsl-pairing.sh"
 }
 
 case "${OS_NAME}" in

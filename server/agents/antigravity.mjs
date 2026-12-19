@@ -1029,19 +1029,20 @@ export class AntigravityCliAdapter {
       if (modelArg) args.push('--model', modelArg);
       if (effortArg) args.push('--effort', effortArg);
       if (!isolated && conversationId) args.push('--conversation', conversationId);
-      args.push(`--print=${prompt}`);
-      return await this.#spawnAndCollect({ args, cwd, signal, onEvent });
+      if (isolated) args.push('--input-format', 'stream-json', '--print=');
+      else args.push(`--print=${prompt}`);
+      return await this.#spawnAndCollect({ args, cwd, signal, onEvent, ...(isolated ? { stdinPrompt: prompt } : {}) });
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
-  #spawnAndCollect({ args, cwd, signal, onEvent }) {
+  #spawnAndCollect({ args, cwd, signal, onEvent, stdinPrompt }) {
     return new Promise((resolve, reject) => {
       const spawnOpts = {
         cwd,
         env: this.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [stdinPrompt === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       };
       if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(this.binaryPath)) {
         spawnOpts.shell = true;
@@ -1088,7 +1089,9 @@ export class AntigravityCliAdapter {
 
       const handleLine = (line, streamName) => {
         handleAgyStreamLine(line, streamName, streamState, {
-          onEvent,
+          onEvent: stdinPrompt === undefined ? onEvent : (event) => {
+            if (event.kind === 'status') onEvent(event);
+          },
           onAuthError: (err) => {
             this.invalidateStatusCache();
             fail(err);
@@ -1115,6 +1118,12 @@ export class AntigravityCliAdapter {
       });
 
       child.on('error', fail);
+
+      if (stdinPrompt !== undefined) {
+        child.stdin.on('error', (err) => { if (err.code !== 'EPIPE') fail(err); });
+        const payload = JSON.stringify({ event: 'user', message: { content: stdinPrompt } }) + '\n';
+        child.stdin.end(payload, 'utf8');
+      }
 
       child.on('close', (code) => {
         if (settled) return;

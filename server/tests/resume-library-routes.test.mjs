@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
 import { loadConfig } from '../config.mjs';
-import { createCompanionServer } from '../index.mjs';
+import { COMPANION_EXTENSION_ORIGIN, createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
 import { RESUME_EDITOR_ORIGIN } from '../resume-editor.mjs';
 
@@ -62,7 +62,7 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   const base = `http://127.0.0.1:${server.address().port}`;
   function request(url, body) {
     return fetch(base + url, body === undefined ? {} : {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'chrome-extension://fixture' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: COMPANION_EXTENSION_ORIGIN },
       body: JSON.stringify(body),
     });
   }

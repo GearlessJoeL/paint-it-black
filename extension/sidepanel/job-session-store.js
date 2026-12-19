@@ -135,7 +135,7 @@ export async function clearDeletedResumeFromSessions(resumeId) {
     if (!deletedDraft && !deletedMessage) return null;
     return {
       ...session,
-      ...(deletedDraft && { resumeId: '', resumeServerUrl: '', lastResult: null, viewingVersion: null, inlineResumeOpen: false }),
+      ...(deletedDraft && { resumeId: '', resumeServerUrl: '', lastResult: null, viewingVersion: null }),
       messages: session.messages?.map((message) =>
         message.result?.resumeId === resumeId ? { ...message, result: null } : message),
     };
