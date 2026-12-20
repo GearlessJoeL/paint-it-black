@@ -8,7 +8,7 @@ import { resolveJobIdentity, sameJobPosting } from '../extension/shared/job-iden
 import { ResumeLibrary } from './resume-library.mjs';
 import { createResumeEditor, RESUME_EDITOR_ORIGIN } from './resume-editor.mjs';
 import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mjs';
-import { resumeItemId } from './resume-workspaces.mjs';
+import { resumeItemId, resumeMasterId } from './resume-workspaces.mjs';
 import { discardPendingEdit, peekPendingEdit } from './structured-edit-confirm.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createReviewStore, publicCandidate, reviewError, reviewFingerprint } from './review-store.mjs';
@@ -46,7 +46,8 @@ function presentDraft(draft, workspace) {
   const downloadUrl = hasPdf ? `${directory}/pdf${query}` : null;
   const texUrl = hasTex ? `${directory}/tex${query}` : null;
   return {
-    ...draft, resumeId, downloadUrl, tailoredDownloadUrl: downloadUrl, texUrl, hasPdf, hasTex,
+    ...draft, resumeId, masterId: resumeMasterId(workspace, draft.masterUsed),
+    downloadUrl, tailoredDownloadUrl: downloadUrl, texUrl, hasPdf, hasTex,
     activePdfUrl: downloadUrl, activeTexUrl: texUrl, activeHasPdf: hasPdf, activeHasTex: hasTex,
     revisions: (draft.revisions || []).map((revision) => ({
       ...revision, ...archivedFiles(resumeId, { pdf: revision.hasPdf !== false, tex: revision.hasTex !== false }, revision.version),
@@ -230,6 +231,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     const draft = {
       ...details,
       ...(details && { masterUsed: item.masterFilename }),
+      masterId: item.masterId,
       resumeId: item.id,
       folderSlug: item.folderSlug || item.positionSlug,
       jobId: details?.jobId || item.id,
@@ -368,7 +370,12 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid resume action.');
       const result = await exclusive(async () => {
         const id = (restore || action)[1];
-        if (!restore && action[2] === 'delete') return library.delete(id, { replacementId: body.replacementId });
+        if (!restore && action[2] === 'delete') {
+          if (await reviewStore.read(id)) {
+            throw reviewError('Review or discard the pending preview before deleting this draft.', 'RESUME_REVIEW_EXISTS');
+          }
+          return library.delete(id, { replacementId: body.replacementId, previousMasterOf: body.previousMasterOf });
+        }
         const item = await library.lookup(id);
         if (!item) fail(404, 'This resume is no longer in the library.');
         if (!restore) return loadItem(item, body);
@@ -548,7 +555,9 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       if (existing && options.durable && pathname !== '/api/chat') {
         const pending = await readCandidate(item, tailor, existing);
         if (pending && pending.id !== body.replacesCandidateId) {
-          throw reviewError('Review or discard the current candidate before regenerating.', 'RESUME_REVIEW_EXISTS');
+          const error = reviewError('Review or discard the current candidate before regenerating.', 'RESUME_REVIEW_EXISTS');
+          error.pendingCandidate = { id: pending.id, resumeId: pending.resumeId };
+          throw error;
         }
       }
       const method = options.durable && pathname === '/api/tailor' && item?.kind === 'draft'

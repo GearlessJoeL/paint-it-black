@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
+import { resumeMasterId } from './resume-workspaces.mjs';
 import { compileLatex } from './latex.mjs';
 import { findMatchingBrace, hasBalancedLatexBraces } from './latex-slots.mjs';
 import { extractResumePdfText } from './pdf-extract.mjs';
@@ -181,6 +182,7 @@ export async function setResumeArchive(config, rawPath, { reset = false } = {}) 
     resumeLibraryRoots: roots,
   };
   delete next.resumeMasterFilename;
+  delete next.previousMasterId;
   if (reset) delete next.resumeArchiveRoot;
   else next.resumeArchiveRoot = canonicalDir;
   if (config.resumeExplicitRoot) next.resumeLibraryForRoot = config.resumeExplicitRoot;
@@ -201,6 +203,7 @@ export async function setResumeArchive(config, rawPath, { reset = false } = {}) 
     resumeSource: hasMaster ? 'user' : null,
     resumeConfigured: hasMaster,
     resumeMasterFilename: null,
+    previousMasterId: null,
     resumeLibraryRoots: roots,
   });
 
@@ -220,6 +223,9 @@ export async function activateResumeMaster(config, directory, { filename = null,
     throw new Error('The replacement master is no longer available.');
   }
   const previous = config.resumeConfigured ? config.resumeRepoDir : null;
+  const previousWorkspace = previous && await fs.realpath(previous).catch(() => null);
+  const previousMasterId = previousWorkspace && resumeMasterId(previousWorkspace,
+    config.resumeMasterFilename || listMasterResumes(previousWorkspace)[0]?.filename);
   const roots = [...new Set([...(config.resumeLibraryRoots || []), previous].filter((root) => root && root !== directory))];
   const file = path.join(config.dataDir, 'config.json');
   let saved = {};
@@ -230,6 +236,8 @@ export async function activateResumeMaster(config, directory, { filename = null,
     throw new Error('The local setup configuration must be a JSON object. Existing resume settings were preserved.');
   }
   const next = { ...saved, resumeRepoDir: directory, resumeSource: 'user', resumeConfigured: true, resumeLibraryRoots: roots };
+  if (previousMasterId) next.previousMasterId = previousMasterId;
+  else delete next.previousMasterId;
   if (filename) next.resumeMasterFilename = filename;
   else delete next.resumeMasterFilename;
   if (config.resumeExplicitRoot) next.resumeLibraryForRoot = config.resumeExplicitRoot;
@@ -243,7 +251,7 @@ export async function activateResumeMaster(config, directory, { filename = null,
     await fs.rm(temporary, { force: true });
   }
   Object.assign(config, { resumeRepoDir: directory, resumeSource: 'user', resumeConfigured: true,
-    resumeMasterFilename: filename, resumeLibraryRoots: roots });
+    resumeMasterFilename: filename, previousMasterId, resumeLibraryRoots: roots });
 }
 
 export function createResumeSetup({ config, registry, compiler = compileLatex, extractPdfText = extractResumePdfText, texPreparer = ensureTex, folderPicker = defaultPickArchiveFolder }) {

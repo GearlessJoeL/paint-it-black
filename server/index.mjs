@@ -168,7 +168,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
       if (req.method === 'POST' && pathname === '/api/setup/archive') {
         const body = await readJsonBody(req, 16 * 1024);
-        sendJson(res, 200, await resumeSetup.setArchive(body));
+        sendJson(res, 200, await libraryRoutes.withLibraryMutation(() => resumeSetup.setArchive(body)));
         return;
       }
 

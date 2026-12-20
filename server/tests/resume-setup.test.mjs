@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildImportFolderName, createResumeSetup, MAX_RESUME_UPLOAD_BYTES } from '../resume-setup.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
+import { ResumeLibrary } from '../resume-library.mjs';
 
 const LATEX = '\\documentclass{article}\n\\begin{document}Alex Example. Team member at Example Cafe, 2022--2025.\\end{document}\n';
 const PDF = Buffer.from('%PDF-1.7\nfictional PDF fixture');
@@ -97,6 +98,8 @@ test('a reviewed multi-page TeX import replaces the master only after activation
   const deps = await fixture(t);
   const setup = createResumeSetup(deps);
   const first = await setup.importResume(upload());
+  const library = new ResumeLibrary({ config: deps.config });
+  const firstMaster = (await library.list()).items.find((item) => item.active);
   const compile = deps.compiler;
   deps.compiler = async (options) => {
     const result = await compile(options);
@@ -106,10 +109,19 @@ test('a reviewed multi-page TeX import replaces the master only after activation
   const staged = await secondSetup.importResume({ ...upload(), review: true });
   assert.equal(staged.pages, 2);
   assert.equal(deps.config.resumeRepoDir, first.resumeRepoDir);
+  assert.equal((await library.list()).items.some((item) => item.canQuickDelete), false);
   assert.match((await secondSetup.readReviewPdf(staged.reviewId)).toString(), /^%PDF/);
   const activated = await secondSetup.activateReviewedImport(staged.reviewId);
   assert.equal(activated.pages, 2);
   assert.equal(deps.config.resumeRepoDir, activated.resumeRepoDir);
+  const { items } = await library.list();
+  const previous = items.find((item) => item.previous);
+  const active = items.find((item) => item.active);
+  assert.equal(previous.id, firstMaster.id);
+  assert.equal(previous.canQuickDelete, true);
+  assert.notEqual(active.id, previous.id);
+  assert.equal(active.name, previous.name);
+  assert.equal(active.canQuickDelete, false);
   assert.equal(await fs.readFile(path.join(first.resumeRepoDir, 'resume.tex'), 'utf8'), LATEX);
   await assert.rejects(secondSetup.readReviewPdf(staged.reviewId), { statusCode: 404 });
 });

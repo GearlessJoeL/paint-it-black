@@ -276,6 +276,24 @@
     border-color: var(--border-color);
   }
 
+  .master-source {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    &.is-earlier {
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+    }
+    button { flex-shrink: 0; }
+  }
+
   .job-editor {
     display: flex;
     flex-direction: column;
@@ -674,6 +692,17 @@
     line-height: 1.48;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  .msg-user.msg-command {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 9px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    &::before { content: '✓'; color: var(--success-fg); }
   }
 
   .msg-assistant {

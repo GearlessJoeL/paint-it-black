@@ -6,6 +6,7 @@ import {
   discoverResumeWorkspaces,
   preserveLegacyOwnership,
   resumeItemId,
+  resumeMasterId,
   revisionDirectories,
 } from './resume-workspaces.mjs';
 import { buildOutputNames, slugifySegment } from './slug.mjs';
@@ -216,6 +217,9 @@ function publicItem(item) {
   const { id, kind, name, filename, companyName, jobTitle, workspaceLabel, updatedAt, active,
     canLoad, canDelete, files, versions, activeVersion, positionSlug, positionKey, sourceUrl } = item;
   return { id, kind, name, filename, companyName, jobTitle, workspaceLabel, updatedAt, active, canLoad, canDelete,
+    ...(kind === 'draft' && { masterId: item.masterId }),
+    ...(kind === 'master' && { importedAt: item.importedAt, previous: item.previous,
+      draftCount: item.draftCount, canQuickDelete: item.canQuickDelete }),
     positionSlug, positionKey, sourceUrl: sourceUrl || '',
     hasPdf: Boolean(files.pdf), hasTex: Boolean(files.tex),
     versions: versions.map(({ version, files: row }) => ({ version, hasPdf: Boolean(row.pdf), hasTex: Boolean(row.tex) })),
@@ -227,9 +231,22 @@ function workspaceLabel(workspace, active, managed) {
   return active ? 'Current resume workspace' : managed ? 'Earlier import' : displayText(path.basename(workspace));
 }
 
-async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, workspaces, blockedRoots }) {
+// A user-supplied master can also be named resume.tex. Quick deletion only
+// applies to files from a recognized import, never the directory itself.
+function isManagedMaster(item) {
+  const folder = path.basename(item.workspace);
+  if (!item.importedAt || item.stem !== 'resume' ||
+      !/^(?:resume-\d+-[0-9a-f]+|[a-z0-9][a-z0-9-]*-\d{4}-\d{2}-\d{2}-[0-9a-f]{4})$/i.test(folder)) return false;
+  const original = /\.tex$/i.test(item.name) ? 'original.tex.txt' : 'original.pdf';
+  const allowed = new Set(['resume.tex', 'resume.pdf', 'resume-import.json', original]);
+  return item.assets.some(({ filename }) => filename === original) &&
+    item.assets.every(({ filename }) => allowed.has(filename));
+}
+
+async function scanWorkspace(workspace, { activeWorkspace, importsRoot, archiveRoot, config, workspaces, blockedRoots }) {
   const current = workspace === activeWorkspace;
-  const managed = importsRoot && path.dirname(workspace) === importsRoot;
+  const managed = path.dirname(workspace) === importsRoot || (path.dirname(workspace) === archiveRoot &&
+    Boolean(await safeFile(workspace, 'resume-import.json')));
   const label = workspaceLabel(workspace, current, managed);
   const pairs = await looseFiles(workspace, blockedRoots);
   const preferred = [...pairs.values()].filter(({ files }) => files.tex?.filename.endsWith('.tex') &&
@@ -252,7 +269,9 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
     if (managed && stem === 'original' && pairs.get('resume')?.files.tex) continue;
     const topLevelTex = files.tex && path.dirname(files.tex.path) === workspace;
     const active = Boolean(topLevelTex && files.tex.filename === activeFilename);
-    const master = topLevelTex && (active || (recognizeKnownMasters && KNOWN_MASTERS.has(files.tex.filename)));
+    const id = resumeItemId('source', workspace, stem);
+    const previous = Boolean(topLevelTex && !active && id === config.previousMasterId);
+    const master = topLevelTex && (active || previous || (recognizeKnownMasters && KNOWN_MASTERS.has(files.tex.filename)));
     const kind = master ? 'master' : 'loose';
     const imported = managed && master && stem === 'resume';
     const importAssets = imported
@@ -263,9 +282,10 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
     const containingFolder = path.dirname(stem);
     const sourceLabel = containingFolder === '.' ? label : `${label} · ${displayText(containingFolder)}`;
     const originalName = typeof meta.filename === 'string' && !/[/\\]/.test(meta.filename) && displayText(meta.filename);
+    const importedAt = originalName && dateOr(meta.importedAt, null);
     if (master) masters.add(files.tex.filename);
     items.push({
-      id: resumeItemId('source', workspace, stem), kind, workspace, stem, files,
+      id, kind, workspace, stem, files, previous, importedAt: importedAt || undefined,
       assets: [...assets, ...importAssets], versions: [], active, canLoad: true, canDelete: true,
       updatedAt: dateOr(meta.importedAt, latestDate(assets)),
       name: originalName || filename, filename, workspaceLabel: sourceLabel,
@@ -274,13 +294,17 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
   }
 
   const tailoredRoot = path.join(workspace, 'tailored');
+  let unresolvedDraft = false;
   for (const entry of await directoryEntries(tailoredRoot)) {
     if (!entry.isDirectory() || !SLUG.test(entry.name)) continue;
     const folderSlug = entry.name;
     const directory = path.join(tailoredRoot, folderSlug);
     if (!(await safeStat(directory, true))) continue;
     const recovered = await recoverArchivePublication(directory).then(() => true, () => false);
-    if (!recovered) continue;
+    if (!recovered) {
+      unresolvedDraft = true;
+      continue;
+    }
     const canonicalPdfName = `resume-${folderSlug}.pdf`;
     const metadata = await readMetadata(await safeFile(directory, 'metadata.json'));
     const namedPdf = archivePdfFilename(metadata.pdfFilename, canonicalPdfName);
@@ -288,7 +312,11 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
     const pdf = await safeFile(directory, namedPdf) ||
       (namedPdf === canonicalPdfName ? null : await safeFile(directory, canonicalPdfName)) ||
       await safeFile(directory, 'resume.pdf');
-    if (!tex && !pdf) continue;
+    if (!tex && !pdf) {
+      const id = resumeItemId('draft', workspace, folderSlug);
+      if (await lstat(path.join(config.dataDir, 'review-candidates', id + '.json'))) unresolvedDraft = true;
+      continue;
+    }
     const files = { tex, pdf };
     const assets = (await Promise.all([...new Set([...DRAFT_FILES, canonicalPdfName, namedPdf])]
       .map((name) => safeFile(directory, name)))).filter(Boolean);
@@ -323,6 +351,7 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
       (metadata.masterUsed === undefined && masters.size === 1 ? [...masters][0] : undefined);
     items.push({
       id: resumeItemId('draft', workspace, folderSlug), kind: 'draft', workspace, folderSlug, files,
+      masterId: resumeMasterId(workspace, masterFilename),
       assets: [...assets, ...scoped.assets, ...legacy.assets],
       name: `${position.companyName} · ${position.jobTitle}`,
       filename: pdf?.filename || tex.filename, ...position, sourceUrl, workspaceLabel: label,
@@ -331,6 +360,22 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, config, 
       activeVersion: Number.isSafeInteger(metadata.activeVersion) && metadata.activeVersion > 0 ? metadata.activeVersion : versions.at(-1)?.version,
       legacyDirectory: revisions.legacyOwned ? revisions.legacyDir : undefined,
     });
+  }
+  const drafts = items.filter(({ kind }) => kind === 'draft');
+  for (const item of items) {
+    // A custom top-level master can outlive several imports. Its drafts still
+    // reference it by ID even after another file becomes the previous master.
+    if (item.kind === 'loose' && item.files.tex && path.dirname(item.files.tex.path) === workspace &&
+        drafts.some(({ masterId }) => masterId === item.id)) {
+      item.kind = 'master';
+      item.masterFilename = item.files.tex.filename;
+    }
+    if (item.kind !== 'master') continue;
+    item.draftCount = drafts.filter(({ masterId }) => masterId === item.id || !masterId).length;
+    const inUse = item.draftCount > 0 || unresolvedDraft;
+    // Older clients send an ordinary delete request without previousMasterOf.
+    if (!item.active && inUse) item.canDelete = false;
+    item.canQuickDelete = item.previous && !inUse && isManagedMaster(item);
   }
   return items;
 }
@@ -362,16 +407,17 @@ export class ResumeLibrary {
   }
 
   async #catalog() {
-    const [workspaces, activeWorkspace, importsRoot, revisionsRoot, dataRoot] = await Promise.all([
+    const [workspaces, activeWorkspace, importsRoot, archiveRoot, revisionsRoot, dataRoot] = await Promise.all([
       discoverResumeWorkspaces(this.config),
       fs.realpath(this.config.resumeRepoDir).catch(() => null),
       canonicalDirectory(path.join(this.config.dataDir, 'resume')),
+      canonicalDirectory(this.config.resumeArchiveRoot),
       canonicalDirectory(this.config.revisionsDir),
       canonicalDirectory(this.config.dataDir),
     ]);
     const config = { ...this.config, revisionsDir: revisionsRoot || this.config.revisionsDir };
     const blockedRoots = new Set([...workspaces, dataRoot, importsRoot, revisionsRoot]);
-    const context = { activeWorkspace, importsRoot, config, workspaces, blockedRoots };
+    const context = { activeWorkspace, importsRoot, archiveRoot, config, workspaces, blockedRoots };
     const items = (await Promise.all(workspaces.map((workspace) => scanWorkspace(workspace, context)))).flat();
     const ownedLegacy = new Set(items.map(({ legacyDirectory }) => legacyDirectory).filter(Boolean));
     for (const entry of await directoryEntries(revisionsRoot)) {
@@ -449,11 +495,17 @@ export class ResumeLibrary {
     return assets;
   }
 
-  async delete(id, { replacementId } = {}) {
+  async delete(id, { replacementId, previousMasterOf } = {}) {
     const { items, workspaces } = await this.#catalog();
     const item = items.find((entry) => entry.id === id);
     if (!item) throw failure('The resume was not found. Refresh the library and try again.', 404);
-    if (!item.canDelete) throw failure('This resume is available for preview and export.', 409);
+    if (previousMasterOf !== undefined && (!item.canQuickDelete || item.kind !== 'master' ||
+        !items.some((entry) => entry.active && entry.id === previousMasterOf))) {
+      throw failure('The previous master changed or is still needed by saved drafts. Both resumes were kept.', 409);
+    }
+    if (!item.canDelete) throw failure(item.kind === 'master'
+      ? 'This master is still needed by a saved draft or pending preview.'
+      : 'This resume is available for preview and export.', 409);
     let replacement;
     if (item.active) {
       replacement = items.find((entry) => entry.id === replacementId && entry.id !== item.id && entry.kind === 'master' && entry.files.tex);

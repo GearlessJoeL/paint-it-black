@@ -14,6 +14,7 @@ import { describeBackendRoute, inferencePolicyFor, modelEndpointOrigin } from '.
 import { wireJobBoardPermission } from '../shared/job-permissions.js';
 import { companionFetch, pairCompanion, pairCompanionWithCode } from '../companion-client.js';
 import { pdfTabUrl } from '../pdf-files.js';
+import { MASTER_CHANGED_KEY, masterLabel, readMasterContext, showMasterChange } from '../shared/master-change.js';
 
 const $ = (id) => document.getElementById(id);
 const ids = [
@@ -102,6 +103,22 @@ function setSaveStatus(text = '', statusState = '') {
 function setArchiveStatus(text = '', statusState = '') {
   els['archive-status'].textContent = text;
   els['archive-status'].dataset.state = statusState;
+}
+
+async function refreshMaster(origin, { changed = false, imported = false } = {}) {
+  const label = $('active-master');
+  if (changed) {
+    // Activation may leave every backend setting unchanged.
+    await chrome.storage.session.set({ [MASTER_CHANGED_KEY]: { serverUrl: origin, id: crypto.randomUUID() } });
+  }
+  const context = await readMasterContext(origin);
+  if (origin !== serverUrl()) return;
+  label.hidden = !context.active;
+  label.textContent = context.active ? `Active master · ${masterLabel(context.active)}` : '';
+  if (imported && context.active && context.previous) {
+    const choice = await showMasterChange(origin, context);
+    if (choice === 'deleted') setSaveStatus('Previous master deleted. The updated master is active.', 'saved');
+  }
 }
 
 function isArchiveDirty() {
@@ -522,7 +539,7 @@ async function applyArchiveDir({ reset = false } = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(reset ? { reset: true } : { resumeRepoDir: target }),
     });
-    const displayDir = result.resumeArchiveRoot || result.resumeRepoDir || '';
+    const displayDir = result.resumeArchiveRoot || result.defaultArchiveRoot || result.resumeRepoDir || '';
     state.archiveDir = displayDir;
     state.archiveCustom = Boolean(result.resumeArchiveRoot);
     els['archive-dir'].value = displayDir;
@@ -530,6 +547,7 @@ async function applyArchiveDir({ reset = false } = {}) {
       ? `Archive updated · Found ${result.masters?.join(', ') || 'resume.tex'}`
       : 'Archive updated · Ready to import a resume below';
     setArchiveStatus(summary, 'saved');
+    void refreshMaster(serverUrl(), { changed: true }).catch(() => {});
     els['connection-detail'].textContent = result.resumeConfigured
       ? 'Your resume is configured. You can import a replacement below; existing files stay unchanged.'
       : 'The companion and LaTeX are ready. Choose your own resume below to finish setup.';
@@ -578,7 +596,8 @@ async function connect() {
     els['manual-pairing'].hidden = true;
     els['connection-status'].textContent = state.ready ? 'Connected' : 'Setup needed';
     els['connection-status'].dataset.ready = String(state.ready);
-    const archiveDir = status.resumeArchiveRoot || status.resumeRepoDir || health.resumeRepoDir || '';
+    const archiveDir = status.resumeArchiveRoot || status.defaultArchiveRoot || status.resumeRepoDir || '';
+    void refreshMaster(serverUrl()).catch(() => {});
     state.archiveDir = archiveDir;
     state.archiveCustom = Boolean(status.resumeArchiveRoot);
     if (document.activeElement !== els['archive-dir']) {
@@ -792,6 +811,8 @@ async function finishImport(activate) {
     els['activate-import'].hidden = els['discard-import'].hidden = true;
     els['resume-folder-hint'].hidden = els.done.hidden = false;
     setSaveStatus('Settings saved.', 'saved');
+    await refreshMaster(pending.choices.serverUrl, { changed: true, imported: true })
+      .catch(() => setSaveStatus('Master updated. Reconnect to check the previous import.', 'saved'));
   } catch (error) {
     errorMessage(error.message);
   } finally {

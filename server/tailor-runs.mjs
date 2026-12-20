@@ -97,7 +97,13 @@ export function createTailorRuns(dataDir) {
       const cancelled = controller.signal.aborted;
       entry.status.state = cancelled ? 'cancelled' : 'failed';
       entry.status.code = cancelled ? 'RUN_CANCELLED' : error.code || 'TAILOR_FAILED';
-      drain(entry, 'error', { code: entry.status.code, message: cancelled ? 'Stopped.' : error.message || 'Request failed' });
+      const failure = { code: entry.status.code, message: cancelled ? 'Stopped.' : error.message || 'Request failed' };
+      if (failure.code === 'RESUME_REVIEW_EXISTS' && error.pendingCandidate) {
+        const { id, resumeId } = error.pendingCandidate;
+        entry.status.pendingCandidate = { id, resumeId };
+        failure.pendingCandidate = entry.status.pendingCandidate;
+      }
+      drain(entry, 'error', failure);
     }).then(async () => {
       entry.status.completedAt = new Date().toISOString();
       await writeLocalRecord(file, entry.status);

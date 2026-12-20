@@ -14,6 +14,11 @@ import { testAgentConnection } from '../agent-connection.js';
 import { companionFetch } from '../companion-client.js';
 import { fetchPdf, savePdfAs } from '../pdf-files.js';
 import { candidateAction } from '../resume-candidates.js';
+import {
+  REVIEW_ACTIVITY_KEY, acknowledgeReviewActivity, onPdfSaved, pendingReviewActivities,
+  reviewActivityForSession, reviewActivityText,
+} from './review-activity.js';
+import { MASTER_CHANGED_KEY, masterLabel, readMasterContext, showMasterChange } from '../shared/master-change.js';
 import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { wireResumeLibrary } from './resume-library.js';
 import { displayUrlHost, safeHttpUrl } from './resume-positions.js';
@@ -92,6 +97,8 @@ const state = {
   browsingResumes: false,
   resumeId: '',
   resumeServerUrl: '',
+  keptForMaster: '',
+  masterPrompt: null,
   archiveTabUrl: '',
   lastResult: null,
   viewingVersion: null,
@@ -128,6 +135,9 @@ const els = {
   jobHeadline: document.getElementById('job-headline'),
   jobCaptureSource: document.getElementById('job-capture-source'),
   jobCaptureHint: document.getElementById('job-capture-hint'),
+  masterSource: document.getElementById('master-source'),
+  masterLabel: document.getElementById('master-label'),
+  btnSwitchMaster: document.getElementById('btn-switch-master'),
   btnPasteJob: document.getElementById('btn-paste-job'),
   btnAcceptJobCapture: document.getElementById('btn-accept-job-capture'),
   jdCountBadge: document.getElementById('jd-count-badge'),
@@ -302,6 +312,12 @@ function setJobCapture(capture) {
   else if (['checking', 'parked'].includes(capture.status)) setJobEditorOpen(false);
   updateJobDisplay();
   setBusy(Boolean(state.activeAbortController));
+  if (['ready', 'manual', 'archive'].includes(capture.status)) {
+    if (!state.initializing && !state.browsingResumes) void checkMasterSource();
+  } else {
+    state.masterPrompt?.abort();
+    els.masterSource.hidden = true;
+  }
 }
 
 function canGenerateForCapture() {
@@ -477,6 +493,7 @@ async function persistActiveSession() {
       jobDescriptionManual: state.jobDescriptionManual,
       resumeId: state.resumeId,
       resumeServerUrl: state.resumeServerUrl,
+      keptForMaster: state.keptForMaster,
       archiveTabUrl: state.archiveTabUrl,
       archiveTabId: state.archiveTabId,
       manualJobTabId: state.manualJobTabId,
@@ -488,15 +505,45 @@ async function persistActiveSession() {
       composerText: els.chatInput.value,
       messages: state.messages.slice(-40),
     });
+    return true;
   } catch (error) {
     if (/quota/i.test(error.message)) {
       showToast('Chrome session storage is full. Recent conversation changes could not be saved.', 'error');
     }
+    return false;
+  }
+}
+
+function addCommand(text, id = crypto.randomUUID()) {
+  if (!text || state.messages.some((message) => message.id === id)) return;
+  state.messages.push({ role: 'user', intent: 'command', id, text });
+}
+
+async function receiveReviewActivity(activity) {
+  if (!activity) return;
+  if (activity.action === 'discard' && activity.candidateId && activity.candidateId === state.lastResult?.candidate?.id) {
+    state.lastResult = { ...state.lastResult, candidate: null };
+    renderActiveDraftStrip();
+  }
+  addCommand(activity.text, activity.id);
+  renderChatThread();
+  if (await persistActiveSession()) await acknowledgeReviewActivity(activity);
+}
+
+async function recoverReviewActivity() {
+  const { sessionToken } = state;
+  if (!state.lastResult?.resumeId) return;
+  for (const activity of await pendingReviewActivities(state)) {
+    if (sessionToken !== state.sessionToken) return;
+    await receiveReviewActivity(activity);
   }
 }
 
 function resetSession() {
   const hadScopedResume = Boolean(state.resumeId);
+  state.masterPrompt?.abort();
+  state.keptForMaster = '';
+  els.masterSource.hidden = true;
   state.sessionToken += 1;
   state.sessionKey = crypto.randomUUID();
   state.previewOwnerId = crypto.randomUUID();
@@ -608,6 +655,15 @@ function applyDraftRevision(update, options) {
   return true;
 }
 
+async function readResumeDraft(serverUrl, resumeId, signal) {
+  const response = await companionFetch(serverUrl, `/api/resumes/${encodeURIComponent(resumeId)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', cache: 'no-store', signal,
+  });
+  if (!response.ok) return null;
+  const data = await response.json();
+  return data.kind === 'draft' && data.resumeId === resumeId && data.draft?.resumeId === resumeId ? data.draft : null;
+}
+
 async function refreshActiveResume() {
   const { sessionToken } = state;
   const resumeId = state.lastResult?.resumeId;
@@ -619,18 +675,66 @@ async function refreshActiveResume() {
     const committed = saved[RESUME_REVISION_COMMITTED_KEY];
     if (committed && applyDraftRevision(committed)) void applyResumeRevisionCommitToSessions(committed).catch(() => {});
     const { lastResult } = state;
-    const response = await companionFetch(serverUrl, `/api/resumes/${encodeURIComponent(resumeId)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-      cache: 'no-store', signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) return;
-    const { kind, resumeId: returnedId, draft: result } = await response.json();
-    if (kind !== 'draft' || returnedId !== resumeId || state.sessionToken !== sessionToken ||
+    const result = await readResumeDraft(serverUrl, resumeId, AbortSignal.timeout(5000));
+    if (!result || state.sessionToken !== sessionToken ||
         state.lastResult !== lastResult || state.activeAbortController) return;
     if (applyDraftRevision({ serverUrl, resumeId, result }, { refresh: true })) await persistActiveSession();
   } catch {
     // Keep the cached draft available while the companion cannot be reached.
   }
+}
+
+// Reopening a job and older Companions' review errors have no candidate ID.
+// Never guess between archives or follow a URL that now advertises another job.
+async function findReviewDraft(serverUrl, posting, masterId, signal) {
+  if (!posting.sourceUrl || !posting.companyName || !posting.jobTitle) return null;
+  const response = await companionFetch(serverUrl, '/api/resumes', { signal });
+  if (!response.ok) return null;
+  const { items } = await response.json();
+  const master = items.find((item) => item.kind === 'master' && item.active);
+  if (!master || (masterId && masterId !== master.id)) return null;
+  const matches = items.filter((item) => item.kind === 'draft' && item.canLoad &&
+    (item.masterId ? item.masterId === master.id : item.workspaceLabel === master.workspaceLabel) &&
+    item.sourceUrl === posting.sourceUrl && sameJobPosting(posting, item));
+  if (matches.length !== 1) return null;
+  const draft = await readResumeDraft(serverUrl, matches[0].id, signal);
+  return draft?.masterUsed === master.filename && draft.sourceUrl === posting.sourceUrl && sameJobPosting(posting, draft)
+    ? draft : null;
+}
+
+async function restoreCandidate(serverUrl, { reference, signal, isCurrent } = {}) {
+  const { sessionToken, lastResult, resumeId, sourceUrl, capture } = state;
+  if (reference && (!reference.id || !reference.resumeId)) return false;
+  const posting = { sourceUrl, companyName: els.companyInput.value.trim(), jobTitle: els.jobTitleInput.value.trim() };
+  const target = reference?.resumeId || lastResult?.resumeId;
+  if (lastResult && lastResult.resumeId !== target) return false;
+  const timeout = AbortSignal.timeout(5000);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const draft = target ? await readResumeDraft(serverUrl, target, requestSignal)
+    : await findReviewDraft(serverUrl, posting, resumeId, requestSignal);
+  const candidate = draft?.candidate;
+  if (!candidate?.id || draft.readOnly || candidate.resumeId !== draft.resumeId ||
+      (reference && candidate.id !== reference.id) || (lastResult && compareDraftRevisions(draft, lastResult) < 0)) return false;
+  if (state.sessionToken !== sessionToken || state.lastResult !== lastResult || state.resumeId !== resumeId ||
+      currentResumeServerUrl() !== serverUrl || signal?.aborted || (isCurrent && !isCurrent())) return false;
+  if (!lastResult && sourceUrl && draft.sourceUrl !== sourceUrl) return false;
+  if (!target && (state.capture !== capture || state.sourceUrl !== sourceUrl ||
+      els.companyInput.value.trim() !== posting.companyName || els.jobTitleInput.value.trim() !== posting.jobTitle ||
+      (isCurrent && state.jobDescriptionManual))) return false;
+
+  // This is still the saved revision, with an unsaved preview. Keep the job
+  // and chat intact and skip the normal first-generation PDF export.
+  state.lastResult = draft;
+  state.resumeId = draft.resumeId;
+  state.resumeServerUrl = serverUrl;
+  state.viewingVersion = activeDraftVersion(draft);
+  renderActiveDraftStrip();
+  if (!state.messages.length) renderChatThread();
+  await persistActiveSession();
+  if (state.sessionToken === sessionToken && state.lastResult === draft) {
+    await publishPreviewSession({ sameWindowOnly: Boolean(isCurrent) });
+  }
+  return true;
 }
 
 function draftViewAssets(result, version) {
@@ -1281,8 +1385,6 @@ function renderActiveDraftStrip() {
   if (candidate?.conflict) els.candidateLabel.textContent = 'Draft changed. Review before applying.';
   else if (needsPageTarget) els.candidateLabel.textContent = 'Choose a page target in Preview.';
   els.btnApplyCandidate.hidden = needsPageTarget;
-  els.btnApplyCandidate.disabled = Boolean(candidate?.conflict || state.mutatingCandidate || state.activeAbortController);
-  els.btnDiscardCandidate.disabled = Boolean(state.mutatingCandidate || state.activeAbortController);
   if (!result) {
     els.btnOpenPreview.hidden = true;
     els.btnSavePdf.hidden = true;
@@ -1301,7 +1403,6 @@ function renderActiveDraftStrip() {
   els.btnOpenPreview.hidden = !pdf && !tex;
   const savesCandidate = canSaveCandidatePdf(result, state.viewingVersion);
   els.btnSavePdf.hidden = !pdf && !savesCandidate;
-  els.btnSavePdf.disabled = state.mutatingCandidate || (savesCandidate && Boolean(state.activeAbortController));
   els.btnSavePdf.textContent = 'Save PDF';
   if (savesCandidate) els.btnSavePdf.textContent = 'Save & Download PDF';
   else if (candidate) els.btnSavePdf.textContent = `Save v${state.viewingVersion} PDF`;
@@ -1315,7 +1416,6 @@ function renderActiveDraftStrip() {
   els.draftPageCount.textContent = pdf ? `${pageCount ?? 1}p${warn}` : tex ? 'LaTeX only' : 'No preview';
   els.draftPageCount.classList.toggle('is-warn', Boolean(pdf && pageCount > pageTarget));
   els.draftPageBadge.hidden = Boolean(result.readOnly || !result.resumeId);
-  els.draftPageBadge.disabled = Boolean(state.activeAbortController || state.viewingVersion !== activeVersion);
   const targets = [...new Set([1, 2, pageTarget, pageCount].filter((number) => Number.isInteger(number) && number > 0))];
   els.draftPageBadge.replaceChildren(...targets.map((number) => new Option(
     number === 1 ? '1-page target' : `${number} pages allowed`, String(number), false, number === pageTarget,
@@ -1384,6 +1484,8 @@ async function changePageTarget() {
       const candidate = draft.candidate && draft.candidate.mode !== 'manual' && updated.pageTarget !== draft.pageTarget
         ? { ...draft.candidate, conflict: true } : draft.candidate;
       state.lastResult = { ...draft, pageTarget: updated.pageTarget, candidate };
+      addCommand(`Set page target · ${updated.pageTarget} ${updated.pageTarget === 1 ? 'page' : 'pages'}`);
+      renderChatThread();
       await persistActiveSession();
       await publishPreviewSession({ result: state.lastResult, viewingVersion: state.viewingVersion, status: 'ready' });
     }
@@ -1410,6 +1512,8 @@ async function changeCandidate(action, { download = false } = {}) {
     if (action === 'discard') {
       if (!isCurrentDraft()) return;
       state.lastResult = { ...state.lastResult, candidate: null };
+      addCommand(reviewActivityText('discard'));
+      renderChatThread();
       await persistActiveSession();
       await publishPreviewSession({ result: state.lastResult, status: 'ready' });
       return;
@@ -1422,10 +1526,14 @@ async function changeCandidate(action, { download = false } = {}) {
     const url = `${serverUrl}${resumeFilePath(draft.resumeId, 'pdf', revision.version)}`;
     const filename = revision.pdfFilename || result.draft.pdfFilename;
     const folder = await autoExportPdf(url, filename, { notifyFailure: !download });
+    if (isCurrentDraft()) addCommand(reviewActivityText('apply', { version: revision.version }));
     if (download && folder?.saved) {
+      if (isCurrentDraft()) addCommand(reviewActivityText('savePdf', { version: revision.version }));
       showToast(`Saved ${folder.filename} to "${folder.folderName}".`, 'success');
     } else if (download) {
-      await triggerSaveAsDialog(url, filename, `Saved revision v${revision.version}. Could not download the PDF.`);
+      await triggerSaveAsDialog(url, filename, {
+        version: revision.version, token, failureMessage: `Saved revision v${revision.version}. Could not download the PDF.`,
+      });
     }
 
     if (isCurrentDraft()) {
@@ -1957,6 +2065,7 @@ async function runDiscardConfirm(msg, feedback) {
       msg.intent = 'discarded';
       msg.text = 'Discarded pending changes.';
     }
+    addCommand(reviewActivityText('discard'));
     renderChatThread();
     await persistActiveSession();
   } catch (error) {
@@ -2224,6 +2333,7 @@ function appendConfirmEditAction(container, msg) {
         return;
       }
       if (!data.ok || !data.result) throw new Error('Apply failed');
+      addCommand(reviewActivityText('apply', { version: activeDraftVersion(data.result) }));
       await applyDraftResult(data.result, baseUrl, {
         mySessionToken,
         intent: data.result.intent || 'edit',
@@ -2428,6 +2538,7 @@ function createMessageElement(msg) {
   wrap.className = msg.role === 'user' ? 'msg msg-user' : 'msg msg-assistant';
 
   if (msg.role === 'user') {
+    if (msg.intent === 'command') wrap.classList.add('msg-command');
     wrap.textContent = msg.displayText || msg.text;
     return wrap;
   }
@@ -2645,6 +2756,10 @@ function setBusy(busy) {
   els.btnAcceptJobCapture.disabled = busy || els.jdTextarea.value.trim().length < 30;
   els.btnStop.hidden = !busy || Boolean(state.activeRun);
   els.btnRestoreRevision.disabled = busy;
+  els.btnSavePdf.disabled = state.mutatingCandidate || (busy && canSaveCandidatePdf(state.lastResult, state.viewingVersion));
+  els.btnApplyCandidate.disabled = Boolean(busy || state.mutatingCandidate || state.lastResult?.candidate?.conflict);
+  els.btnDiscardCandidate.disabled = Boolean(busy || state.mutatingCandidate);
+  els.draftPageBadge.disabled = busy || state.viewingVersion !== activeDraftVersion(state.lastResult);
   els.btnClearChat.disabled = busy;
   for (const button of els.revisionBar.querySelectorAll('button')) button.disabled = busy;
   for (const button of els.chatMessages.querySelectorAll('.msg-edit-choices button')) button.disabled = busy || Boolean(restriction);
@@ -2655,10 +2770,18 @@ function setBusy(busy) {
   els.editorContextNote.hidden = !restriction;
 }
 
-async function triggerSaveAsDialog(url, filename, failureMessage = 'Could not save the PDF.') {
+async function triggerSaveAsDialog(url, filename, {
+  version, token = state.sessionToken, failureMessage = 'Could not save the PDF.',
+} = {}) {
   try {
     const pdf = await fetchPdf(new URL(url).origin, url);
-    await savePdfAs(pdf, filename);
+    const downloadId = await savePdfAs(pdf, filename);
+    if (version) onPdfSaved(downloadId, () => {
+      if (token !== state.sessionToken) return;
+      addCommand(reviewActivityText('saveAs', { version }));
+      renderChatThread();
+      void persistActiveSession();
+    });
   } catch (error) {
     showToast(`${failureMessage} ${error.message}`, 'error');
     return false;
@@ -2713,13 +2836,18 @@ async function autoExportPdf(url, filename, { notifyFailure = true } = {}) {
 }
 
 async function saveCurrentPdf(result = state.lastResult, version = state.viewingVersion) {
+  const token = state.sessionToken;
   const url = getCurrentPreviewUrl(result, version);
   if (!url) return;
 
   if (state.folder?.handle) {
     try {
       const folderRes = await savePdfToSelectedFolder(url, result.pdfFilename, { interactive: true });
+      if (state.sessionToken !== token) return;
       if (folderRes.saved) {
+        addCommand(reviewActivityText('savePdf', { version }));
+        renderChatThread();
+        await persistActiveSession();
         showToast(`Saved ${folderRes.filename} to "${folderRes.folderName}".`, 'success');
         return;
       }
@@ -2727,7 +2855,7 @@ async function saveCurrentPdf(result = state.lastResult, version = state.viewing
       showToast(`Folder save failed: ${err.message}`, 'error');
     }
   }
-  await triggerSaveAsDialog(url, result.pdfFilename);
+  await triggerSaveAsDialog(url, result.pdfFilename, { version, token });
 }
 
 async function saveDraftPdf() {
@@ -2898,14 +3026,10 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
 
     if (!response.ok || !response.body) {
       if (!resumeRun || response.status === 404) finished = true;
-      let detail = `HTTP ${response.status}`;
-      try {
-        const errJson = await response.json();
-        if (errJson.error) detail = errJson.error;
-      } catch {
-        // ignore
-      }
-      throw new Error(detail);
+      const data = await response.json().catch(() => null);
+      throw Object.assign(new Error(data?.error || `HTTP ${response.status}`), {
+        code: data?.code, pendingCandidate: data?.pendingCandidate,
+      });
     }
 
     const reader = response.body.getReader();
@@ -2978,34 +3102,40 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     finished = Boolean(streamError || donePayload || chatPayload || candidatePayload ||
       (runStatus && !['running', 'cancelling'].includes(runStatus.state)));
     if (!donePayload && runStatus?.draft?.resumeId) {
-      const recovered = await companionFetch(baseUrl, `/api/resumes/${runStatus.draft.resumeId}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-      });
-      if (recovered.ok) donePayload = (await recovered.json()).draft;
+      donePayload = await readResumeDraft(baseUrl, runStatus.draft.resumeId, abortController.signal);
+      if (state.sessionToken !== mySessionToken) return;
     }
-    candidatePayload ||= runStatus?.candidate;
+    const candidate = candidatePayload || runStatus?.candidate;
     if (runStatus?.state === 'cancelled') {
       showToast('Stopped.', 'info');
       if (notifyPopup) await publishPreviewSession({ status: 'ready' });
       return;
     }
-    if (runStatus?.state === 'interrupted' && !candidatePayload && !donePayload) {
+    if (runStatus?.state === 'interrupted' && !candidate && !donePayload) {
       throw new Error('The Companion restarted before finishing. Start the request again when ready.');
     }
 
+    if (!streamError && runStatus?.state === 'failed') streamError = runStatus;
     if (streamError) {
       const err = new Error(streamError.message || 'Request failed');
       err.code = streamError.code;
+      err.pendingCandidate = streamError.pendingCandidate || runStatus?.pendingCandidate;
       err.editOutcomes = streamError.editOutcomes;
       throw err;
     }
 
     progressHandle.remove();
-    if (candidatePayload && state.lastResult?.resumeId === candidatePayload.resumeId) {
-      state.lastResult = { ...state.lastResult, candidate: candidatePayload };
-      renderActiveDraftStrip();
-      await publishPreviewSession({ status: 'ready', result: state.lastResult, viewingVersion: activeDraftVersion(state.lastResult) });
-      await persistActiveSession();
+    if (candidate) {
+      if (candidatePayload && candidate.id && candidate.resumeId && state.lastResult?.resumeId === candidate.resumeId &&
+          currentResumeServerUrl() === baseUrl && activeDraftVersion(state.lastResult) === candidate.baseVersion) {
+        state.lastResult = { ...state.lastResult, candidate };
+        renderActiveDraftStrip();
+        await publishPreviewSession({ status: 'ready', result: state.lastResult, viewingVersion: activeDraftVersion(state.lastResult) });
+        await persistActiveSession();
+      } else if (!await restoreCandidate(baseUrl, { reference: candidate, signal: abortController.signal })) {
+        throw new Error('This preview is no longer available here. Open the job in Resumes to check the latest draft.');
+      }
+      if (state.sessionToken !== mySessionToken) return;
       if (!chatPayload) return;
     }
 
@@ -3039,6 +3169,17 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
   } catch (err) {
     progressHandle.remove();
     if (state.sessionToken !== mySessionToken) return;
+    if (err.code === 'RESUME_REVIEW_EXISTS') {
+      const restored = await restoreCandidate(baseUrl, {
+        reference: err.pendingCandidate, signal: abortController.signal,
+      }).catch(() => false);
+      if (state.sessionToken !== mySessionToken) return;
+      if (restored) {
+        showToast('Opened the pending preview. Review it before generating again.', 'info');
+        return;
+      }
+      err.message = 'A preview is waiting for review. Open Resumes and choose View for this job.';
+    }
     if (notifyPopup && state.lastResult) {
       await publishPreviewSession({ status: 'ready', progress: 100, statusMessage: '' });
     }
@@ -3087,13 +3228,14 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
 async function handleOneClickGenerate() {
   if (state.activeAbortController || runInProgress() || editorRestriction() ||
       !await validateActiveJobCapture({ generate: true }) || state.activeAbortController || runInProgress()) return;
+  if (state.resumeId && !await checkMasterSource({ beforeRequest: true })) return;
   const pending = state.lastResult?.candidate;
   if (pending && !window.confirm('Replace the pending preview with a new draft?')) return;
   const jd = els.jdTextarea.value.trim();
 
   state.messages.push({
     role: 'user',
-    text: `Generate tailored resume for ${els.companyInput.value.trim() || 'this job'}${els.jobTitleInput.value.trim() ? ` — ${els.jobTitleInput.value.trim()}` : ''}`,
+    text: state.lastResult ? `Regenerate from master · v${activeDraftVersion(state.lastResult)}` : 'Generate tailored resume',
   });
   renderChatThread();
 
@@ -3138,6 +3280,7 @@ async function handleChatSubmit(event, retry = null) {
 
   const text = (retry?.text || els.chatInput.value).trim();
   if (!text || !await validateActiveJobCapture() || state.activeAbortController || runInProgress() || editorRestriction()) return;
+  if (state.resumeId && !await checkMasterSource({ beforeRequest: true })) return;
   const pending = state.lastResult?.candidate;
   if (pending && !window.confirm('Replace the pending preview if this request changes the draft?')) return;
   const retryIndex = retry?.messageId
@@ -3146,7 +3289,7 @@ async function handleChatSubmit(event, retry = null) {
   const baseVersion = retry?.baseVersion ?? (state.lastResult ? Number(activeDraftVersion(state.lastResult)) : undefined);
 
   const priorHistory = (retryIndex >= 0 ? state.messages.slice(0, retryIndex) : state.messages)
-    .filter((m) => m.intent !== 'error')
+    .filter((m) => !m.previousMaster && m.intent !== 'command' && m.intent !== 'error')
     .slice(-8)
     .map(({ role, text, id, editOutcomes }) => {
       const questions = Array.isArray(editOutcomes)
@@ -3210,6 +3353,7 @@ function setEditorVisible(visible) {
     clearTimeout(state.navDebounceTimer);
     clearTimeout(state.navRetryTimer);
   } else if (!state.activeAbortController) {
+    if (canChatForCapture()) void checkMasterSource();
     void checkActiveJobTab();
   }
 }
@@ -3232,6 +3376,139 @@ async function resetDraftKeepingJob() {
     confirmedCaptureDigest: state.confirmedCaptureDigest,
   };
   await replaceEditorSession(job, { keepOutgoing: false });
+}
+
+function renderMasterSource({ active, previous }) {
+  const master = previous || active;
+  els.masterSource.hidden = !master;
+  if (!master) return;
+  els.masterSource.classList.toggle('is-earlier', Boolean(previous));
+  els.masterLabel.textContent = `${previous ? 'Earlier master' : 'Master'} · ${masterLabel(master)}`;
+  els.btnSwitchMaster.hidden = !previous;
+}
+
+// Opening an archive temporarily replaces the live posting with its saved
+// description. Keep the capture only if the tab, URL and job still match.
+function matchingJobCapture(tabId, url, draft) {
+  const capture = state.capture;
+  if (capture.status !== 'ready' || capture.tabId !== tabId || !url ||
+      capture.url !== url || normalizeJobUrl(draft.sourceUrl) !== url) return null;
+  const jobDescription = els.jdTextarea.value;
+  if (!sameJobPosting(draft, { companyName: els.companyInput.value, jobTitle: els.jobTitleInput.value, jobDescription })) return null;
+  return {
+    capture, jobDescription, jobDescriptionManual: state.jobDescriptionManual,
+    companyManual: state.companyManual, jobTitleManual: state.jobTitleManual, pageTitle: state.pageTitle,
+    capturedSourceKey: state.capturedSourceKey, confirmedCaptureDigest: state.confirmedCaptureDigest,
+  };
+}
+
+async function switchJobMaster(active) {
+  // Keep the posting and transcript. Earlier edit tokens, preview actions and
+  // provider history belong to the old draft and cannot edit this one.
+  const job = state.capture;
+  state.sessionToken++;
+  state.sessionKey = crypto.randomUUID();
+  state.previewOwnerId = crypto.randomUUID();
+  state.resumeId = active.id;
+  state.resumeServerUrl = normalizeServerUrl(state.settings.serverUrl);
+  state.keptForMaster = '';
+  state.lastResult = null;
+  state.viewingVersion = null;
+  state.clearedChatUndo = null;
+  state.messages = state.messages.map(({ role, id, text, displayText, intent }) => ({
+    role, id, text, displayText, intent: intent === 'command' ? intent : undefined, previousMaster: true,
+  }));
+  if (job.status === 'archive') {
+    state.archiveTabId = null;
+    state.archiveTabUrl = '';
+    if (job.livePosting) {
+      const { jobDescription, ...fields } = job.livePosting;
+      Object.assign(state, fields, { jobSessionUrl: job.url, sourceUrl: job.url });
+      els.jdTextarea.value = jobDescription;
+    } else {
+      state.manualJobTabId = job.tabId;
+      state.manualJobTabUrl = job.url;
+      state.jobDescriptionManual = true;
+      state.capture = { ...job, status: 'manual', source: 'From Resumes' };
+    }
+  }
+  addCommand(`Use updated master · ${masterLabel(active)}`);
+  renderMasterSource({ active });
+  updateJobDisplay();
+  renderActiveDraftStrip();
+  renderChatThread();
+  const token = state.sessionToken;
+  await persistActiveSession();
+  if (token !== state.sessionToken) return;
+  await publishPreviewSession({ status: 'idle', sameWindowOnly: true, bumpNonce: true });
+  if (token === state.sessionToken) els.btnGenerate.focus();
+}
+
+async function checkMasterSource({ force = false, beforeRequest = false } = {}) {
+  if (state.masterPrompt || state.activeAbortController || state.mutatingCandidate || runInProgress()) return false;
+  const { sessionToken, resumeId, capture } = state;
+  const serverUrl = normalizeServerUrl(state.settings.serverUrl);
+  const current = () => sessionToken === state.sessionToken && resumeId === state.resumeId &&
+    capture === state.capture && normalizeServerUrl(state.settings.serverUrl) === serverUrl &&
+    !state.browsingResumes && !state.activeAbortController && !state.mutatingCandidate && !runInProgress();
+  try {
+    const context = await readMasterContext(serverUrl, resumeId);
+    if (!current() || state.masterPrompt) return false;
+    const { active, previous } = context;
+    if (!active) {
+      els.masterSource.hidden = true;
+      return true;
+    }
+    if (resumeId && !context.selected) {
+      els.masterSource.hidden = true;
+      // Setup can remove an unused import selected in another window.
+      if (state.lastResult) throw new Error('This resume is no longer available. Reopen the job from Resumes.');
+      await switchJobMaster(active);
+      return false;
+    }
+    // No bound draft means Generate will already use the active master.
+    if (!resumeId) {
+      renderMasterSource({ active });
+      return true;
+    }
+    // Older Companions don't identify which import a draft belongs to.
+    if (context.selected.kind === 'draft' && !previous && context.selected.masterId !== active.id) {
+      els.masterSource.hidden = false;
+      els.masterSource.classList.toggle('is-earlier', true);
+      els.masterLabel.textContent = 'Master unverified. Update and restart the Companion to check this draft.';
+      els.btnSwitchMaster.hidden = true;
+      return true;
+    }
+    renderMasterSource(context);
+    if (!previous || (!force && state.keptForMaster === active.id)) return true;
+    if (document.querySelector('dialog[open]')) return false;
+    const controller = new AbortController();
+    state.masterPrompt = controller;
+    try {
+      const choice = await showMasterChange(serverUrl, context, {
+        job: els.companyInput.value.trim() || 'This job', signal: controller.signal,
+      });
+      if (!current() || controller.signal.aborted) return false;
+      if (choice === 'keep') {
+        state.keptForMaster = active.id;
+        addCommand('Keep current draft with earlier master');
+        renderChatThread();
+        await persistActiveSession();
+      } else if (choice === 'switch' || choice === 'deleted') {
+        const latest = await readMasterContext(serverUrl);
+        if (!current() || controller.signal.aborted) return false;
+        if (latest.active?.id !== active.id) throw new Error('The master changed again. Choose Switch master to refresh.');
+        await switchJobMaster(active);
+      }
+      // Never replay a Generate click or an old edit after the user chooses a master.
+      return false;
+    } finally {
+      if (state.masterPrompt === controller) state.masterPrompt = null;
+    }
+  } catch (error) {
+    if (current() && (force || beforeRequest)) showToast(error.message || 'Could not verify the master resume.', 'error');
+    return false;
+  }
 }
 
 async function replaceEditorSession(session, { keepOutgoing = true, openPreview = false, focusPreview = false } = {}) {
@@ -3264,6 +3541,7 @@ async function activateResume(result) {
   if (result.kind === 'draft') {
     const version = result.viewingVersion || result.draft.viewingVersion || activeDraftVersion(result.draft);
     const details = { ...result.draft, resumeId: result.resumeId, retrievedVersion: version };
+    const livePosting = matchingJobCapture(activeTab?.id, archiveTabUrl, details);
     const { pdf, tex } = draftViewAssets(details, version);
     await replaceEditorSession({
       resumeId: result.resumeId,
@@ -3281,7 +3559,7 @@ async function activateResume(result) {
         impactGaps: details.impactGaps || [],
       }],
     }, { openPreview: Boolean(pdf || tex), focusPreview: Boolean(pdf || tex) });
-    if (previousNav === state.navCheckSeq) setJobCapture({ status: 'archive', tabId: activeTab?.id, url: archiveTabUrl });
+    if (previousNav === state.navCheckSeq) setJobCapture({ status: 'archive', tabId: activeTab?.id, url: archiveTabUrl, livePosting });
   } else {
     await replaceEditorSession({
       company: els.companyInput.value,
@@ -3481,7 +3759,13 @@ async function showJobSession(extracted, tab, { isCurrent }) {
     hint: uncertain ? 'Review the captured job details before using them.' : '',
   });
   await persistActiveSession();
-  void refreshActiveResume();
+  if (state.lastResult) {
+    void refreshActiveResume();
+  } else if (isCurrent() && !state.resumeId && !runInProgress() && !uncertain && !selected &&
+      !state.companyManual && !state.jobTitleManual && !state.jobDescriptionManual) {
+    // A panel reload can lose the run and job session while its preview remains on disk.
+    void restoreCandidate(currentResumeServerUrl(), { isCurrent }).catch(() => {});
+  }
   return true;
 }
 
@@ -3513,7 +3797,7 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
     if (!isCurrent() || !activeTabMatches(tab, tabId)) return;
     const url = normalizeJobUrl(tab.url);
     if (!explicit && state.manualJobTabId === tabId && state.manualJobTabUrl === url) {
-      setJobCapture({ status: 'manual', tabId, url });
+      setJobCapture({ status: 'manual', tabId, url, source: state.sourceUrl ? 'From Resumes' : '' });
       if (!els.jdTextarea.value.trim()) setJobEditorOpen(true);
       return;
     }
@@ -3650,6 +3934,7 @@ async function handlePickFolder() {
 }
 
 function wireEvents() {
+  els.btnSwitchMaster.addEventListener('click', () => { void checkMasterSource({ force: true }); });
   els.draftPageBadge.addEventListener('change', changePageTarget);
   els.btnSwitchRun.addEventListener('click', () => { void switchToRun(); });
   els.btnStopRun.addEventListener('click', () => { void stopActiveRun(); });
@@ -3753,10 +4038,10 @@ function wireEvents() {
   els.btnRestoreRevision.addEventListener('click', async () => {
     if (state.activeAbortController || !canRestoreViewingRevision()) return;
     const baseUrl = currentResumeServerUrl();
-    const { lastResult: targetDraft, sessionToken: token } = state;
+    const { lastResult: targetDraft, sessionToken: token, viewingVersion: sourceVersion } = state;
     try {
       const res = await companionFetch(
-        baseUrl, draftRestorePath(targetDraft, state.viewingVersion),
+        baseUrl, draftRestorePath(targetDraft, sourceVersion),
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -3767,6 +4052,8 @@ function wireEvents() {
       state.resumeId = restored.resumeId || '';
       state.resumeServerUrl = baseUrl;
       state.viewingVersion = restored.activeVersion;
+      addCommand(reviewActivityText('restore', { version: restored.activeVersion, sourceVersion }));
+      renderChatThread();
       renderActiveDraftStrip();
       await persistActiveSession();
       if (state.sessionToken !== token) return;
@@ -4138,6 +4425,14 @@ function wireEvents() {
     }
 
     if (areaName !== 'session') return;
+    if (changes[MASTER_CHANGED_KEY]?.newValue?.serverUrl === normalizeServerUrl(state.settings.serverUrl)) {
+      state.masterPrompt?.abort();
+      state.masterPrompt = null;
+      state.keptForMaster = '';
+      if (canChatForCapture()) void checkMasterSource();
+    }
+    const activity = reviewActivityForSession(changes[REVIEW_ACTIVITY_KEY]?.newValue, state);
+    if (activity) void receiveReviewActivity(activity).catch(() => {});
     const committed = changes[RESUME_REVISION_COMMITTED_KEY]?.newValue;
     if (committed) {
       applyDraftRevision(committed);
@@ -4213,6 +4508,7 @@ function restoreSavedSessionIntoState(savedSession) {
   if (savedSession.previewOwnerId) state.previewOwnerId = savedSession.previewOwnerId;
   state.lastResult = savedSession.lastResult || null;
   state.resumeId = savedSession.resumeId || savedSession.lastResult?.resumeId || '';
+  state.keptForMaster = savedSession.keptForMaster || '';
   state.resumeServerUrl = state.lastResult ? normalizeServerUrl(savedSession.resumeServerUrl || state.settings.serverUrl) : '';
   state.archiveTabUrl = savedSession.archiveTabUrl || '';
   state.archiveTabId = savedSession.archiveTabId ?? null;
@@ -4245,6 +4541,7 @@ function restoreSavedSessionIntoState(savedSession) {
   updateJobDisplay();
   renderActiveDraftStrip();
   renderChatThread();
+  void recoverReviewActivity().catch(() => {});
   if (state.resumeId && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
 }
 

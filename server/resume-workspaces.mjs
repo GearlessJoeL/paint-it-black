@@ -10,6 +10,12 @@ export function resumeItemId(kind, workspace, key) {
   return createHash('sha256').update(JSON.stringify([kind, workspace, key])).digest('hex');
 }
 
+// Source IDs use the relative stem, even if two imports both contain resume.tex.
+export function resumeMasterId(workspace, filename) {
+  return typeof filename === 'string' && /^[^/\\]+\.tex$/.test(filename)
+    ? resumeItemId('source', workspace, filename.slice(0, -4)) : null;
+}
+
 export async function localPathStat(filename) {
   try {
     return await fs.lstat(filename);
