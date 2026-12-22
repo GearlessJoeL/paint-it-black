@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Worker } from 'node:worker_threads';
-import { parseLatexLog } from './latex.mjs';
+import { parseLatexLog, pdfLatexInput } from './latex.mjs';
 import { hasBalancedLatexBraces } from './latex-slots.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -20,7 +20,7 @@ const SOURCE = 'resume.tex';
 const OUTPUTS = ['resume.pdf', 'resume.log', 'resume.aux', 'resume.out', 'resume.toc', 'resume.lof', 'resume.lot'];
 const EXEC_LIMITS = 'ulimit -t 16 && ulimit -f 16384 && ulimit -n 64 && ulimit -c 0 && exec "$@"';
 const TEX_ARGS = ['-progname=pdflatex', '-fmt=pdflatex', '-no-shell-escape', '-no-mktex=tex',
-  '-no-mktex=tfm', '-no-mktex=pk', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error', SOURCE];
+  '-no-mktex=tfm', '-no-mktex=pk', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error', ...pdfLatexInput(SOURCE)];
 const RERUN = '^(LaTeX Warning: .*|\\(rerunfilecheck\\) +)Rerun to get (cross-references|outlines|annotations) right';
 const RERUN_WARNING = new RegExp(RERUN, 'im');
 const SAMPLE = '\\documentclass{article}\n\\begin{document}\nNative compiler preflight.\n\\end{document}\n';

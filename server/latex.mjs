@@ -2,6 +2,34 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+// pdfTeX normally represents spaces and kerning as displacements. Readers
+// such as pypdf can mistake a tightly kerned pair for a word break, then
+// miss a real space when a font changes. Emit explicit spaces and disable
+// ligature/kern programs for A-Z and a-z only. Keep punctuation ligatures
+// (notably TeX date ranges, em dashes and quotation marks) intact.
+// Keep keywords together across lines. Give justified paragraphs some
+// emergency stretch on the final line-breaking pass. A document can
+// override these defaults because the prefix runs before the source file.
+const PDF_TEXT_SETUP = String.raw`\hyphenpenalty=10000\exhyphenpenalty=10000\emergencystretch=20pt\relax
+\ifdefined\pdfinterwordspaceon\pdfinterwordspaceon\fi
+\ifdefined\tagcode\ifdefined\AddToHook
+\newcount\pibLetter
+\newcommand{\pibTextRange}[2]{
+  \pibLetter=#1\relax
+  \loop\tagcode\font\pibLetter=-1\relax
+  \ifnum\pibLetter<#2\relax\advance\pibLetter by 1\relax\repeat}
+\AddToHook{selectfont}{\begingroup\pibTextRange{65}{90}\pibTextRange{97}{122}\endgroup}
+\fi\fi`.replace(/\n\s*/g, '');
+
+export function pdfLatexInput(filename, latexmk = false) {
+  // TeX joins positional arguments into a single input line. Only pass
+  // application-generated basenames to \input, never arbitrary TeX tokens.
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.tex$/i.test(filename)) {
+    throw new Error('Expected a plain TeX filename.');
+  }
+  return [latexmk ? '-usepretex=' + PDF_TEXT_SETUP : PDF_TEXT_SETUP + '\\input', filename];
+}
+
 /**
  * Parse a pdflatex/latexmk .log file for page count, Overfull warnings, and errors.
  */
@@ -126,10 +154,11 @@ export async function compileLatex({ workDir, texFilename = 'resume.tex', env, s
 
   let result;
   let compiler = 'pdflatex';
+  const args = ['-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', ...pdfLatexInput(texFilename)];
   try {
     result = await runCommand(
       'pdflatex',
-      ['-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', texFilename],
+      args,
       { cwd: workDir, env, signal },
     );
 
@@ -138,7 +167,7 @@ export async function compileLatex({ workDir, texFilename = 'resume.tex', env, s
       if (/Rerun to get (?:cross-references|outlines|annotations) right/i.test(firstLog)) {
         result = await runCommand(
           'pdflatex',
-          ['-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', texFilename],
+          args,
           { cwd: workDir, env, signal },
         );
       }
@@ -148,7 +177,7 @@ export async function compileLatex({ workDir, texFilename = 'resume.tex', env, s
     compiler = 'latexmk';
     result = await runCommand(
       'latexmk',
-      ['-pdf', '-g', '-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', texFilename],
+      ['-pdf', '-g', '-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', ...pdfLatexInput(texFilename, true)],
       { cwd: workDir, env, signal },
     );
   }

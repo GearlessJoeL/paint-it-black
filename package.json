@@ -14,6 +14,7 @@
     "icons": "python3 scripts/generate-icons.py"
   },
   "dependencies": {
-    "pdf-parse": "2.4.5"
+    "pdf-parse": "2.4.5",
+    "pdfjs-dist": "5.4.296"
   }
 }
