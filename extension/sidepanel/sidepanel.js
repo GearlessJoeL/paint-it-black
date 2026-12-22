@@ -886,6 +886,16 @@ async function loadSettings() {
 function setConnectionStatus(connState, shortLabel, alertText = '') {
   els.btnStatusDot.dataset.state = connState;
   els.statusShort.textContent = shortLabel;
+  if (connState === 'offline' || connState === 'auth-needed') {
+    els.btnStatusDot.title = 'Click to reconnect';
+    els.btnStatusDot.setAttribute('aria-label', `${shortLabel} — click to reconnect`);
+  } else if (connState === 'ready') {
+    els.btnStatusDot.title = 'Connected — click to refresh';
+    els.btnStatusDot.setAttribute('aria-label', 'Connected — click to refresh status');
+  } else {
+    els.btnStatusDot.title = shortLabel;
+    els.btnStatusDot.setAttribute('aria-label', shortLabel);
+  }
   if (alertText) {
     els.alertStrip.hidden = false;
     els.alertStripText.textContent = alertText;
