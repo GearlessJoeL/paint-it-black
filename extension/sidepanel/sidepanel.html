@@ -26,13 +26,6 @@
     </div>
 
     <div class="header-actions">
-      <button type="button" id="btn-reconnect" class="icon-btn" title="Reconnect to local server &amp; AI clients" aria-label="Reconnect to local server and AI clients">
-        <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.27"/>
-          <path d="M16.5 3.75v3.5h-3.5"/>
-        </svg>
-      </button>
-      <span class="header-sep" aria-hidden="true"></span>
       <button type="button" id="btn-open-resumes" class="icon-btn" title="Resumes" aria-label="Resumes" aria-controls="resumes-view" aria-pressed="false">
         <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2.5 6.5h6l1.5 1.5h7.5v7.5H2.5zM3 6V4.5h5l1.5 1.5H16v2"/>
@@ -134,47 +127,32 @@
       </button>
     </div>
 
-    <!-- Compact revision pills (only shown when > 1 revision or viewing older version) -->
+    <!-- Compact revision pills (only shown when a draft exists) -->
     <div class="draft-strip" id="draft-strip" hidden>
       <span class="draft-badge" id="draft-page-count"></span>
-      <select class="draft-badge" id="draft-page-badge" aria-label="Page target"></select>
-      <div class="revision-bar" id="revision-bar" role="group" aria-label="Draft revisions"></div>
+      <select class="draft-page-select" id="draft-page-badge" aria-label="Page target"></select>
+      <div class="revision-bar" id="revision-bar" role="group" aria-label="Draft revisions" hidden></div>
       <button type="button" id="btn-restore-revision" class="btn-inline" hidden>Restore as Latest</button>
     </div>
     <div class="run-strip" id="run-strip" role="status" hidden>
-      <span id="run-label"></span>
-      <button type="button" class="btn-inline" id="btn-switch-run">Switch to draft</button>
-      <button type="button" class="btn-inline" id="btn-stop-run">Stop</button>
+      <span id="run-label" class="run-strip-label"></span>
+      <div class="run-strip-actions">
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-switch-run">View</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-stop-run">Stop</button>
+      </div>
     </div>
     <div class="run-strip" id="draft-candidate-strip" hidden>
-      <span id="draft-candidate-label">Changes ready for review</span>
-      <button type="button" class="btn-inline" id="btn-preview-candidate">Preview</button>
-      <button type="button" class="btn-inline" id="btn-apply-candidate">Apply</button>
-      <button type="button" class="btn-inline" id="btn-discard-candidate">Discard</button>
+      <span id="draft-candidate-label" class="run-strip-label">Changes ready for review</span>
+      <div class="run-strip-actions">
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-preview-candidate">Preview</button>
+        <button type="button" class="btn btn-primary btn-xs" id="btn-apply-candidate">Apply</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-discard-candidate">Discard</button>
+      </div>
     </div>
   </section>
 
   <!-- Main Unified Chat Section (Q&A + Modification/Generation) -->
   <main class="chat-main" id="editor-chat" aria-label="Resume assistant chat">
-    <div class="chat-toolbar" id="chat-toolbar" hidden>
-      <span class="chat-toolbar-label">Conversation</span>
-      <button
-        type="button"
-        id="btn-clear-chat"
-        class="chat-clear-btn"
-        interestfor="clear-chat-hint"
-        aria-describedby="clear-chat-hint"
-      >
-        <svg aria-hidden="true" viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3.5 10a6.5 6.5 0 1 1 1.6 4.27"/>
-          <path d="M3.5 16.25v-3.5H7"/>
-        </svg>
-        <span>Clear chat</span>
-      </button>
-      <div id="clear-chat-hint" class="hint-tooltip" popover="hint" role="tooltip">
-        Clears messages and resets AI memory. Keeps your job and resume draft.
-      </div>
-    </div>
     <div class="chat-messages" id="chat-messages" tabindex="0"></div>
     <p id="editor-context-note" class="editor-context-note field-hint" role="status" hidden></p>
 
@@ -202,11 +180,37 @@
       </div>
 
       <div class="composer-meta" id="composer-hint">
-        <button type="button" id="btn-pick-folder-inline" class="meta-pill" title="Choose direct save folder">Folder: Save As</button>
         <button type="button" id="btn-model-inline" class="meta-pill model-pill" aria-haspopup="dialog">
-          <span id="model-destination">AI backend</span><span aria-hidden="true" class="model-divider">·</span><span id="model-name">Default model</span>
+          <svg class="model-pill-icon" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="8" height="8" rx="1.5"/>
+            <path d="M6.5 1.75V4M9.5 1.75V4M6.5 12v2.25M9.5 12v2.25M1.75 6.5H4M1.75 9.5H4M12 6.5h2.25M12 9.5h2.25"/>
+          </svg>
+          <span class="model-pill-text">
+            <span id="model-destination">AI backend</span><span aria-hidden="true" class="model-divider">·</span><span id="model-name">Default model</span>
+          </span>
+          <svg class="model-pill-chevron" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>
+          </svg>
         </button>
         <button type="button" id="btn-save-experience" class="meta-pill" aria-haspopup="dialog" aria-controls="experiences-dialog" hidden>Save as experience</button>
+        <button
+          type="button"
+          id="btn-clear-chat"
+          class="chat-clear-btn"
+          title="Clears messages and resets AI memory. Keeps your job and resume draft."
+          interestfor="clear-chat-hint"
+          aria-describedby="clear-chat-hint"
+          hidden
+        >
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3.5 10a6.5 6.5 0 1 1 1.6 4.27"/>
+            <path d="M3.5 16.25v-3.5H7"/>
+          </svg>
+          <span>Clear chat</span>
+        </button>
+        <div id="clear-chat-hint" class="hint-tooltip" popover="hint" role="tooltip">
+          Clears messages and resets AI memory. Keeps your job and resume draft.
+        </div>
       </div>
     </form>
   </main>
@@ -241,9 +245,27 @@
     <ul id="resumes-list" class="resumes-list" aria-label="Local resumes"></ul>
   </main>
 
+  <dialog id="job-access-dialog" class="modal-dialog" aria-labelledby="job-access-title" aria-describedby="job-access-description">
+    <div class="dialog-header">
+      <h2 id="job-access-title">Enable job capture for <bdi id="job-access-host"></bdi>?</h2>
+      <button type="button" class="icon-btn" id="btn-close-job-access" aria-label="Close job capture options">
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M5 5l10 10M15 5L5 15"/>
+        </svg>
+      </button>
+    </div>
+    <p id="job-access-description">Automatically load job descriptions when this site is active, or load just this posting.</p>
+    <p id="job-access-status" role="status"></p>
+    <div class="job-access-actions">
+      <button type="button" class="btn btn-primary" id="btn-allow-job-site">Allow this site</button>
+      <button type="button" class="btn btn-secondary" id="btn-load-job-once" autofocus>Load once</button>
+      <button type="button" class="btn btn-ghost" id="btn-paste-job-manually">Paste manually</button>
+    </div>
+  </dialog>
+
   <dialog id="resume-action-dialog" class="modal-dialog" aria-labelledby="resume-action-title" aria-describedby="resume-action-description">
     <form method="dialog" class="resume-action-form">
-      <div class="dialog-header"><h2 id="resume-action-title"></h2></div>
+      <div class="dialog-header"><h1 id="resume-action-title"></h1></div>
       <p id="resume-action-description"></p>
       <div class="field" id="resume-delete-archive-field" hidden>
         <label for="resume-delete-archive">Archive</label>
@@ -258,7 +280,7 @@
 
   <dialog id="experiences-dialog" class="modal-dialog" closedby="any" aria-labelledby="experiences-title">
     <div class="dialog-header">
-      <h2 id="experiences-title">Experience library</h2>
+      <h1 id="experiences-title">Experience library</h1>
       <form method="dialog">
         <button type="submit" class="icon-btn" aria-label="Close experience library">
           <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -285,15 +307,30 @@
     </div>
     <form id="experience-editor" class="experiences-view" hidden>
       <h3 id="experience-editor-title"></h3>
-      <div class="field">
+      <div class="field" id="experience-note-field">
         <label for="experience-text">Your note</label>
         <textarea id="experience-text" rows="4" maxlength="1200" required></textarea>
       </div>
       <div class="field">
         <label for="experience-target">Resume target</label>
-        <select id="experience-target" required></select>
+        <select id="experience-target" aria-describedby="experience-section-hint" required></select>
+        <p id="experience-section-hint" class="field-hint" hidden></p>
       </div>
-      <label class="experience-exact"><input type="checkbox" id="experience-exact"> Use my exact wording</label>
+      <div class="field" id="experience-section-target-field" hidden>
+        <label for="experience-section-target">Section to change</label>
+        <select id="experience-section-target" required disabled></select>
+      </div>
+      <div class="field" id="experience-section-title-field" hidden>
+        <label for="experience-section-title">Section title</label>
+        <input type="text" id="experience-section-title" required disabled>
+      </div>
+      <div class="field" id="experience-section-bullets-field" hidden>
+        <label for="experience-section-bullets">Section bullets</label>
+        <textarea id="experience-section-bullets" rows="5" aria-describedby="experience-section-bullets-hint" required disabled></textarea>
+        <p id="experience-section-bullets-hint" class="field-hint">Enter one bullet per line.</p>
+      </div>
+      <p id="experience-section-impact" class="experience-item-text" role="status" hidden></p>
+      <label class="experience-exact" id="experience-exact-field"><input type="checkbox" id="experience-exact"> Use my exact wording</label>
       <div class="experience-wording" id="experience-wording" hidden>
         <h4>Resume wording</h4>
         <p id="experience-preview" class="experience-item-text"></p>
@@ -322,7 +359,7 @@
   <dialog id="settings-dialog" class="modal-dialog" closedby="any" aria-labelledby="settings-title">
     <form id="settings-form" method="dialog">
       <div class="dialog-header">
-        <h2 id="settings-title">Settings</h2>
+        <h1 id="settings-title">Settings</h1>
         <button type="submit" value="cancel" formnovalidate class="icon-btn" aria-label="Close settings">
           <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M5 5l10 10M15 5L5 15"/>
@@ -402,15 +439,17 @@
         <p id="connection-test-status" class="field-hint" role="status"></p>
       </div>
 
-      <div class="field">
-        <span class="folder-label">Automatic job capture</span>
-        <p class="field-hint" id="ats-permission-status" role="status">Off by default. Use the toolbar button, highlighted text, or paste.</p>
-        <p class="field-hint">Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards.</p>
-        <button type="button" id="btn-ats-permission" class="btn btn-secondary btn-sm" disabled>Allow job boards</button>
-        <p class="field-hint" id="custom-site-permission-status" role="status">Open an HTTPS careers site to allow it here.</p>
-        <button type="button" id="btn-custom-site-permission" class="btn btn-secondary btn-sm"
-          aria-describedby="custom-site-permission-status" disabled>Allow this site</button>
-      </div>
+      <details class="settings-disclosure">
+        <summary>Automatic job capture</summary>
+        <div class="settings-disclosure-body">
+          <p class="field-hint" id="ats-permission-status" role="status">Off by default. Use the toolbar button, highlighted text, or paste.</p>
+          <p class="field-hint">Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards.</p>
+          <button type="button" id="btn-ats-permission" class="btn btn-secondary btn-sm" disabled>Allow job boards</button>
+          <p class="field-hint" id="custom-site-permission-status" role="status">Open an HTTPS careers site to allow it here.</p>
+          <button type="button" id="btn-custom-site-permission" class="btn btn-secondary btn-sm"
+            aria-describedby="custom-site-permission-status" disabled>Allow this site</button>
+        </div>
+      </details>
 
       <div class="folder-picker-row">
         <div class="folder-info">
@@ -442,7 +481,6 @@
   </div>
 
   <!-- Screen Reader Announcement Fallback -->
-  <p class="visually-hidden">Screen reader announcements</p>
   <div id="sr-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script type="module" src="sidepanel.js"></script>

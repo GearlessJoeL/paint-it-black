@@ -116,31 +116,27 @@ export function createCompanionAuth({ dataDir, secret } = {}) {
       return sameSecret(sign(getKey(), 'request', origin, expiresAt, match[2]), match[3]);
     },
     redeem(origin, code) {
-      const requestOrigin = loopbackOrigin(origin);
-      if (!requestOrigin || !/^[\w-]{24}$/.test(code || '')) return null;
+      if (!/^[\w-]{24}$/.test(code || '')) return null;
       let filename;
       let pending;
       try {
         filename = path.join(privateDirectory(dataDir), 'manual-code.json');
         pending = JSON.parse(readPrivateFile(filename).toString('utf8'));
       } catch { return null; }
-      const codeOrigin = loopbackOrigin(pending?.origin);
-      if (!codeOrigin || new URL(codeOrigin).port !== new URL(requestOrigin).port ||
-          !Number.isFinite(pending.expiresAt) || pending.expiresAt <= Date.now() ||
+      if (pending?.origin !== origin || !Number.isFinite(pending.expiresAt) || pending.expiresAt <= Date.now() ||
           !sameSecret(createHash('sha256').update(code).digest('base64url'), pending.digest)) return null;
       try { fs.unlinkSync(filename); } catch { return null; }
-      return grant(getKey(), requestOrigin);
+      return grant(getKey(), origin);
     },
   };
 }
 
 export function createManualPairingCode({ dataDir, origin }) {
-  const codeOrigin = loopbackOrigin(origin);
-  if (!codeOrigin) throw new Error('Use the configured HTTP loopback companion origin.');
+  if (origin !== loopbackOrigin(origin)) throw new Error('Use the configured HTTP loopback companion origin.');
   const code = randomBytes(18).toString('base64url');
   const directory = privateDirectory(dataDir, true);
   const temporary = path.join(directory, `.manual-${randomBytes(12).toString('hex')}`);
-  const pending = { origin: codeOrigin, expiresAt: Date.now() + CODE_TTL_MS, digest: createHash('sha256').update(code).digest('base64url') };
+  const pending = { origin, expiresAt: Date.now() + CODE_TTL_MS, digest: createHash('sha256').update(code).digest('base64url') };
   fs.writeFileSync(temporary, JSON.stringify(pending), { mode: 0o600, flag: 'wx' });
   try { fs.renameSync(temporary, path.join(directory, 'manual-code.json')); }
   finally { fs.rmSync(temporary, { force: true }); }

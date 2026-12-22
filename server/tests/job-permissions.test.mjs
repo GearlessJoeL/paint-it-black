@@ -3,11 +3,45 @@ import fs from 'node:fs/promises';
 import test from 'node:test';
 import {
   CUSTOM_CAREERS_ORIGINS_KEY, allowCustomCareersSite, customCareersSite,
-  customCareersSiteAllowed, jobBoardHosts, jobBoardPattern, removeCustomCareersSite,
+  customCareersSiteAllowed, jobBoardHosts, jobBoardPattern, looksLikeJobUrl, removeCustomCareersSite,
 } from '../../extension/shared/job-permissions.js';
 
 const manifest = JSON.parse(await fs.readFile(new URL('../../extension/manifest.json', import.meta.url)));
 const jobBoards = jobBoardHosts(manifest);
+
+test('passive prompts recognize careers hosts and job paths without Chrome access', () => {
+  for (const url of [
+    'https://jobs.intuit.com/job/-/-/27595/104435986688',
+    'https://careers.example.test/',
+    'https://jobs.example.test/engineering/backend-engineer',
+    'https://example.test/jobs/123?ref=emailed',
+    'https://example.test/en-CA/careers/posting',
+    'https://example.test/job-detail/123',
+    'https://example.test/en/jobDetails.aspx?id=123',
+    'https://example.test/JOBS/account-manager',
+  ]) assert.equal(looksLikeJobUrl(url), true, url);
+});
+
+test('passive prompts ignore private routes, unrelated pages, query-only hints and invalid URLs', () => {
+  for (const url of [
+    'https://jobs.example.test/sign-in',
+    'https://careers.example.test/en/my-account/settings',
+    'https://jobs.example.test/jobs/123/apply',
+    'https://jobs.example.test/%70rofile',
+    'https://accounts.example.test/jobs/123',
+    'https://example.test/my-applications/jobs',
+    'https://example.test/news/jobs-report',
+    'https://mycareersguide.example.test/',
+    'https://example.test/?utm_campaign=/jobs/123&jobId=123',
+    'https://example.test/#/careers/posting',
+    'http://jobs.example.test/jobs/123',
+    'https://name:secret@jobs.example.test/',
+    'chrome://extensions/jobs',
+    'https:jobs.example.test',
+    'https://jobs.example.test/%zz',
+    'not a URL', null, undefined,
+  ]) assert.equal(looksLikeJobUrl(url), false, String(url));
+});
 
 test('job board access never requests the wildcard reserved for one-site requests', () => {
   assert.ok(manifest.optional_host_permissions.includes('https://*/*'));

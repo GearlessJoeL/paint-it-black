@@ -150,7 +150,9 @@ export function resumeSections(tex, visible = stripLatexComments(tex, { maskLite
     const braceStart = match.index + match[0].length - 1;
     const braceEnd = findMatchingBrace(visible, braceStart);
     if (braceEnd === -1 || braceEnd >= document.end) continue;
+    const wrapper = match[1];
     let scopeEnd = document.end;
+    let wrapperEnd;
     if (match[1]) {
       const bounds = /(?<!\\)\\(begin|end)\s*\{\s*(rSection|resumeSection)\s*\}/g;
       bounds.lastIndex = braceEnd + 1;
@@ -161,6 +163,7 @@ export function resumeSections(tex, visible = stripLatexComments(tex, { maskLite
         depth += bound[1] === 'begin' ? 1 : -1;
         if (depth === 0) {
           scopeEnd = bound.index;
+          wrapperEnd = bounds.lastIndex;
           break;
         }
       }
@@ -172,6 +175,7 @@ export function resumeSections(tex, visible = stripLatexComments(tex, { maskLite
       headerStart: match.index,
       bodyStart: braceEnd + 1,
       scopeEnd,
+      ...(wrapper && { wrapper, wrapperEnd }),
     });
     re.lastIndex = braceEnd + 1;
   }

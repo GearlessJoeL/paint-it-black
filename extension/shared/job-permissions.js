@@ -15,6 +15,32 @@ function httpsPage(value) {
   }
 }
 
+const ACCOUNT_ROUTES = new Set([
+  'auth', 'oauth', 'oauth2', 'sso', 'login', 'logout', 'signin', 'signout', 'signup', 'register',
+  'password', 'resetpassword', 'dashboard', 'settings', 'apply', 'candidatehome', 'candidateportal',
+  'account', 'accounts', 'profile', 'profiles', 'application', 'applications', 'resume', 'resumes',
+  'myaccount', 'myprofile', 'myapplications', 'myjobs', 'savedjobs', 'jobalerts',
+]);
+
+// A hint for offering capture, never a permission check. Ignore query strings
+// and fragments so tracking parameters and redirect targets cannot trigger it.
+export function looksLikeJobUrl(value) {
+  if (typeof value !== 'string' || !/^https:\/\/[^/\\\s]/i.test(value)) return false;
+  const url = httpsPage(value);
+  if (!url) return false;
+  let parts;
+  try {
+    parts = url.pathname.split('/').map((part) => decodeURIComponent(part).toLowerCase()
+      .replace(/\.(?:aspx?|html?|php)$/, '').replace(/[-_]/g, ''));
+  } catch {
+    return false;
+  }
+  const host = url.hostname.split('.')[0];
+  if (ACCOUNT_ROUTES.has(host) || parts.some((part) => ACCOUNT_ROUTES.has(part))) return false;
+  return /^(?:jobs?|careers?)$/.test(host) ||
+    parts.some((part) => /^(?:jobs?|careers?|job(?:details?|descriptions?|postings?|openings?|view)|openings|vacancies)$/.test(part));
+}
+
 function hostPattern(hostname, patterns) {
   return patterns.find((pattern) => {
     const host = pattern.slice('https://'.length, -'/*'.length);

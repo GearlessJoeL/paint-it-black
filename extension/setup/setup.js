@@ -20,7 +20,7 @@ import { MASTER_CHANGED_KEY, masterLabel, readMasterContext, showMasterChange } 
 const $ = (id) => document.getElementById(id);
 const ids = [
   'page-title', 'page-intro', 'server-url', 'retry', 'connection-status', 'connection-detail',
-  'install-help', 'manual-pairing', 'pairing-code', 'pair-with-code', 'archive-dir', 'btn-browse-archive', 'btn-reset-archive', 'archive-status',
+  'install-help', 'manual-pairing', 'pairing-code', 'pair-with-code', 'archive-settings', 'archive-dir', 'btn-browse-archive', 'btn-reset-archive', 'archive-status',
   'agent', 'model', 'cli-model-field', 'backend-detail', 'backend-status', 'backend-disclosure',
   'local-only-option', 'local-only-inference',
   'api-options', 'api-provider', 'api-model', 'api-model-select', 'api-model-manual',
@@ -118,6 +118,9 @@ function setSaveStatus(text = '', statusState = '') {
 function setArchiveStatus(text = '', statusState = '') {
   els['archive-status'].textContent = text;
   els['archive-status'].dataset.state = statusState;
+  if (statusState === 'error' && els['archive-settings']) {
+    els['archive-settings'].open = true;
+  }
 }
 
 async function refreshMaster(origin, { changed = false, imported = false } = {}) {
@@ -234,7 +237,7 @@ function applyPageHeading() {
   } else {
     els['page-title'].textContent = 'Your resume, ready to tailor.';
     els['page-intro'].textContent =
-      'Connect the local companion, choose your AI backend, import your resume, and tune tailoring preferences.';
+      'First-time setup takes a minute. Everything stays local except the AI backend you choose.';
   }
 }
 
@@ -624,6 +627,9 @@ async function connect() {
     void refreshMaster(serverUrl()).catch(() => {});
     state.archiveDir = archiveDir;
     state.archiveCustom = Boolean(status.resumeArchiveRoot);
+    if (state.archiveCustom && els['archive-settings']) {
+      els['archive-settings'].open = true;
+    }
     if (document.activeElement !== els['archive-dir']) {
       els['archive-dir'].value = archiveDir;
     }

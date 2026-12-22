@@ -717,7 +717,7 @@ const EXPERIENCE_TECH = new Set([
 
 export function changesExperienceTechnicalTerms(before, after) {
   const knownTechnology = (text) => new Set(tokenizeWords(text)
-    .map((word) => canonicalToken(word.toLowerCase() === 'terrafrom' ? 'Terraform' : word))
+    .map((word) => canonicalToken(word === 'terrafrom' ? 'Terraform' : word))
     .filter((word) => EXPERIENCE_TECH.has(word)));
   const sourceTools = knownTechnology(before);
   const candidateTools = knownTechnology(after);

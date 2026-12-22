@@ -108,10 +108,6 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
   const preview = await fetch(base + staged.pdfUrl);
   assert.deepEqual(Buffer.from(await preview.arrayBuffer()), pdf);
 
-  const deletion = await post(`/api/resumes/${original.resumeId}/delete`, {});
-  assert.equal(deletion.status, 409);
-  assert.equal((await deletion.json()).code, 'RESUME_REVIEW_EXISTS');
-
   // Generating from the same posting without an open draft must identify the pending review.
   const blockedId = 'fixture-blocked-retry';
   const blocked = await finish('/api/tailor', { ...posting, runId: blockedId });

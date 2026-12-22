@@ -18,7 +18,7 @@
         <p class="eyebrow">PAINT IT BLACK</p>
       </div>
       <h1 id="page-title">Your resume, ready to tailor.</h1>
-      <p id="page-intro" class="intro">Connect the local companion, choose your AI backend, import your resume, and tune tailoring preferences.</p>
+      <p id="page-intro" class="intro">First-time setup takes a minute. Everything stays local except the AI backend you choose.</p>
     </header>
 
     <div class="setup-layout">
@@ -147,18 +147,6 @@
           <h2 id="resume-title">Your resume</h2>
         </div>
         <p id="active-master" class="hint" hidden></p>
-        <div class="archive-block">
-          <div class="archive-row">
-            <div class="field">
-              <label for="archive-dir">Resume archive folder</label>
-              <input id="archive-dir" type="text" autocomplete="off" spellcheck="false" placeholder="~/Documents/resumes" aria-describedby="archive-hint archive-status">
-            </div>
-            <button id="btn-browse-archive" class="secondary" type="button" disabled>Browse…</button>
-            <button id="btn-reset-archive" class="secondary" type="button" hidden>Reset</button>
-          </div>
-          <p id="archive-hint" class="hint">Where imported resumes and tailored drafts are stored on your computer. Choose a folder with Browse or enter a local path.</p>
-          <p id="archive-status" class="hint" role="status"></p>
-        </div>
         <p>Choose a text-based PDF or a self-contained LaTeX file, up to 8 MB. For a PDF, make sure all resume text is selectable. Run OCR on scanned pages before importing.</p>
         <div class="field">
           <label class="file-label" for="resume-file">Resume file</label>
@@ -182,6 +170,21 @@
           </fieldset>
         </details>
         <p id="template-locked" class="hint" hidden>Discard the pending import to change the file or template.</p>
+        <details id="archive-settings" class="archive-disclosure">
+          <summary>Archive folder location</summary>
+          <div class="archive-block">
+            <div class="archive-row">
+              <div class="field">
+                <label for="archive-dir">Resume archive folder</label>
+                <input id="archive-dir" type="text" autocomplete="off" spellcheck="false" placeholder="~/Documents/resumes" aria-describedby="archive-hint archive-status">
+              </div>
+              <button id="btn-browse-archive" class="secondary" type="button" disabled>Browse…</button>
+              <button id="btn-reset-archive" class="secondary" type="button" hidden>Reset</button>
+            </div>
+            <p id="archive-hint" class="hint">This folder stores your imports. To update your master, choose a file above and click Import my resume. You can leave this folder unchanged.</p>
+            <p id="archive-status" class="hint" role="status"></p>
+          </div>
+        </details>
         <p id="sharing-notice" class="notice">Choose a resume and backend to continue.</p>
         <p class="hint">For tailoring, your chosen AI backend receives the job posting, editable resume text, and relevant qualifications. The companion keeps the contact header local and masks contact details it recognizes.</p>
         <p class="hint">Your original stays unchanged. Each import gets a separate local folder. The fictional sample is never selected for you.</p>

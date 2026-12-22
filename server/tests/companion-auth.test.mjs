@@ -57,7 +57,7 @@ test('pairing protects archive reads, PDF, and mutations behind an exact extensi
   assert.equal(alias, 401);
 });
 
-test('the local terminal code is scoped to a loopback port and redeemed once', async (t) => {
+test('the local terminal code is scoped to a loopback address and redeemed once', async (t) => {
   const { dataDir, origin } = await fixture(t);
   assert.throws(() => createManualPairingCode({ dataDir, origin: 'https://example.test' }), /loopback/);
   const code = createManualPairingCode({ dataDir, origin });
@@ -73,47 +73,6 @@ test('the local terminal code is scoped to a loopback port and redeemed once', a
   const grant = await accepted.json();
   assert.equal(grant.origin, origin);
   assert.equal((await fetch(`${origin}/api/setup/status`, { headers: { Authorization: `Bearer ${grant.token}` } })).status, 200);
-});
-
-test('a terminal code accepts loopback aliases on its port and pins the grant to the redeeming origin', async (t) => {
-  const { dataDir, origin } = await fixture(t);
-  const second = createCompanionServer({ config: { dataDir, resumeRepoDir: path.join(dataDir, 'resume') } });
-  const wrongPort = await listen(t, second.server);
-  const code = createManualPairingCode({ dataDir, origin });
-  const port = new URL(origin).port;
-  const redeemAt = (address, value) => fetch(`${address}/api/pair/redeem`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: COMPANION_EXTENSION_ORIGIN },
-    body: JSON.stringify({ code: value }),
-  });
-  assert.equal((await redeemAt(wrongPort, code)).status, 401);
-
-  function request(host, route, { body, token } = {}) {
-    return new Promise((resolve, reject) => {
-      const headers = { Host: `${host}:${port}`, Origin: COMPANION_EXTENSION_ORIGIN };
-      if (body) headers['Content-Type'] = 'application/json';
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const req = http.request(origin + route, { method: body ? 'POST' : 'GET', headers }, async (res) => {
-        try {
-          const chunks = [];
-          for await (const chunk of res) chunks.push(chunk);
-          resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks)) });
-        } catch (error) { reject(error); }
-      });
-      req.on('error', reject);
-      req.end(body);
-    });
-  }
-  for (const host of ['localhost', '[::1]']) {
-    const pairingCode = host === 'localhost' ? code : createManualPairingCode({ dataDir, origin });
-    const body = JSON.stringify({ code: pairingCode });
-    const paired = await request(host, '/api/pair/redeem', { body });
-    assert.equal(paired.status, 200);
-    assert.equal(paired.data.origin, `http://${host}:${port}`);
-    const { token } = paired.data;
-    assert.equal((await request(host, '/api/setup/status', { token })).status, 200);
-    assert.equal((await request('127.0.0.1', '/api/setup/status', { token })).status, 401);
-    assert.equal((await redeemAt(origin, pairingCode)).status, 401);
-  }
 });
 
 test('a loopback service returning a generic ping cannot impersonate the installed companion', async (t) => {

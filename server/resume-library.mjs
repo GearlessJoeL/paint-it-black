@@ -269,9 +269,7 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, archiveR
     if (managed && stem === 'original' && pairs.get('resume')?.files.tex) continue;
     const topLevelTex = files.tex && path.dirname(files.tex.path) === workspace;
     const active = Boolean(topLevelTex && files.tex.filename === activeFilename);
-    const id = resumeItemId('source', workspace, stem);
-    const previous = Boolean(topLevelTex && !active && id === config.previousMasterId);
-    const master = topLevelTex && (active || previous || (recognizeKnownMasters && KNOWN_MASTERS.has(files.tex.filename)));
+    const master = topLevelTex && (active || (recognizeKnownMasters && KNOWN_MASTERS.has(files.tex.filename)));
     const kind = master ? 'master' : 'loose';
     const imported = managed && master && stem === 'resume';
     const importAssets = imported
@@ -283,6 +281,8 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, archiveR
     const sourceLabel = containingFolder === '.' ? label : `${label} · ${displayText(containingFolder)}`;
     const originalName = typeof meta.filename === 'string' && !/[/\\]/.test(meta.filename) && displayText(meta.filename);
     const importedAt = originalName && dateOr(meta.importedAt, null);
+    const id = resumeItemId('source', workspace, stem);
+    const previous = !active && id === config.previousMasterId;
     if (master) masters.add(files.tex.filename);
     items.push({
       id, kind, workspace, stem, files, previous, importedAt: importedAt || undefined,
@@ -362,15 +362,7 @@ async function scanWorkspace(workspace, { activeWorkspace, importsRoot, archiveR
     });
   }
   const drafts = items.filter(({ kind }) => kind === 'draft');
-  for (const item of items) {
-    // A custom top-level master can outlive several imports. Its drafts still
-    // reference it by ID even after another file becomes the previous master.
-    if (item.kind === 'loose' && item.files.tex && path.dirname(item.files.tex.path) === workspace &&
-        drafts.some(({ masterId }) => masterId === item.id)) {
-      item.kind = 'master';
-      item.masterFilename = item.files.tex.filename;
-    }
-    if (item.kind !== 'master') continue;
+  for (const item of items.filter(({ kind }) => kind === 'master')) {
     item.draftCount = drafts.filter(({ masterId }) => masterId === item.id || !masterId).length;
     const inUse = item.draftCount > 0 || unresolvedDraft;
     // Older clients send an ordinary delete request without previousMasterOf.

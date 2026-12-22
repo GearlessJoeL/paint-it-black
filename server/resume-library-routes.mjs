@@ -16,7 +16,7 @@ import { matchesSavedExperience } from './experience-overlay.mjs';
 
 const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|delete|pdf|tex)$/;
 const DETAILS_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})$/;
-const EDITOR_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/editor(?:\/(render|save))?$/;
+const EDITOR_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/editor(?:\/(render|save|sections))?$/;
 const CANDIDATE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/candidate(?:\/(pdf))?$/;
 const VERSION_RESTORE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/revisions\/(\d+)\/restore$/;
 const PAGE_TARGET_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/page-target$/;
@@ -174,6 +174,33 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       if (item?.kind !== 'draft' || !item.canLoad) fail(409, 'This draft is no longer editable.');
       await candidateBase(item, candidate);
       return reviewStore.stage(resumeId, { ...candidate, sourceUrl: item.sourceUrl || '' });
+    },
+    async checkSectionReview(item) {
+      const tailor = await scopedService(item.workspace);
+      const details = await tailor.getTailoredDetails(item.folderSlug);
+      if (!details || details.activeVersion !== (item.activeVersion ?? item.versions.at(-1)?.version ?? 1)) {
+        throw reviewError('The active resume changed. Reload its sections.', 'RESUME_VERSION_CONFLICT');
+      }
+      if (await readCandidate(item, tailor, details)) throw sectionReviewExists();
+      return details.pageTarget;
+    },
+    stageSectionCandidate(resumeId, candidate, signal) {
+      return inWorkspace(resumeId, async (item, workspace) => {
+        if (item?.kind !== 'draft' || !item.canLoad) {
+          throw reviewError('This draft is no longer editable.', 'RESUME_VERSION_CONFLICT');
+        }
+        const tailor = await scopedService(workspace);
+        const [details, pending] = await Promise.all([
+          tailor.getTailoredDetails(item.folderSlug), reviewStore.read(resumeId),
+        ]);
+        if (!details || details.activeVersion !== candidate.baseVersion || details.pageTarget !== candidate.basePageTarget) {
+          throw reviewError('The draft or page target changed. Reload the sections before previewing.', 'RESUME_VERSION_CONFLICT');
+        }
+        if (pending && !publishedReview(details, pending.id)) throw sectionReviewExists();
+        await candidateBase(item, candidate);
+        signal.throwIfAborted();
+        return reviewStore.stage(resumeId, { ...candidate, replacesId: pending?.id, sourceUrl: item.sourceUrl || '' });
+      });
     },
     async readJobDescription(item) {
       const service = await scopedService(item.workspace);
@@ -438,11 +465,19 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     return { version, bytes };
   }
 
+  function publishedReview(details, id) {
+    return details?.revisions?.find(({ candidateId, version }) => candidateId === id && version <= details.activeVersion);
+  }
+
+  function sectionReviewExists() {
+    return reviewError('Review or discard the current candidate before previewing another section change.', 'RESUME_REVIEW_EXISTS');
+  }
+
   async function readCandidate(item, tailor, details) {
     const entry = await reviewStore.read(item.id);
     if (!entry) return null;
     const existing = details || await tailor.getTailoredDetails(item.folderSlug);
-    if (existing?.revisions?.some(({ candidateId, version }) => candidateId === entry.id && version <= existing.activeVersion)) return null;
+    if (publishedReview(existing, entry.id)) return null;
     const conflict = (entry.basePageTarget !== undefined && entry.basePageTarget !== existing?.pageTarget) ||
       await candidateBase(item, entry).then(() => false, () => true);
     return { ...publicCandidate(entry), conflict };
@@ -483,7 +518,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       if (body.action === 'discard') return reviewStore.remove(resumeId, candidateId).then(() => ({ candidate: null }));
       return reviewStore.use(resumeId, async (entry, remove) => {
         const existing = await tailor.getTailoredDetails(item.folderSlug);
-        const saved = existing?.revisions?.find((revision) => revision.candidateId === candidateId && revision.version <= existing.activeVersion);
+        const saved = publishedReview(existing, candidateId);
         if (saved) {
           if (entry?.id === candidateId) await remove();
           return { candidate: entry?.id !== candidateId ? publicCandidate(entry) : null,

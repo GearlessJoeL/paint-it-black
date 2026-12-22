@@ -578,10 +578,46 @@
     }
   }
 
+  .archive-disclosure {
+    margin-block-end: 14px;
+    border-block: 1px solid var(--border-color);
+    padding-block: 10px;
+
+    > summary {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      list-style: none;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+
+      &::-webkit-details-marker {
+        display: none;
+      }
+
+      &::before {
+        content: "";
+        inline-size: 5px;
+        block-size: 5px;
+        border-inline-end: 1.5px solid currentColor;
+        border-block-end: 1.5px solid currentColor;
+        rotate: -45deg;
+      }
+
+      &:hover {
+        color: var(--text-primary);
+      }
+    }
+
+    &[open] > summary::before {
+      rotate: 45deg;
+    }
+  }
+
   .archive-block {
-    margin-block-end: 18px;
-    padding-block-end: 16px;
-    border-block-end: 1px solid var(--border-color);
+    margin-block-start: 12px;
   }
 
   .archive-row {

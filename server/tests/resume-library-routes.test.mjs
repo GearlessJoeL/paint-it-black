@@ -240,7 +240,7 @@ test('quick delete rechecks both master IDs and keeps drafts, user originals and
   const importedAt = '2026-01-20T10:00:00.000Z';
   for (const folder of [old, current, original]) {
     await fs.mkdir(folder, { recursive: true });
-    await fs.writeFile(path.join(folder, folder === original ? 'cv.tex' : 'resume.tex'), 'sample source');
+    await fs.writeFile(path.join(folder, 'resume.tex'), 'sample source');
     if (folder === original) continue;
     await fs.writeFile(path.join(folder, 'original.tex.txt'), 'sample source');
     await fs.writeFile(path.join(folder, 'resume-import.json'), JSON.stringify({ filename: 'Sample.tex', importedAt }));
@@ -261,24 +261,14 @@ test('quick delete rechecks both master IDs and keeps drafts, user originals and
   const before = await list();
   const userSource = before.find((item) => item.previous);
   const previous = before.find((item) => item.active);
-  assert.equal(userSource.kind, 'master');
-  assert.equal(userSource.filename, 'cv.tex');
   assert.equal(userSource.canQuickDelete, false);
   assert.equal((await remove(userSource.id, previous.id)).status, 409);
-  const firstDraft = path.join(original, 'tailored', 'original-job');
-  await fs.mkdir(firstDraft, { recursive: true });
-  await fs.writeFile(path.join(firstDraft, 'resume.tex'), 'earlier resume');
-  await fs.writeFile(path.join(firstDraft, 'metadata.json'), JSON.stringify({ masterUsed: 'cv.tex' }));
   // A user may have selected the first import's folder as the next archive root.
   config.resumeArchiveRoot = old;
   await activateResumeMaster(config, current);
   const items = await list();
   const active = items.find((item) => item.active);
   const prior = items.find((item) => item.previous);
-  const older = items.find((item) => item.id === userSource.id);
-  assert.equal(older.kind, 'master');
-  assert.equal(older.draftCount, 1);
-  assert.equal(older.canDelete, false);
   assert.equal(loadConfig({ dataDir }).previousMasterId, previous.id);
   assert.equal(prior.id, previous.id);
   assert.notEqual(active.id, previous.id);
@@ -292,7 +282,7 @@ test('quick delete rechecks both master IDs and keeps drafts, user originals and
   await fs.mkdir(draft, { recursive: true });
   await fs.writeFile(path.join(draft, 'resume.tex'), 'linked draft');
   const changed = await list();
-  const linked = changed.find((item) => item.kind === 'draft' && item.masterId === previous.id);
+  const linked = changed.find((item) => item.kind === 'draft');
   assert.equal(linked.masterId, previous.id);
   assert.equal(changed.find((item) => item.previous).draftCount, 1);
   assert.equal(changed.find((item) => item.previous).canQuickDelete, false);
@@ -313,7 +303,7 @@ test('quick delete rechecks both master IDs and keeps drafts, user originals and
   await fs.unlink(path.join(old, 'original.pdf'));
   assert.equal((await remove(previous.id, active.id)).status, 200);
   await assert.rejects(fs.access(path.join(old, 'resume.tex')), { code: 'ENOENT' });
-  assert.equal(await fs.readFile(path.join(original, 'cv.tex'), 'utf8'), 'sample source');
+  assert.equal(await fs.readFile(path.join(original, 'resume.tex'), 'utf8'), 'sample source');
   assert.equal(await fs.readFile(path.join(current, 'resume.tex'), 'utf8'), 'sample source');
   assert.equal((await list()).find((item) => item.active).id, active.id);
 });

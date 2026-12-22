@@ -86,7 +86,6 @@ function createPanel({ loaded, retry, ambiguous, navigate, replaced, conflict, m
   els.companyInput.value = job.companyName;
   els.jobTitleInput.value = job.jobTitle;
   els.jdTextarea.value = job.jobDescription;
-  context.renderActiveDraftStrip();
   return { ...handlers, candidate, requests, saved, context, get chatRenderedWithDraft() { return chatRenderedWithDraft; } };
 }
 
@@ -115,8 +114,6 @@ function assertReady({ state, els, candidate, saved }) {
   assert.equal(els.btnApplyCandidate.disabled, false);
   assert.equal(els.btnDiscardCandidate.disabled, false);
   assert.equal(els.draftPageBadge.disabled, false);
-  assert.equal(els.btnSavePdf.disabled, false);
-  assert.equal(els.btnSavePdf.textContent, 'Save & Download PDF');
 }
 
 test('Generate on a previously tailored posting loads V1 and shows the candidate without publishing V2', async () => {
@@ -328,11 +325,10 @@ test('panel logs only successful Apply and Discard operations in the original se
     for (const outcome of ['success', 'failed', 'navigated']) {
       const { state, context, changeCandidate } = oldSession();
       context.refreshActiveResume = async () => {};
-      context.autoExportPdf = async () => null;
       context.candidateAction = async () => {
         if (outcome === 'failed') throw new Error('failed');
         if (outcome === 'navigated') state.sessionToken++;
-        return { draft: { ...draft, activeVersion: 2, reply: 'Updated.' }, revision: { version: 2 } };
+        return { draft: { ...draft, activeVersion: 2, reply: 'Updated.' } };
       };
       await changeCandidate(action);
       const commands = state.messages.filter((msg) => msg.intent === 'command');
@@ -340,31 +336,4 @@ test('panel logs only successful Apply and Discard operations in the original se
       if (commands.length) assert.equal(commands[0].text, action === 'apply' ? 'Apply changes · v2' : 'Discard preview');
     }
   }
-});
-
-test('Save & Download records the applied revision and waits for a completed download before logging Save As', async () => {
-  const { context, changeCandidate, saved, state } = oldSession();
-  context.candidateAction = async () => ({
-    draft: { ...draft, activeVersion: 2, reply: 'Updated.' }, revision: { version: 2 },
-  });
-  context.autoExportPdf = async () => null;
-  context.fetchPdf = async () => new Blob(['%PDF-1.7']);
-  context.savePdfAs = async () => 17;
-  let complete;
-  context.onPdfSaved = (id, callback) => { if (id === 17) complete = callback; };
-  await changeCandidate('apply', { download: true });
-  const commands = () => Array.from(saved.session.messages.filter((m) => m.intent === 'command'), (m) => m.text);
-  assert.equal(state.lastResult.activeVersion, 2);
-  assert.deepEqual(commands(), ['Apply changes · v2']);
-  complete();
-  assert.deepEqual(commands(), ['Apply changes · v2', 'Save as PDF · v2']);
-});
-
-test('an older Companion with no draft master ID cannot label a restored draft as current', async () => {
-  const { context, candidate, state, els, checkMasterSource } = oldSession();
-  context.readMasterContext = async (_, id) => masterContext([updated, { ...item, masterId: undefined }], id);
-  await checkMasterSource();
-  assert.match(els.masterLabel.textContent, /Master unverified/);
-  assert.equal(els.btnSwitchMaster.hidden, true);
-  assert.equal(state.lastResult.candidate.id, candidate.id);
 });

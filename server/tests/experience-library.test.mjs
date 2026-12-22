@@ -193,37 +193,6 @@ test('preserves the original note and its chosen wording mode when reopened or r
   })), { statusCode: 400 });
 });
 
-test('requires review when editing or moving a legacy polished entry without a bullet', async (t) => {
-  const { dataDir, library, masterPath } = await fixture(t);
-  const before = await library.review(masterPath, MASTER);
-  const [role, project] = before.targets;
-  const saved = await library.mutate(masterPath, MASTER, mutation(before, 'save', {
-    text: 'I counted orders weekly.', targetKey: role.key,
-  }));
-  const { id } = saved.entries[0];
-  const file = path.join(dataDir, 'experience-library.json');
-  const stored = JSON.parse(await fs.readFile(file, 'utf8'));
-  Object.values(stored.masters)[0].entries[0].wordingMode = 'polish';
-  await fs.writeFile(file, JSON.stringify(stored));
-
-  const legacy = await library.review(masterPath, MASTER);
-  assert.equal(legacy.entries[0].formattedText, undefined);
-  const unchanged = await library.mutate(masterPath, MASTER, mutation(legacy, 'save', { id }));
-  assert.deepEqual(unchanged.entries, legacy.entries);
-  for (const edit of [{ text: 'I counted orders daily.' }, { targetKey: project.key }]) {
-    await assert.rejects(library.mutate(masterPath, MASTER, mutation(unchanged, 'save', { id, ...edit })), {
-      statusCode: 422,
-    });
-  }
-  assert.deepEqual(await library.review(masterPath, MASTER), unchanged);
-
-  const reviewed = await library.mutate(masterPath, MASTER, mutation(unchanged, 'save', {
-    id, targetKey: project.key, text: 'I counted orders daily.', formattedText: 'Counted orders daily.',
-  }));
-  assert.equal(reviewed.entries[0].formattedText, 'Counted orders daily.');
-  assert.equal(reviewed.entries[0].targetKey, project.key);
-});
-
 test('lists and updates the selected master through the local JSON API', async (t) => {
   const { dataDir, masterPath } = await fixture(t);
   const resumeRepoDir = path.dirname(masterPath);

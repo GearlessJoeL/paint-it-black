@@ -26,7 +26,7 @@ import { describeBackendRoute, inferencePolicyFor, modelEndpointOrigin } from '.
 import { resolveJobIdentity, sameJobPosting } from '../shared/job-identity.js';
 import {
   CUSTOM_CAREERS_ORIGINS_KEY, allowCustomCareersSite, customCareersSite,
-  customCareersSiteAllowed, jobBoardPattern, removeCustomCareersSite, wireJobBoardPermission,
+  customCareersSiteAllowed, jobBoardPattern, looksLikeJobUrl, removeCustomCareersSite, wireJobBoardPermission,
 } from '../shared/job-permissions.js';
 import {
   RESUME_REVISION_COMMITTED_KEY,
@@ -116,6 +116,8 @@ const state = {
   confirmedCaptureDigest: '',
   tabNavigationTimes: new Map(),
   gestureCaptureOrigins: new Map(),
+  jobAccess: null,
+  promptedJobTabs: new Map(),
   initializing: true,
   toastReturnFocusEl: null,
   toastTimer: null,
@@ -124,7 +126,6 @@ const state = {
 const els = {
   btnStatusDot: document.getElementById('btn-status-dot'),
   statusShort: document.getElementById('status-short'),
-  btnReconnect: document.getElementById('btn-reconnect'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
   experiencesDialog: document.getElementById('experiences-dialog'),
   btnSaveExperience: document.getElementById('btn-save-experience'),
@@ -143,6 +144,13 @@ const els = {
   jdCountBadge: document.getElementById('jd-count-badge'),
   btnOpenJobUrl: document.getElementById('btn-open-job-url'),
   btnExtractTab: document.getElementById('btn-extract-tab'),
+  jobAccessDialog: document.getElementById('job-access-dialog'),
+  jobAccessHost: document.getElementById('job-access-host'),
+  jobAccessStatus: document.getElementById('job-access-status'),
+  btnAllowJobSite: document.getElementById('btn-allow-job-site'),
+  btnLoadJobOnce: document.getElementById('btn-load-job-once'),
+  btnPasteJobManually: document.getElementById('btn-paste-job-manually'),
+  btnCloseJobAccess: document.getElementById('btn-close-job-access'),
   btnToggleJobEdit: document.getElementById('btn-toggle-job-edit'),
   jobEditor: document.getElementById('job-editor'),
   companyInput: document.getElementById('company-input'),
@@ -167,14 +175,12 @@ const els = {
   btnApplyCandidate: document.getElementById('btn-apply-candidate'),
   btnDiscardCandidate: document.getElementById('btn-discard-candidate'),
 
-  chatToolbar: document.getElementById('chat-toolbar'),
   clearChatHint: document.getElementById('clear-chat-hint'),
   chatMessages: document.getElementById('chat-messages'),
   chatForm: document.getElementById('chat-form'),
   chatInput: document.getElementById('chat-input'),
   btnSend: document.getElementById('btn-send'),
   btnStop: document.getElementById('btn-stop'),
-  btnPickFolderInline: document.getElementById('btn-pick-folder-inline'),
   btnModelInline: document.getElementById('btn-model-inline'),
   modelDestination: document.getElementById('model-destination'),
   modelName: document.getElementById('model-name'),
@@ -583,6 +589,7 @@ function resetSession() {
 
   updateJobDisplay();
   renderActiveDraftStrip();
+  renderRunStrip();
   renderChatThread();
   if (hadScopedResume && state.health && !state.health.masters?.length) applyHealthResponse(state.health);
 }
@@ -817,11 +824,6 @@ function updateComposerExperienceAction() {
 }
 
 function renderComposerPills() {
-  if (state.folder) {
-    els.btnPickFolderInline.textContent = `Folder: ${state.folder.name}`;
-  } else {
-    els.btnPickFolderInline.textContent = 'Folder: Save As';
-  }
   const effectiveModel = getEffectiveModel();
   const activeAgent = state.health?.agents?.find((a) => a.id === state.settings.agentId);
   const activeModels = (state.settings.agentId === 'api'
@@ -847,9 +849,9 @@ function renderComposerPills() {
   });
   els.modelDestination.textContent = route.label;
   els.modelName.textContent = modelLabel;
-  els.btnModelInline.title = `${route.label} · ${modelLabel}. ${route.detail}`;
-  els.btnModelInline.setAttribute('aria-label', `AI destination ${route.label}, model ${modelLabel}. Change settings`);
-  els.chatToolbar.hidden = state.messages.length === 0;
+  els.btnModelInline.title = `Change model · ${route.label} · ${modelLabel}. ${route.detail}`;
+  els.btnModelInline.setAttribute('aria-label', `AI model: ${route.label}, ${modelLabel}. Click to change`);
+  els.btnClearChat.hidden = state.messages.length === 0;
   updateComposerExperienceAction();
 }
 
@@ -1307,8 +1309,7 @@ async function reconnectLocalClients({ silent = false } = {}) {
   if (inferencePolicyFor(state.settings)) return checkServerHealth({ forceRefresh: true });
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
   const checkId = ++state.healthCheckId;
-  els.btnReconnect.disabled = true;
-  els.btnReconnect.classList.add('is-spinning');
+  els.btnStatusDot.disabled = true;
   setConnectionStatus('checking', 'Reconnecting…');
 
   const callReconnect = async () => {
@@ -1362,29 +1363,16 @@ async function reconnectLocalClients({ silent = false } = {}) {
     }
     return isReady;
   } finally {
-    els.btnReconnect.disabled = false;
-    els.btnReconnect.classList.remove('is-spinning');
+    els.btnStatusDot.disabled = false;
   }
-}
-
-function candidateNeedsPageTarget(draft) {
-  return draft?.candidate?.mode === 'manual' && draft.candidate.pageCount > (draft.pageTarget ?? 1);
-}
-
-function canSaveCandidatePdf(draft, version) {
-  return Boolean(draft?.candidate && !draft.candidate.conflict && !candidateNeedsPageTarget(draft) &&
-    version === activeDraftVersion(draft));
 }
 
 function renderActiveDraftStrip() {
   const result = state.lastResult;
   const candidate = result?.candidate;
-  const needsPageTarget = candidateNeedsPageTarget(result);
   els.candidateStrip.hidden = !candidate;
-  els.candidateLabel.textContent = 'Changes ready for review';
-  if (candidate?.conflict) els.candidateLabel.textContent = 'Draft changed. Review before applying.';
-  else if (needsPageTarget) els.candidateLabel.textContent = 'Choose a page target in Preview.';
-  els.btnApplyCandidate.hidden = needsPageTarget;
+  els.candidateLabel.textContent = candidate?.conflict ? 'Draft changed. Review before applying.' : 'Changes ready for review';
+  els.btnApplyCandidate.hidden = candidate?.mode === 'manual' && candidate.pageCount > (result.pageTarget ?? 1);
   if (!result) {
     els.btnOpenPreview.hidden = true;
     els.btnSavePdf.hidden = true;
@@ -1401,11 +1389,7 @@ function renderActiveDraftStrip() {
   }
   const { pdf, tex } = draftViewAssets(result, state.viewingVersion);
   els.btnOpenPreview.hidden = !pdf && !tex;
-  const savesCandidate = canSaveCandidatePdf(result, state.viewingVersion);
-  els.btnSavePdf.hidden = !pdf && !savesCandidate;
-  els.btnSavePdf.textContent = 'Save PDF';
-  if (savesCandidate) els.btnSavePdf.textContent = 'Save & Download PDF';
-  else if (candidate) els.btnSavePdf.textContent = `Save v${state.viewingVersion} PDF`;
+  els.btnSavePdf.hidden = !pdf;
   els.btnGenerate.textContent = 'Regenerate Fresh';
   els.draftStrip.hidden = false;
   const viewedRevision = revisions.find(({ version }) => version === state.viewingVersion);
@@ -1421,6 +1405,7 @@ function renderActiveDraftStrip() {
     number === 1 ? '1-page target' : `${number} pages allowed`, String(number), false, number === pageTarget,
   )));
 
+  els.revisionBar.hidden = revisions.length <= 1;
   els.revisionBar.replaceChildren();
   for (const rev of revisions) {
     const btn = document.createElement('button');
@@ -1496,54 +1481,30 @@ async function changePageTarget() {
   }
 }
 
-async function changeCandidate(action, { download = false } = {}) {
+async function changeCandidate(action) {
   const draft = state.lastResult;
   const candidate = draft?.candidate;
   if (!candidate || state.mutatingCandidate || state.activeAbortController) return;
-  if (action === 'apply' && (candidate.conflict || candidateNeedsPageTarget(draft))) return;
   const serverUrl = currentResumeServerUrl();
   const token = state.sessionToken;
-  const isCurrentDraft = () => token === state.sessionToken &&
-    serverUrl === currentResumeServerUrl() && sameDraftIdentity(draft, state.lastResult);
   state.mutatingCandidate = true;
   renderActiveDraftStrip();
   try {
     const result = await candidateAction(serverUrl, draft.resumeId, action, { candidateId: candidate.id });
-    if (action === 'discard') {
-      if (!isCurrentDraft()) return;
+    if (token !== state.sessionToken || !sameDraftIdentity(draft, state.lastResult)) return;
+    if (action === 'apply') {
+      addCommand(reviewActivityText('apply', { version: activeDraftVersion(result.draft) }));
+      await applyDraftResult(result.draft, serverUrl, { mySessionToken: token, intent: 'edit' });
+    } else {
       state.lastResult = { ...state.lastResult, candidate: null };
       addCommand(reviewActivityText('discard'));
       renderChatThread();
       await persistActiveSession();
       await publishPreviewSession({ result: state.lastResult, status: 'ready' });
-      return;
-    }
-
-    const { revision } = result;
-    if (!sameDraftIdentity(draft, result.draft) || !Number.isSafeInteger(revision?.version) || revision.version < 1) {
-      throw new Error('Could not verify the saved revision. Open Preview to check the draft.');
-    }
-    const url = `${serverUrl}${resumeFilePath(draft.resumeId, 'pdf', revision.version)}`;
-    const filename = revision.pdfFilename || result.draft.pdfFilename;
-    const folder = await autoExportPdf(url, filename, { notifyFailure: !download });
-    if (isCurrentDraft()) addCommand(reviewActivityText('apply', { version: revision.version }));
-    if (download && folder?.saved) {
-      if (isCurrentDraft()) addCommand(reviewActivityText('savePdf', { version: revision.version }));
-      showToast(`Saved ${folder.filename} to "${folder.folderName}".`, 'success');
-    } else if (download) {
-      await triggerSaveAsDialog(url, filename, {
-        version: revision.version, token, failureMessage: `Saved revision v${revision.version}. Could not download the PDF.`,
-      });
-    }
-
-    if (isCurrentDraft()) {
-      await applyDraftResult({ ...result.draft, candidate: result.candidate }, serverUrl, {
-        mySessionToken: token, intent: 'edit', exportToFolder: false,
-      });
     }
   } catch (error) {
     showToast(error.message, 'error');
-    if (isCurrentDraft()) void refreshActiveResume();
+    void refreshActiveResume();
   } finally {
     state.mutatingCandidate = false;
     renderActiveDraftStrip();
@@ -1881,7 +1842,6 @@ async function showReviewRequestError(msg, response, data, feedback) {
 async function applyDraftResult(donePayload, baseUrl, {
   mySessionToken = state.sessionToken,
   intent = 'edit',
-  exportToFolder = intent === 'edit' || (intent === 'generate' && activeDraftVersion(donePayload) === 1),
   existingMessage = null,
   remainingConfirmToken = '',
   remainingOverflowEditable = false,
@@ -1905,9 +1865,9 @@ async function applyDraftResult(donePayload, baseUrl, {
   updateJobDisplay();
   renderActiveDraftStrip();
 
-  const version = activeDraftVersion(donePayload);
-  const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, version)}`;
-  const folderExport = exportToFolder ? await autoExportDraft(baseUrl, donePayload, version) : null;
+  const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, activeDraftVersion(donePayload))}`;
+  const folderExport = intent === 'generate' && activeDraftVersion(donePayload) === 1
+    ? await autoExportDraft(baseUrl, donePayload, 1) : null;
 
   if (state.sessionToken !== mySessionToken) return;
 
@@ -2748,15 +2708,17 @@ function runInProgress() {
 function setBusy(busy) {
   const editorNote = editorRestriction();
   const restriction = editorNote || (!canChatForCapture() ? 'Load or review a job description to continue.' : '');
+  const generatingHere = Boolean((busy || runInProgress()) && (!state.activeRun || state.activeRun.sessionKey === state.sessionKey));
   els.btnGenerate.disabled = busy || Boolean(runInProgress()) || Boolean(editorNote) || !canGenerateForCapture();
+  els.btnGenerate.textContent = generatingHere ? 'Generating…' : (state.lastResult ? 'Regenerate Fresh' : 'Generate Resume');
   els.btnSend.hidden = busy;
   els.btnSend.disabled = Boolean(runInProgress() || restriction);
   els.chatInput.readOnly = Boolean(restriction);
   els.btnPasteJob.hidden = busy || !['checking', 'parked'].includes(state.capture.status);
   els.btnAcceptJobCapture.disabled = busy || els.jdTextarea.value.trim().length < 30;
-  els.btnStop.hidden = !busy || Boolean(state.activeRun);
+  els.btnStop.hidden = !busy;
+  els.btnStop.disabled = state.activeRun?.state === 'cancelling';
   els.btnRestoreRevision.disabled = busy;
-  els.btnSavePdf.disabled = state.mutatingCandidate || (busy && canSaveCandidatePdf(state.lastResult, state.viewingVersion));
   els.btnApplyCandidate.disabled = Boolean(busy || state.mutatingCandidate || state.lastResult?.candidate?.conflict);
   els.btnDiscardCandidate.disabled = Boolean(busy || state.mutatingCandidate);
   els.draftPageBadge.disabled = busy || state.viewingVersion !== activeDraftVersion(state.lastResult);
@@ -2770,9 +2732,8 @@ function setBusy(busy) {
   els.editorContextNote.hidden = !restriction;
 }
 
-async function triggerSaveAsDialog(url, filename, {
-  version, token = state.sessionToken, failureMessage = 'Could not save the PDF.',
-} = {}) {
+async function triggerSaveAsDialog(url, filename, version) {
+  const token = state.sessionToken;
   try {
     const pdf = await fetchPdf(new URL(url).origin, url);
     const downloadId = await savePdfAs(pdf, filename);
@@ -2783,7 +2744,7 @@ async function triggerSaveAsDialog(url, filename, {
       void persistActiveSession();
     });
   } catch (error) {
-    showToast(`${failureMessage} ${error.message}`, 'error');
+    showToast(`Save PDF: ${error.message}`, 'error');
     return false;
   }
   return true;
@@ -2810,12 +2771,7 @@ async function savePdfToSelectedFolder(downloadUrl, filename, { interactive = fa
   return { saved: true, ...file };
 }
 
-function autoExportDraft(serverUrl, draft, version) {
-  const path = draft.resumeId ? resumeFilePath(draft.resumeId, 'pdf', version) : draftPdfPath(draft, version);
-  return autoExportPdf(`${serverUrl}${path}`, draft.pdfFilename);
-}
-
-async function autoExportPdf(url, filename, { notifyFailure = true } = {}) {
+async function autoExportDraft(serverUrl, draft, version) {
   if (!state.folder?.handle && isFolderPickerSupported()) {
     const seq = state.folderSeq;
     const folder = await getSavedFolder();
@@ -2826,11 +2782,11 @@ async function autoExportPdf(url, filename, { notifyFailure = true } = {}) {
   }
   if (!state.folder?.handle) return null;
   try {
-    const saved = await savePdfToSelectedFolder(url, filename);
-    if (!saved.saved && notifyFailure) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
+    const saved = await savePdfToSelectedFolder(`${serverUrl}${draftPdfPath(draft, version)}`, draft.pdfFilename);
+    if (!saved.saved) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
     return saved;
   } catch {
-    if (notifyFailure) showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
+    showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
     return { saved: false };
   }
 }
@@ -2855,19 +2811,10 @@ async function saveCurrentPdf(result = state.lastResult, version = state.viewing
       showToast(`Folder save failed: ${err.message}`, 'error');
     }
   }
-  await triggerSaveAsDialog(url, result.pdfFilename, { version, token });
+  await triggerSaveAsDialog(url, result.pdfFilename, version);
 }
 
-async function saveDraftPdf() {
-  if (state.mutatingCandidate) return;
-  if (canSaveCandidatePdf(state.lastResult, state.viewingVersion)) {
-    await changeCandidate('apply', { download: true });
-    return;
-  }
-  await saveCurrentPdf();
-}
-
-async function openPreviewFromGesture(version = state.viewingVersion) {
+async function openPreviewFromGesture({ bumpNonce = false } = {}) {
   if (!chrome.runtime?.id) {
     showToast('Extension reloaded — close and reopen the side panel.', 'error');
     return;
@@ -2876,13 +2823,14 @@ async function openPreviewFromGesture(version = state.viewingVersion) {
     showToast('Generate a resume or load one from Resumes first.', 'info');
     return;
   }
-  const { pdf, tex } = draftViewAssets(state.lastResult, version);
+  const { pdf, tex } = draftViewAssets(state.lastResult, state.viewingVersion);
   if (!pdf && !tex) return;
   try {
     const res = await publishPreviewSession({
       result: state.lastResult,
-      viewingVersion: version,
+      viewingVersion: state.viewingVersion,
       status: 'ready',
+      bumpNonce,
       openWindow: true,
       focusWindow: true,
     });
@@ -2911,12 +2859,29 @@ async function ensureServerAwake(baseUrl, progressHandle) {
 
 const runStorageKey = () => `paintItBlackRun:${state.hostWindowId}`;
 
+function renderRunStrip() {
+  const run = state.activeRun;
+  // Same-job live runs already show progress in chat and Stop in the composer.
+  const showBanner = Boolean(run && (run.sessionKey !== state.sessionKey || !state.activeAbortController));
+  els.runStrip.hidden = !showBanner;
+  if (!showBanner) {
+    els.runLabel.textContent = '';
+    return;
+  }
+  const stateLabel = run.state === 'cancelling' ? 'Stopping…'
+    : run.state === 'complete' ? 'Ready'
+      : run.state === 'failed' ? 'Failed'
+        : run.state === 'cancelled' ? 'Stopped'
+          : 'Generating…';
+  els.runLabel.textContent = `${run.label} · ${stateLabel}`;
+  els.runLabel.title = run.status ? `${run.label} — ${run.status}` : run.label;
+  els.btnStopRun.hidden = !['running', 'cancelling', undefined].includes(run.state);
+  els.btnStopRun.disabled = run.state === 'cancelling';
+}
+
 function setActiveRun(run) {
   state.activeRun = run;
-  els.runStrip.hidden = !run;
-  els.runLabel.textContent = run ? `${run.label} · ${run.status || 'Working…'}` : '';
-  els.btnStopRun.hidden = !run || !['running', 'cancelling', undefined].includes(run.state);
-  els.btnStopRun.disabled = run?.state === 'cancelling';
+  renderRunStrip();
   setBusy(Boolean(state.activeAbortController));
 }
 
@@ -3471,14 +3436,6 @@ async function checkMasterSource({ force = false, beforeRequest = false } = {}) 
       renderMasterSource({ active });
       return true;
     }
-    // Older Companions don't identify which import a draft belongs to.
-    if (context.selected.kind === 'draft' && !previous && context.selected.masterId !== active.id) {
-      els.masterSource.hidden = false;
-      els.masterSource.classList.toggle('is-earlier', true);
-      els.masterLabel.textContent = 'Master unverified. Update and restart the Companion to check this draft.';
-      els.btnSwitchMaster.hidden = true;
-      return true;
-    }
     renderMasterSource(context);
     if (!previous || (!force && state.keptForMaster === active.id)) return true;
     if (document.querySelector('dialog[open]')) return false;
@@ -3615,6 +3572,72 @@ async function canReadJobTab(tab) {
   return customCareersSiteAllowed(customCareersSite(tab.url));
 }
 
+function closeJobAccess() {
+  state.jobAccess = null;
+  if (els.jobAccessDialog.open) els.jobAccessDialog.close();
+}
+
+function showJobAccess(tab, site) {
+  if (state.browsingResumes || state.activeAbortController || document.querySelector('dialog[open]')) return;
+  // Keep the exact URL in memory only. Display the host without referral parameters.
+  state.jobAccess = { tabId: tab.id, url: tab.url, site, seq: state.navCheckSeq };
+  state.promptedJobTabs.set(tab.id, tab.url);
+  els.jobAccessHost.textContent = site.host;
+  els.jobAccessStatus.textContent = '';
+  els.btnAllowJobSite.disabled = els.btnLoadJobOnce.disabled = els.btnPasteJobManually.disabled = false;
+  els.jobAccessDialog.showModal();
+}
+
+function matchesAccessTab(request, tab) {
+  return request && request === state.jobAccess && request.seq === state.navCheckSeq &&
+    activeTabMatches(tab, request.tabId) && tab.url === request.url && (!tab.pendingUrl || tab.pendingUrl === tab.url);
+}
+
+async function chooseJobAccess(choice) {
+  const request = state.jobAccess;
+  if (!request || request.seq !== state.navCheckSeq || request.busy || state.activeAbortController) return;
+  request.busy = true;
+  els.btnAllowJobSite.disabled = els.btnLoadJobOnce.disabled = els.btnPasteJobManually.disabled = true;
+  try {
+    // Chrome's permission request must run directly in the Allow button gesture.
+    if (choice === 'allow' && !await allowCustomCareersSite(request.site)) {
+      if (request === state.jobAccess) els.jobAccessStatus.textContent = 'Automatic capture is still off. Try Load once or paste the description.';
+      return;
+    }
+    const tab = await getActiveTab();
+    if (!matchesAccessTab(request, tab)) {
+      if (request === state.jobAccess) closeJobAccess();
+      return;
+    }
+    if (choice === 'paste') {
+      closeJobAccess();
+      await beginManualJob(tab);
+      return;
+    }
+    let once;
+    if (choice === 'once') {
+      // A panel click doesn't confer activeTab. Use access Chrome already grants
+      // for this document, or direct the user to the toolbar for temporary access.
+      once = await capturePageIdentity(tab.id).catch(() => null);
+      if (request !== state.jobAccess) return;
+      if (!once?.documentId || once.url !== normalizeJobUrl(request.url)) {
+        request.awaitingToolbar = true;
+        els.jobAccessStatus.textContent = 'Click Paint It Black in the Chrome toolbar to load this tab once. Automatic capture will stay off.';
+        return;
+      }
+    }
+    if (!matchesAccessTab(request, await getActiveTab())) return;
+    scheduleAutoPageCheck(tab.id, { explicit: true, delayMs: 0, allowRetry: true, once });
+  } catch {
+    if (request === state.jobAccess) els.jobAccessStatus.textContent = 'Could not load this page. Check Chrome site access or paste the description.';
+  } finally {
+    if (request === state.jobAccess) {
+      request.busy = false;
+      els.btnAllowJobSite.disabled = els.btnLoadJobOnce.disabled = els.btnPasteJobManually.disabled = false;
+    }
+  }
+}
+
 function activeTabMatches(tab, tabId) {
   return tab?.id === tabId && tab.active === true &&
     (state.hostWindowId === null || tab.windowId === state.hostWindowId);
@@ -3643,9 +3666,11 @@ async function consumePendingSelection() {
         state.activeAbortController) return false;
     const identity = await capturePageIdentity(active.id);
     if (seq !== state.navCheckSeq || !identity || identity.url !== pageUrl || state.activeAbortController) return false;
-    state.gestureCaptureOrigins.set(active.id, jobPageOrigin(identity.url));
+    const once = state.jobAccess?.awaitingToolbar && matchesAccessTab(state.jobAccess, active);
+    closeJobAccess();
+    if (!once) state.gestureCaptureOrigins.set(active.id, jobPageOrigin(identity.url));
     if (!pending.text) {
-      scheduleAutoPageCheck(active.id, { explicit: true, allowRetry: true });
+      scheduleAutoPageCheck(active.id, { explicit: true, allowRetry: true, once: once ? identity : null });
       return true;
     }
     const extracted = {
@@ -3664,9 +3689,9 @@ async function consumePendingSelection() {
   }
 }
 
-async function extractTabFields(tabId) {
+async function extractTabFields(tabId, documentId) {
   const [injection] = await chrome.scripting.executeScript({
-    target: { tabId },
+    target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
     files: ['content/extract-jd.js'],
   });
   return injection?.result ? { ...injection.result, documentId: injection.documentId } : null;
@@ -3773,10 +3798,10 @@ function parkJobCapture(tabId, hint = 'Click the Paint It Black toolbar icon on 
   setJobCapture({ status: 'parked', tabId, hint });
 }
 
-async function beginManualJob() {
+async function beginManualJob(verifiedTab) {
   if (state.activeAbortController || state.browsingResumes) return;
   const seq = ++state.navCheckSeq;
-  const tab = await getActiveTab().catch(() => null);
+  const tab = verifiedTab ?? await getActiveTab().catch(() => null);
   if (seq !== state.navCheckSeq || !tab?.id) return;
   const url = normalizeJobUrl(tab.url);
   if (state.manualJobTabId !== tab.id || state.manualJobTabUrl !== url) {
@@ -3788,7 +3813,7 @@ async function beginManualJob() {
   els.jdTextarea.focus();
 }
 
-async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry = false } = {}) {
+async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry = false, once } = {}) {
   const isCurrent = () => seq === state.navCheckSeq && !state.browsingResumes && !els.experiencesDialog.open &&
     !state.initializing && !state.activeAbortController;
   if (!isCurrent()) return;
@@ -3806,35 +3831,34 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
       return;
     }
     if (!isTrackableWebUrl(tab.url)) {
-      const hint = 'This tab cannot be read. Paste a job description to start.';
-      parkJobCapture(tabId, hint);
-      if (explicit) showToast(hint);
+      parkJobCapture(tabId, 'This tab cannot be read. Paste a job description to start.');
       return;
     }
     if (tab.pendingUrl && tab.pendingUrl !== tab.url) return;
-    const canRead = await canReadJobTab(tab);
+    if (once && once.url !== url) return;
+    const canRead = once?.documentId || await canReadJobTab(tab);
     if (!isCurrent()) return;
     if (!canRead) {
-      let setting = '';
-      if (jobBoardPattern(tab.url)) setting = 'Allow job boards';
-      else if (customCareersSite(tab.url)) setting = 'Allow this site';
-      const hint = setting
-        ? `Click the Paint It Black toolbar icon, paste the description, or open Settings and choose ${setting}.`
-        : 'Click the Paint It Black toolbar icon on the job tab, or paste the description.';
-      parkJobCapture(tabId, hint);
-      if (explicit) showToast(`Page access is needed. ${hint}`);
+      const site = customCareersSite(tab.url);
+      if (site && (explicit || looksLikeJobUrl(tab.url))) {
+        parkJobCapture(tabId, `Automatic capture is off for ${site.host}. Click refresh to choose how to load this job.`);
+        if (explicit || state.promptedJobTabs.get(tabId) !== tab.url) showJobAccess(tab, site);
+      } else {
+        parkJobCapture(tabId);
+      }
       return;
     }
-    const extracted = await extractTabFields(tabId);
+    const extracted = await extractTabFields(tabId, once?.documentId);
     const active = await getActiveTab();
     if (!isCurrent() || !activeTabMatches(active, tabId)) return;
     const jobUrl = normalizeJobUrl(extracted?.url);
-    if (!extracted || normalizeJobUrl(active.url) !== jobUrl) {
+    if (!extracted || normalizeJobUrl(active.url) !== jobUrl ||
+        (once && (jobUrl !== once.url || extracted.documentId !== once.documentId))) {
       parkJobCapture(tabId);
       return;
     }
     if (extracted.pendingSpaLoad && allowRetry) {
-      state.navRetryTimer = setTimeout(() => checkTabForNewJobPage(tabId, seq, { explicit }), 750);
+      state.navRetryTimer = setTimeout(() => checkTabForNewJobPage(tabId, seq, { explicit, once }), 750);
       return;
     }
     const useful = extracted.jobDescription?.trim().length >= 30;
@@ -3844,13 +3868,12 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
     }
     await showJobSession(extracted, tab, { isCurrent });
   } catch {
-    if (!isCurrent()) return;
-    parkJobCapture(tabId);
-    if (explicit) showToast('Could not read this tab. Use the Paint It Black toolbar icon or paste the description.');
+    if (isCurrent()) parkJobCapture(tabId);
   }
 }
 
-function scheduleAutoPageCheck(tabId, { delayMs = 200, explicit = false, allowRetry = false } = {}) {
+function scheduleAutoPageCheck(tabId, { delayMs = 200, explicit = false, allowRetry = false, once } = {}) {
+  closeJobAccess();
   clearTimeout(state.navDebounceTimer);
   clearTimeout(state.navRetryTimer);
   const seq = ++state.navCheckSeq;
@@ -3859,7 +3882,7 @@ function scheduleAutoPageCheck(tabId, { delayMs = 200, explicit = false, allowRe
       setJobCapture({ status: 'checking', tabId });
     }
     state.navDebounceTimer = setTimeout(() => {
-      void checkTabForNewJobPage(tabId, seq, { explicit, allowRetry });
+      void checkTabForNewJobPage(tabId, seq, { explicit, allowRetry, once });
     }, delayMs);
   } else {
     parkJobCapture(null);
@@ -3869,6 +3892,14 @@ function scheduleAutoPageCheck(tabId, { delayMs = 200, explicit = false, allowRe
 async function checkActiveJobTab({ explicit = false } = {}) {
   const seq = state.navCheckSeq;
   const tab = await getActiveTab().catch(() => null);
+  // Refresh must offer automatic access even after a successful toolbar read.
+  const site = explicit && customCareersSite(tab?.url);
+  if (site && !await customCareersSiteAllowed(site).catch(() => false)) {
+    if (seq === state.navCheckSeq && activeTabMatches(tab, tab.id) && (!tab.pendingUrl || tab.pendingUrl === tab.url)) {
+      showJobAccess(tab, site);
+    }
+    return;
+  }
   if (seq === state.navCheckSeq) {
     if (!explicit && state.capture.tabId === tab?.id && ['archive', 'manual', 'ready'].includes(state.capture.status)) return;
     scheduleAutoPageCheck(tab?.id, { delayMs: explicit ? 0 : 200, explicit, allowRetry: true });
@@ -3933,26 +3964,65 @@ async function handlePickFolder() {
   }
 }
 
+function experienceResumeScope() {
+  const draft = state.lastResult;
+  const version = activeDraftVersion(draft);
+  let sectionUnavailableReason = '';
+  if (!draft?.resumeId || draft.resumeId !== state.resumeId || draft.readOnly) {
+    sectionUnavailableReason = 'Open an editable draft to change sections.';
+  } else if (state.viewingVersion !== version) {
+    sectionUnavailableReason = `Open the latest revision (v${version}) to change sections.`;
+  } else if (!draftViewAssets(draft, version).tex) {
+    sectionUnavailableReason = 'This draft needs a TeX source to change sections.';
+  }
+  return {
+    resumeId: state.resumeId,
+    master: draft?.masterUsed,
+    draftLabel: [draft?.companyName, draft?.jobTitle].filter(Boolean).join(' · '),
+    draftVersion: sectionUnavailableReason ? undefined : version,
+    sectionUnavailableReason,
+    serverUrl: currentResumeServerUrl(),
+    sessionToken: state.sessionToken,
+  };
+}
+
+function isCurrentExperienceScope(scope) {
+  return scope.sessionToken === state.sessionToken && scope.resumeId === state.resumeId &&
+    scope.serverUrl === currentResumeServerUrl();
+}
+
+async function refreshExperienceScope(scope) {
+  if (!isCurrentExperienceScope(scope)) return null;
+  await refreshActiveResume();
+  return isCurrentExperienceScope(scope) ? experienceResumeScope() : null;
+}
+
+async function showSectionCandidate(candidate, scope) {
+  if (!els.experiencesDialog.open || !isCurrentExperienceScope(scope) || candidate.resumeId !== scope.resumeId ||
+      candidate.baseVersion !== scope.draftVersion || experienceResumeScope().draftVersion !== scope.draftVersion) return false;
+  state.lastResult = { ...state.lastResult, candidate };
+  renderActiveDraftStrip();
+  els.experiencesDialog.close('section-review');
+  await Promise.all([openPreviewFromGesture({ bumpNonce: true }), persistActiveSession()]);
+  return true;
+}
+
 function wireEvents() {
   els.btnSwitchMaster.addEventListener('click', () => { void checkMasterSource({ force: true }); });
   els.draftPageBadge.addEventListener('change', changePageTarget);
   els.btnSwitchRun.addEventListener('click', () => { void switchToRun(); });
   els.btnStopRun.addEventListener('click', () => { void stopActiveRun(); });
-  els.btnPreviewCandidate.addEventListener('click', () => {
-    void openPreviewFromGesture(activeDraftVersion(state.lastResult));
-  });
+  els.btnPreviewCandidate.addEventListener('click', () => { void openPreviewFromGesture(); });
   els.btnApplyCandidate.addEventListener('click', () => { void changeCandidate('apply'); });
   els.btnDiscardCandidate.addEventListener('click', () => { void changeCandidate('discard'); });
   installClosedByFallback();
   wireExperienceLibrary({
-    getServerUrl: () => normalizeServerUrl(state.settings.serverUrl),
-    getResumeScope: () => ({
-      resumeId: state.resumeId,
-      master: state.lastResult?.masterUsed,
-      draftLabel: [state.lastResult?.companyName, state.lastResult?.jobTitle].filter(Boolean).join(' · '),
-    }),
+    getServerUrl: currentResumeServerUrl,
+    getResumeScope: experienceResumeScope,
     getAgentSettings: () => backendRequestSettings(),
     composer: els.chatInput,
+    onSectionConflict: refreshExperienceScope,
+    onCandidateStaged: showSectionCandidate,
     onClose: async () => {
       if (!state.browsingResumes && !await consumePendingSelection()) void checkActiveJobTab();
     },
@@ -3966,9 +4036,6 @@ function wireEvents() {
   });
 
   els.btnStatusDot.addEventListener('click', async () => {
-    await reconnectLocalClients();
-  });
-  els.btnReconnect.addEventListener('click', async () => {
     await reconnectLocalClients();
   });
   els.btnRetryHealth.addEventListener('click', async () => {
@@ -3989,7 +4056,12 @@ function wireEvents() {
     if (!state.activeAbortController) await checkActiveJobTab({ explicit: true });
   });
 
-  els.btnPasteJob.addEventListener('click', beginManualJob);
+  els.btnPasteJob.addEventListener('click', () => { void beginManualJob(); });
+  els.btnAllowJobSite.addEventListener('click', () => { void chooseJobAccess('allow'); });
+  els.btnLoadJobOnce.addEventListener('click', () => { void chooseJobAccess('once'); });
+  els.btnPasteJobManually.addEventListener('click', () => { void chooseJobAccess('paste'); });
+  els.btnCloseJobAccess.addEventListener('click', closeJobAccess);
+  els.jobAccessDialog.addEventListener('cancel', closeJobAccess);
   els.btnAcceptJobCapture.addEventListener('click', () => {
     if (state.capture.status !== 'review' || els.jdTextarea.value.trim().length < 30) return;
     setJobEditorOpen(false);
@@ -4032,8 +4104,10 @@ function wireEvents() {
   });
 
   els.btnGenerate.addEventListener('click', handleOneClickGenerate);
-  els.btnOpenPreview.addEventListener('click', () => { void openPreviewFromGesture(); });
-  els.btnSavePdf.addEventListener('click', saveDraftPdf);
+  els.btnOpenPreview.addEventListener('click', openPreviewFromGesture);
+  els.btnSavePdf.addEventListener('click', async () => {
+    await saveCurrentPdf();
+  });
 
   els.btnRestoreRevision.addEventListener('click', async () => {
     if (state.activeAbortController || !canRestoreViewingRevision()) return;
@@ -4041,7 +4115,7 @@ function wireEvents() {
     const { lastResult: targetDraft, sessionToken: token, viewingVersion: sourceVersion } = state;
     try {
       const res = await companionFetch(
-        baseUrl, draftRestorePath(targetDraft, sourceVersion),
+        baseUrl, draftRestorePath(targetDraft, state.viewingVersion),
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4087,7 +4161,6 @@ function wireEvents() {
     void stopActiveRun();
   });
 
-  els.btnPickFolderInline.addEventListener('click', handlePickFolder);
   els.btnPickFolder.addEventListener('click', handlePickFolder);
   els.btnClearFolder.addEventListener('click', async () => {
     state.folderSeq += 1;
@@ -4097,6 +4170,9 @@ function wireEvents() {
     showToast('Cleared direct save folder.', 'info');
   });
 
+  if ('interestForElement' in HTMLButtonElement.prototype && CSS.supports('position-area', 'block-start')) {
+    els.btnClearChat.removeAttribute('title');
+  }
   els.btnClearChat.addEventListener('click', async () => {
     if (state.activeAbortController || state.messages.length === 0) return;
     try {
@@ -4147,7 +4223,7 @@ function wireEvents() {
     els.btnTestConnection.disabled = false;
     setConnectionTestStatus();
   };
-  const openSettings = () => {
+  const openSettings = ({ focusModel = false } = {}) => {
     connectionBaselines = {
       api: getHostedApiSettings(state.settings),
       local: getLocalApiSettings(state.settings),
@@ -4171,6 +4247,10 @@ function wireEvents() {
     renderBackendDisclosure();
     initialQuickSettings = readQuickSettings();
     els.settingsDialog.showModal();
+    if (focusModel) {
+      const target = els.apiModelField.hidden ? els.modelSelect : els.apiModelSelect;
+      target?.focus();
+    }
     void refreshLocalModels();
     void refreshCustomSitePermission();
 
@@ -4212,8 +4292,8 @@ function wireEvents() {
     updateEffortOptionsForSelection(els.settingEffort.value || state.settings.effort || 'low');
   });
 
-  els.btnOpenSettings.addEventListener('click', openSettings);
-  els.btnModelInline.addEventListener('click', openSettings);
+  els.btnOpenSettings.addEventListener('click', () => openSettings());
+  els.btnModelInline.addEventListener('click', () => openSettings({ focusModel: true }));
   const refreshCaptureAfterPermissionChange = (tabId, explicit = false) => {
     if (state.capture.status !== 'manual' && state.capture.status !== 'archive') {
       scheduleAutoPageCheck(tabId, { explicit, allowRetry: true });
@@ -4485,6 +4565,8 @@ function wireEvents() {
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
+    state.promptedJobTabs.delete(tabId);
+    if (state.jobAccess?.tabId === tabId) closeJobAccess();
     state.tabNavigationTimes.delete(tabId);
     state.gestureCaptureOrigins.delete(tabId);
     if (state.capture.tabId === tabId) parkJobCapture(null);
@@ -4540,6 +4622,7 @@ function restoreSavedSessionIntoState(savedSession) {
   state.jobDescriptionManual = savedSession.jobDescriptionManual === true;
   updateJobDisplay();
   renderActiveDraftStrip();
+  renderRunStrip();
   renderChatThread();
   void recoverReviewActivity().catch(() => {});
   if (state.resumeId && state.health && !state.health.masters?.length) applyHealthResponse(state.health);

@@ -7,6 +7,14 @@ const SOURCE_LABELS = {
   chat: 'Chat',
   manual: 'Manually added',
 };
+
+const SECTION_TARGETS = [
+  ['section:add', 'New section…'],
+  ['section:replace', 'Replace a section…'],
+  ['section:remove', 'Remove a section…'],
+];
+const OPEN_EDITABLE_DRAFT = 'Open the latest revision of an editable draft to change its sections.';
+
 function button(label, onClick, primary = false) {
   const button = document.createElement('button');
   button.type = 'button';
@@ -16,7 +24,9 @@ function button(label, onClick, primary = false) {
   return button;
 }
 
-export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSettings, composer, onClose }) {
+export function wireExperienceLibrary({
+  getServerUrl, getResumeScope, getAgentSettings, composer, onClose, onCandidateStaged, onSectionConflict,
+}) {
   const byId = (id) => document.getElementById(id);
   const dialog = byId('experiences-dialog');
   const status = byId('experiences-status');
@@ -27,6 +37,11 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   const removal = byId('experience-removal');
   const text = byId('experience-text');
   const target = byId('experience-target');
+  const sectionHint = byId('experience-section-hint');
+  const sectionTarget = byId('experience-section-target');
+  const sectionTitle = byId('experience-section-title');
+  const sectionBullets = byId('experience-section-bullets');
+  const sectionImpact = byId('experience-section-impact');
   const exact = byId('experience-exact');
   const wording = byId('experience-wording');
   const preview = byId('experience-preview');
@@ -42,17 +57,25 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
 
   let library;
   let endpoint;
-  let resumeId;
-  let draftLabel;
+  let resumeScope;
+  let sectionList;
   let pending;
   let draft;
   let removing;
   let composerPrefill;
   let originalResumeWording = null;
   let formattedForKey = '';
+  const sectionDrafts = new Map();
 
+  const serverUrl = () => resumeScope?.serverUrl || getServerUrl();
   const noteText = () => text.value.replace(/\s+/g, ' ').trim();
   const noteKey = () => `${noteText()}\0${target.value}`;
+  const adding = () => Boolean(draft && !draft.id && !draft.candidateId && draft.source);
+  const canAdd = () => Boolean(library?.targets.length || sectionList?.editable);
+  const sectionAction = () => adding() && SECTION_TARGETS.some(([value]) => value === target.value)
+    ? target.value.slice('section:'.length) : '';
+  const selectedSection = () => sectionList?.sections?.find(({ id }) => id === sectionTarget.value);
+  const readBullets = (value) => value.split(/\r?\n/).map((line) => line.trim().replace(/^[-•]\s+/, '')).filter(Boolean);
 
   function clearFormattedDraft() {
     formattedForKey = '';
@@ -80,18 +103,44 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     const busy = Boolean(pending);
     const note = noteText();
     const hasTarget = library?.targets.some(({ key }) => key === target.value);
-    const canFormat = Boolean(note && hasTarget && !exact.checked);
+    const action = sectionAction();
+    const needsSection = Boolean(action && action !== 'add');
+    const needsBullets = Boolean(action && action !== 'remove');
+    const section = selectedSection();
+    const sectionIsReady = sectionList?.editable && (!needsSection || section) &&
+      (!needsBullets || (sectionTitle.value.trim() && readBullets(sectionBullets.value).length));
+    const canFormat = Boolean(!action && note && hasTarget && !exact.checked);
     const showFormatted = canFormat && formattedForKey === noteKey();
     const hasWordingToSave = exact.checked || (showFormatted && Boolean(formattedInput.value.trim()));
     list.inert = busy;
-    text.disabled = busy;
+    byId('experience-note-field').hidden = Boolean(action);
+    text.disabled = busy || Boolean(action);
     target.disabled = busy;
-    exact.disabled = busy;
+    byId('experience-exact-field').hidden = Boolean(action);
+    exact.disabled = busy || Boolean(action);
     formattedInput.disabled = busy;
     formatBtn.disabled = busy || !canFormat;
-    add.disabled = !library?.targets.length;
-    save.disabled = busy || !note || !hasTarget || !hasWordingToSave;
-    wording.hidden = !note;
+    add.disabled = !canAdd();
+    save.disabled = busy || (action ? !sectionIsReady : !note || !hasTarget || !hasWordingToSave);
+    save.textContent = action ? 'Preview section change' : 'Confirm and save';
+    wording.hidden = Boolean(action) || !note;
+    byId('experience-section-target-field').hidden = !needsSection;
+    sectionTarget.disabled = busy || !needsSection;
+    byId('experience-section-title-field').hidden = !needsBullets;
+    byId('experience-section-bullets-field').hidden = !needsBullets;
+    sectionTitle.disabled = busy || !needsBullets;
+    sectionBullets.disabled = busy || !needsBullets;
+    sectionHint.textContent = !adding() ? ''
+      : !sectionList?.editable ? sectionList?.reason || OPEN_EDITABLE_DRAFT
+      : action ? 'Section changes apply to this draft.'
+      : !sectionList.sections.length ? 'This draft has no sections to replace or remove.' : '';
+    sectionHint.hidden = !sectionHint.textContent;
+    const impact = [
+      action === 'remove' && section ? `Removing “${section.title}” deletes the heading and all its contents.` : '',
+      needsSection && section?.appliedExperience ? `This also removes the applied experience “${section.appliedExperience}”.` : '',
+    ].filter(Boolean).join('\n');
+    if (sectionImpact.textContent !== impact) sectionImpact.textContent = impact;
+    sectionImpact.hidden = !impact;
     formattedInput.hidden = !showFormatted;
     preview.hidden = showFormatted;
     if (!showFormatted) {
@@ -109,11 +158,35 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   }
 
   function populateTargets(selected) {
-    target.replaceChildren(new Option('Choose a resume target', ''), ...library.targets.map(({ key, label }) => new Option(label, key)));
-    target.value = library.targets.some(({ key }) => key === selected) ? selected : '';
+    const actions = adding() ? SECTION_TARGETS.map(([value, label]) => {
+      const option = new Option(label, value);
+      option.disabled = !sectionList?.editable || (value !== 'section:add' && !sectionList.sections.length);
+      return option;
+    }) : [];
+    const options = [...actions, ...library.targets.map(({ key, label }) => new Option(label, key))];
+    target.replaceChildren(new Option('Choose a resume target', ''), ...options);
+    target.value = options.some(({ value, disabled }) => value === selected && !disabled) ? selected : '';
+    populateSectionFields();
+  }
+
+  function populateSectionFields() {
+    const action = sectionAction();
+    if (action && !sectionDrafts.has(action)) {
+      sectionDrafts.set(action, {
+        sectionId: '', title: '', titleEdited: false, bullets: action === 'add' ? readBullets(text.value).join(' ') : '',
+      });
+    }
+    const fields = sectionDrafts.get(action);
+    sectionTarget.replaceChildren(new Option('Choose a section', ''), ...(sectionList?.sections || []).map(
+      ({ id, label }) => new Option(label, id),
+    ));
+    sectionTarget.value = fields?.sectionId || '';
+    sectionTitle.value = fields?.title || '';
+    sectionBullets.value = fields?.bullets || '';
   }
 
   function edit(entry = {}, candidate = false, source = 'manual') {
+    sectionDrafts.clear();
     composerPrefill = source === 'chat' ? entry.text : '';
     draft = entry.id ? { [candidate ? 'candidateId' : 'id']: entry.id } : { source };
     editorTitle.textContent = candidate ? 'Review suggested experience' : entry.id ? 'Edit experience' : 'Add experience';
@@ -175,13 +248,15 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   }
 
   function renderLibrary() {
-    scope.textContent = library.master ? [draftLabel, `Master ${library.master}`].filter(Boolean).join(' · ') : '';
+    scope.textContent = library.master ? [resumeScope.draftLabel, `Master ${library.master}`].filter(Boolean).join(' · ') : '';
     const confirmed = byId('confirmed-experiences');
     const confirmedItems = displayEntries(library.entries);
     if (!confirmedItems.length) {
       const empty = document.createElement('li');
       empty.className = 'field-hint';
-      empty.textContent = library.targets.length ? 'No saved experiences yet.' : 'No editable resume bullets are available.';
+      empty.textContent = canAdd()
+        ? 'No saved experiences yet.'
+        : sectionList?.reason || OPEN_EDITABLE_DRAFT;
       confirmedItems.push(empty);
     }
     confirmed.replaceChildren(...confirmedItems);
@@ -196,7 +271,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     if (change) Object.assign(options, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
     });
-    const response = await companionFetch(getServerUrl(), endpoint, options);
+    const response = await companionFetch(serverUrl(), endpoint, options);
     if (response.status === 409 && change) return null;
     const data = await response.json().catch(() => null);
     signal.throwIfAborted();
@@ -233,8 +308,103 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     }
   }
 
+  async function fetchSections(signal, body) {
+    const response = await companionFetch(serverUrl(), `/api/resumes/${encodeURIComponent(resumeScope.resumeId)}/editor/sections`, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (response.status === 404 && /route not found/i.test(data?.error || '')) {
+      throw new Error('Update and restart the companion to edit resume sections.');
+    }
+    if (!response.ok) {
+      throw Object.assign(new Error(data?.error || 'Could not load or preview resume sections.'), { code: data?.code });
+    }
+    return data;
+  }
+
+  async function loadSections(signal) {
+    const { resumeId, draftVersion, sectionUnavailableReason } = resumeScope;
+    if (!resumeId || !draftVersion) {
+      return { editable: false, reason: sectionUnavailableReason || OPEN_EDITABLE_DRAFT };
+    }
+    try {
+      const data = await fetchSections(signal, { action: 'list', version: draftVersion });
+      if (typeof data?.editable !== 'boolean' || !Array.isArray(data.sections) ||
+          (data.editable && (data.version !== draftVersion || !data.fingerprint))) {
+        throw new Error('The companion returned an invalid resume section list.');
+      }
+      return data;
+    } catch (error) {
+      signal.throwIfAborted();
+      return { editable: false, reason: error.message };
+    }
+  }
+
+  function sameSectionDraft(current) {
+    return Boolean(current && resumeScope && current.resumeId === resumeScope.resumeId &&
+      (current.serverUrl || getServerUrl()) === serverUrl() && current.sessionToken === resumeScope.sessionToken);
+  }
+
+  async function refreshSectionSelection(signal) {
+    for (const fields of sectionDrafts.values()) fields.sectionId = '';
+    const current = await (onSectionConflict ? onSectionConflict(resumeScope) : getResumeScope());
+    signal.throwIfAborted();
+    if (sameSectionDraft(current)) {
+      resumeScope = { ...resumeScope, ...current };
+      sectionList = await loadSections(signal);
+    } else {
+      sectionList = { editable: false, reason: 'Reopen the experience library on the active draft to change its sections.' };
+    }
+    signal.throwIfAborted();
+    populateTargets('');
+    announce(sectionList.editable ? 'The draft changed. Choose the section action and target again.' : sectionList.reason, true);
+  }
+
+  function previewSectionChange(action) {
+    const section = selectedSection();
+    const change = {
+      action, ...(action !== 'add' && { sectionId: section.id }),
+      ...(action !== 'remove' && { title: sectionTitle.value.trim(), bullets: readBullets(sectionBullets.value) }),
+    };
+    announce('Rendering section preview…');
+    return runRequest(async (signal) => {
+      const current = getResumeScope();
+      if (!sameSectionDraft(current) || current.draftVersion !== sectionList.version) {
+        await refreshSectionSelection(signal);
+        return;
+      }
+      let result;
+      try {
+        result = await fetchSections(signal, {
+          action: 'preview', version: sectionList.version, fingerprint: sectionList.fingerprint, change,
+        });
+      } catch (error) {
+        if (error.code === 'RESUME_REVIEW_EXISTS') {
+          try {
+            await onSectionConflict?.(resumeScope);
+          } catch { /* Keep the pending-review error and the current form. */ }
+          signal.throwIfAborted();
+        }
+        if (error.code !== 'RESUME_VERSION_CONFLICT') throw error;
+        await refreshSectionSelection(signal);
+        return;
+      }
+      signal.throwIfAborted();
+      if (!result?.candidate?.id) throw new Error('The companion returned an invalid section preview.');
+      if (await onCandidateStaged(result.candidate, resumeScope) === false) {
+        await refreshSectionSelection(signal);
+      }
+    }, 60_000).then(() => {
+      if (dialog.open && !editor.hidden && !target.value) target.focus();
+    });
+  }
+
   async function requestFormat(signal) {
-    const response = await companionFetch(getServerUrl(), '/api/experiences/format', {
+    const response = await companionFetch(serverUrl(), '/api/experiences/format', {
       method: 'POST',
       cache: 'no-store',
       credentials: 'omit',
@@ -243,7 +413,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         master: library.master,
-        ...(resumeId ? { resumeId } : {}),
+        ...(resumeScope.resumeId ? { resumeId: resumeScope.resumeId } : {}),
         targetKey: target.value,
         text: text.value.trim(),
         ...(getAgentSettings?.() || {}),
@@ -268,13 +438,14 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     retry.hidden = true;
     announce('Loading experiences…');
     return runRequest(async (signal) => {
-      const result = await fetchLibrary(signal);
+      const [result, sections] = await Promise.all([fetchLibrary(signal), loadSections(signal)]);
       if (signal.aborted) return;
       library = result;
+      sectionList = sections;
       renderLibrary();
       const prefill = draft?.prefill;
       draft = null;
-      if (prefill && library.targets.length) {
+      if (prefill && canAdd()) {
         edit({ text: prefill }, false, 'chat');
       } else {
         announce(prefill ? 'Choose a resume with editable experience targets.' : '');
@@ -287,7 +458,8 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
 
   async function saveWithLibrary(signal, change) {
     const result = await fetchLibrary(signal, {
-      revision: library.revision, master: library.master, ...(resumeId ? { resumeId } : {}), ...change,
+      revision: library.revision, master: library.master,
+      ...(resumeScope.resumeId ? { resumeId: resumeScope.resumeId } : {}), ...change,
     });
     if (signal.aborted) return;
     if (result) {
@@ -321,6 +493,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
 
   function open(prefill = '') {
     library = null;
+    sectionList = null;
     draft = { prefill };
     scope.textContent = '';
     retry.hidden = true;
@@ -328,11 +501,10 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     dialog.returnValue = '';
     dialog.showModal();
     try {
-      const url = new URL(`${getServerUrl()}/api/experiences`);
       const selected = getResumeScope();
-      resumeId = selected.resumeId || '';
-      draftLabel = selected.draftLabel || '';
-      if (resumeId) url.searchParams.set('resumeId', resumeId);
+      resumeScope = { ...selected, serverUrl: selected.serverUrl || getServerUrl() };
+      const url = new URL('/api/experiences', serverUrl());
+      if (selected.resumeId) url.searchParams.set('resumeId', selected.resumeId);
       else if (selected.master) url.searchParams.set('master', selected.master);
       endpoint = url;
       void load();
@@ -347,7 +519,8 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   dialog.addEventListener('close', () => {
     pending?.abort();
     pending = null;
-    library = draft = null;
+    library = draft = resumeScope = sectionList = null;
+    sectionDrafts.clear();
     removing = null;
     composerPrefill = '';
     originalResumeWording = null;
@@ -355,7 +528,7 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
     text.value = '';
     preview.textContent = '';
     removalText.textContent = '';
-    if (dialog.returnValue !== 'refine') onClose();
+    if (dialog.returnValue !== 'refine' && dialog.returnValue !== 'section-review') onClose();
   });
   retry.addEventListener('click', load);
   add.addEventListener('click', () => edit());
@@ -366,6 +539,26 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   });
   target.addEventListener('change', () => {
     invalidateFormattedDraft();
+    populateSectionFields();
+    updateControls();
+  });
+  sectionTarget.addEventListener('change', () => {
+    const action = sectionAction();
+    const fields = sectionDrafts.get(action);
+    fields.sectionId = sectionTarget.value;
+    if (action === 'replace' && !fields.titleEdited) {
+      sectionTitle.value = fields.title = selectedSection()?.title || '';
+    }
+    updateControls();
+  });
+  sectionTitle.addEventListener('input', () => {
+    const fields = sectionDrafts.get(sectionAction());
+    fields.title = sectionTitle.value;
+    fields.titleEdited = true;
+    updateControls();
+  });
+  sectionBullets.addEventListener('input', () => {
+    sectionDrafts.get(sectionAction()).bullets = sectionBullets.value;
     updateControls();
   });
   formattedInput.addEventListener('input', updateControls);
@@ -402,15 +595,25 @@ export function wireExperienceLibrary({ getServerUrl, getResumeScope, getAgentSe
   });
   for (const id of ['btn-cancel-experience', 'btn-cancel-experience-removal']) {
     byId(id).addEventListener('click', () => {
-      if (pending) return;
+      if (pending) {
+        if (id !== 'btn-cancel-experience' || !sectionAction()) return;
+        pending.abort();
+        pending = null;
+      }
       announce();
       show(list);
+      updateControls();
       add.focus();
     });
   }
   editor.addEventListener('submit', (event) => {
     event.preventDefault();
     if (save.disabled) return;
+    const action = sectionAction();
+    if (action) {
+      void previewSectionChange(action);
+      return;
+    }
     const keepOriginal = originalResumeWording !== null && exact.checked;
     if (exact.checked) {
       void applyChange({

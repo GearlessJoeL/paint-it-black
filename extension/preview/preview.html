@@ -31,9 +31,7 @@
     >
       <div class="toolbar-group" role="group" aria-label="Document actions">
         <button type="button" id="btn-save-as" class="tb-btn tb-btn-primary">Save PDF</button>
-        <button type="button" id="btn-open-tab" class="tb-btn">Open in Tab</button>
         <button type="button" id="btn-open-job-post" class="tb-btn" hidden>Job Post</button>
-        <button type="button" id="btn-copy-path" class="tb-btn">Copy Path</button>
       </div>
       <button
         type="button"
@@ -49,6 +47,28 @@
           <span class="tex-switch-thumb"></span>
         </span>
       </button>
+      <button
+        type="button"
+        id="btn-more-actions"
+        class="tb-btn tb-btn-icon"
+        aria-label="More actions"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        popovertarget="preview-more-menu"
+        title="More actions"
+      >
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
+          <circle cx="10" cy="4.5" r="1.5"/>
+          <circle cx="10" cy="10" r="1.5"/>
+          <circle cx="10" cy="15.5" r="1.5"/>
+        </svg>
+      </button>
+      <div id="preview-more-menu" class="more-menu" popover>
+        <div focusgroup="menu nomemory" aria-label="More actions">
+          <button type="button" id="btn-open-tab" class="menu-item">Open in Tab</button>
+          <button type="button" id="btn-copy-path" class="menu-item">Copy Path</button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -64,9 +84,6 @@
       <progress id="regen-progress" max="100" value="35"></progress>
       <span id="regen-message">Regenerating draft from sidebar feedback…</span>
     </div>
-    <p class="sidebar-hint" id="sidebar-hint">
-      Keep the Chrome side panel open alongside this window to type feedback and regenerate live.
-    </p>
     <div class="viewer-pending" id="viewer-pending" hidden>
       <p>Another job is open in the side panel. Your TeX edits are still here.</p>
       <button type="button" id="btn-view-pending-job" class="tb-btn">Switch to new job</button>

@@ -31,8 +31,8 @@ bash scripts/setup.sh --prepare-only
    wslpath -w '/path/printed/by/setup/extension'
    ```
 
-2. In the **Setup & Settings** page (also reachable later from the side panel via **Settings → Set up & Advanced settings**), choose the user's backend and click **Test connection** to verify it. The user signs in to their chosen CLI or enters their API key directly in Chrome. An existing local model endpoint can also be used. The installer does not configure provider credentials.
-3. Optionally choose a custom **Resume archive folder** (via **Browse…** or a local path) before importing. If no resume is configured, have the user select their own text-based PDF or self-contained LaTeX file. PDF conversion sends extracted text to the selected backend. LaTeX import compiles locally without AI conversion. Review the one-page import in Chrome. The bundled sample is fictional and is only used for setup preflight unless the user explicitly selects it.
+2. In the setup page, choose the user's backend. The user signs in to their chosen CLI or enters their API key directly in Chrome. An existing local model endpoint can also be used. The installer does not configure provider credentials.
+3. If no resume is configured, have the user select their own text-based PDF or self-contained LaTeX file. PDF conversion sends extracted text to the selected backend. LaTeX import compiles locally without AI conversion. Review the one-page import in Chrome. The bundled sample is fictional and is only used for setup preflight unless the user explicitly selects it.
 
 ## Verify and troubleshoot
 
@@ -59,6 +59,6 @@ curl -fsS --max-time 5 http://127.0.0.1:8787/api/setup/status
   WSL without a user systemd session uses Windows Startup and a keepalive launcher with logs at `~/.local/state/resume-tailor/server.log`. If the port is occupied, identify the listener before stopping or replacing any process.
 - **Ping works but Chrome is offline.** Check the companion URL and click **Reconnect**. Verify Chrome was loaded from the installed extension path. If Native Messaging registration failed, use the [installer's platform-specific registrations](../../../scripts/install-autostart.sh) to diagnose the issue. A successful ping confirms a listener, while startup registration is verified separately.
 - **LaTeX or an AI backend is missing.** Check `latex.installed` and the selected backend in `/api/health`. Use installer output for missing TeX. After installing or signing in to a CLI on the companion's OS, click **Reconnect** to refresh its availability and models. For API backends using a key stored in Chrome, verify readiness in the side panel because the health endpoint cannot see that key.
-- **Resume still required.** `/api/setup/status` reports `resumeConfigured`, `resumeRepoDir`, `resumeArchiveRoot`, and `defaultArchiveRoot`. If `resumeConfigured` is false on a new install, finish the user-selected import. Note that pointing **Resume archive folder** at an empty directory also sets `resumeConfigured` to false until a resume is imported or a folder containing master resumes is selected. If an existing resume disappeared, check its configured location before importing a replacement. Keep the original resume and local archive intact.
+- **Resume still required.** `/api/setup/status` reports `resumeConfigured`. If false on a new install, finish the user-selected import. If an existing resume disappeared, check its configured location before importing a replacement. Keep the original resume and local archive intact.
 
 Report separately whether the companion responds, background startup is registered, and Chrome is ready to generate. Summarize errors without including credentials or private resume content.
