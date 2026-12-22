@@ -63,11 +63,13 @@ Pin Paint It Black to your toolbar for easy access.
 
 ### 3. Choose your backend and import your resume
 
-In the extension's setup tab, choose how to run the AI:
+In the extension's **Setup & Settings** page, choose how to run the AI:
 
 - **CLI subscription:** Install and sign in to Codex, Claude Code, or Antigravity on the system running the Companion. These CLIs can use hosted inference.
 - **API key:** Choose **API key / local endpoint**, select OpenAI, OpenRouter, Anthropic, or Gemini, and paste your key. The **Model** field can use the provider default or a model ID you enter.
 - **Local endpoint:** Enter the address of your OpenAI-compatible model server. For **On this device**, configure `PAINT_IT_BLACK_OLLAMA_ORIGIN=http://127.0.0.1:11434` for the Companion, disable Ollama cloud features, and select an installed model. Settings distinguish verified on-device inference from other endpoints.
+
+Optionally choose a **Reasoning effort** level and click **Test connection** to verify your backend. Under **Your resume**, you can set a custom **Resume archive folder** with **Browse…** (or by entering a local path) before importing.
 
 Choose a text-based PDF or self-contained `.tex` file. To try a different design,
 expand **Resume template** and select a preview before clicking **Import my resume**.
@@ -81,11 +83,11 @@ for conversion. The Companion checks the compiled page for lost text and
 contact details. A `.tex` file compiles locally and keeps its own layout by default.
 
 Setup shows how many editable bullets it found and warns when a template has
-no fields for automatic tailoring. Click **Review imported PDF** and compare
+no fields for automatic tailoring. Open the PDF preview and compare
 names, jobs, dates and numbers with the original before clicking **Use this resume**.
 Discard the review to try another template.
 
-If the setup tab opened before the installer finished, click **Reconnect**.
+If the setup page opened before the installer finished, click **Reconnect**.
 For a manual start without Native Messaging, run `npm start -- --pair` and enter
 the one-time terminal code in Setup.
 
@@ -140,48 +142,42 @@ run `node scripts/import-rendercv-themes.mjs /path/to/rendercv`.
 
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
 The first result is saved locally. Click **Save PDF** or set a Direct save folder
-to export it automatically.
-
-Use Settings to enable automatic capture on supported job boards. On other HTTPS
-careers sites, the panel offers **Allow this site** for future visits, **Load once**
-for the current posting, or **Paste manually**. If Chrome needs temporary access,
-click the Paint It Black toolbar icon when prompted. Until you allow the site,
-the panel's **Refresh** button reopens these choices even if a job is already loaded.
-You can remove site access in Settings while that site is open.
+to export it automatically. Allow automatic capture for common job boards or a
+specific careers site in Settings. On other HTTPS careers sites, the panel offers
+**Allow this site** for future visits, **Load once** for the current posting, or
+**Paste manually**; until you allow the site, the panel's **Refresh** button
+reopens these choices. On other tabs, invoke the toolbar, shortcut, or context
+menu again, or paste the job description.
 
 Before naming a new resume, the model checks the captured company and position
 against the job description and browser title. Use **Edit job details** to correct
 either field. Your edits take priority. If a field is still missing after analysis,
 the panel opens the editor so you can fill it in before saving.
 
-In chat, ask to rewrite a summary or bullet, add a separate bullet, or add skills.
-Review proposed changes before applying them. Pending previews are saved locally
-and remain available after closing the panel. Use **Edit TeX** in the viewer for
-your own content or layout changes. The **Page target** sets the limit for assisted
-edits. You can keep that target and save a longer manual render. Use **Save &
-Download PDF** in the viewer to apply and export the current preview in one action.
+In chat, ask to rewrite a summary or bullet, add, delete, or reorder bullets, rewrite
+skills, or apply `**bold**` formatting. Before saving, the sidebar shows a
+review where you can edit wording inline, select changes, shorten bullets to fit,
+apply, or discard the preview. Pending previews stay available after closing the
+panel. Use **Save experience** when offered to save a verified fact for explicit
+reuse later.
+
+Open **Preview** to inspect the PDF or toggle **TeX** to edit the LaTeX source and
+render it locally. The **Page target** sets the limit for assisted edits. You can
+keep that target and save a longer manual render. Use **Save & Download PDF** to
+apply and export the preview in one action.
 
 The conversation records completed actions such as applying edits, discarding a
 preview, restoring a version and saving a PDF. These entries stay in the browser
 session and are excluded from the conversation sent to the model.
 
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
-Choose an archive and click **View** to reopen it. **Restore as Latest** adds an
-older version to the same history. **Delete** permanently removes the selected
-archive and its versions after confirmation.
-
-### Update your master resume
-
-In Setup, choose the new file, click **Import my resume**, check the preview and
-click **Use this resume**. New jobs use this master immediately. Setup shows both
-import dates and offers **Delete previous master** for an unused managed import.
-You can keep the previous import even when deletion is available.
-
-When you open a job linked to an earlier master, choose **Use updated master**,
-then **Generate Resume**. The job details stay in the panel. The earlier draft,
-versions and pending preview remain available in **Resumes**. To continue editing
-the earlier draft, choose **Keep current draft**. You can choose **Switch master**
-later from the job header.
+**View** opens the selected resume in the editor or the PDF viewer for read-only
+archives. **Job Post** opens the original listing when its link is available.
+**Restore as Latest** adds an older version to the same history. **Delete** permanently
+removes the selected archive and its versions after confirmation. Open **Settings →
+Set up & Advanced settings** to switch master resumes, change the **Resume archive
+folder**, or toggle **Resume preferences** (**Open Save As when a new PDF is generated**
+and **Fast mode**).
 
 To connect a local model server, choose **Local URL** in side panel **Settings**.
 Enter the server URL, click **Load models**, choose a model, and use **Test connection**
@@ -198,25 +194,44 @@ note, target context, and a sample bullet to your selected AI backend.
 
 Review and edit the suggestion, then select **Confirm and save**. If a wording
 check flags a changed fact or contribution, revise the bullet or clarify the note
-before formatting again. Choose **Use my exact wording** to save without AI.
+before formatting again. Choose **Use my exact wording** to save without AI, or
+**Refine in chat** to work on the note with your chosen AI.
+
 The library stores the original note and approved wording locally under the
-selected master resume.
+selected master resume. Use or reference a saved experience explicitly when you
+want to reuse it. Removing an experience stops future reuse. Older PDF revisions
+preserve the content you saw at the time.
+
+### Update your master resume
+
+When upgrading Paint It Black, update the local companion and reload the Chrome
+extension together so the panel can identify each draft’s master.
+
+In Setup, choose the new file, click **Import my resume**, check the preview and
+click **Use this resume**. New jobs use this master immediately. Setup shows both
+import dates and offers **Delete previous master** for an unused managed import.
+You can keep the previous import even when deletion is available.
+
+When you open a job linked to an earlier master, choose **Use updated master**,
+then **Generate Resume**. The job details stay in the panel. The earlier draft,
+versions and pending preview remain available in **Resumes**. To continue editing
+the earlier draft, choose **Keep current draft**. You can choose **Switch master**
+later from the job header.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
     Posting["Job posting in Chrome"] --> Panel["Side panel"]
-    Panel <-->|"Local HTTP"| Companion["Local companion · port 8787"]
-    Panel -. Wake when needed .-> Wake["Chrome Native Messaging"]
+    Panel <-->|"Authenticated local HTTP"| Companion["Local companion · port 8787"]
+    Panel -. Pair and wake .-> Wake["Chrome Native Messaging"]
     Wake -.-> Companion
     Master["Master resume and tailoring rules"] --> Companion
     Companion <-->|"Prompt and edits"| AI["Selected AI agent or API"]
-    Companion <-->|"Review and confirm"| Memory["Local experience library"]
-    Companion --> Apply["Validate edits and apply confirmed experience"]
-    Memory --> Apply
+    Companion <-->|"Review and explicit reuse"| Memory["Local experience library"]
+    Companion --> Apply["Validate edits and fit to the page target"]
     Apply --> Compile["Compile with LaTeX"]
-    Compile --> Archive["Local PDF and revision history"]
+    Compile --> Archive["Verified PDF and local revision history"]
     Archive -->|"PDF via companion"| Preview["Chrome preview and Save PDF"]
 ```
 

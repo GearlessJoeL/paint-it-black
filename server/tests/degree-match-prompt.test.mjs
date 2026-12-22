@@ -57,17 +57,17 @@ test('structured generation sees relevant sidebar degrees only as read-only evid
 test('degree labels require both a relevant posting and an unambiguous education entry', () => {
   const tex = String.raw`\begin{document}
 \section{Education}
-\emph{Master of Science in Computer Science}\\
-% MA, Computer Science
-\verb|BA, Computer Science|
+\emph{Master of Science in Library Science}\\
+% MA, Library Science
+\verb|BA, Library Science|
 MSc, Example University
-BA, Computer Science, 2018
+BA, Library Science, 2018
 \end{document}`;
-  const posting = "Example University prefers a master's in computer science.";
+  const posting = "Example University prefers a master's in library science.";
   const match = (source, job) => buildDegreeMatchPrompt(source, job, createResumePrivacy(source));
-  assert.equal(match(tex, posting).split('\n').at(-1), '["Master of Science in Computer Science"]');
-  assert.equal(match(tex, 'Teach computer science.'), '');
-  assert.equal(match(tex, 'An advanced degree in computer sciences is required.'), '');
+  assert.equal(match(tex, posting).split('\n').at(-1), '["Master of Science in Library Science"]');
+  assert.equal(match(tex, 'Teach library science.'), '');
+  assert.equal(match(tex, 'An advanced degree in library sciences is required.'), '');
   assert.equal(match(tex.replace('Education', 'References'), posting), '');
   assert.equal(match(tex.replace('2018', 'Expected 2028'), posting), '');
 });

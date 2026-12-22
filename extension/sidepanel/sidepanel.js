@@ -1367,12 +1367,24 @@ async function reconnectLocalClients({ silent = false } = {}) {
   }
 }
 
+function candidateNeedsPageTarget(draft) {
+  return draft?.candidate?.mode === 'manual' && draft.candidate.pageCount > (draft.pageTarget ?? 1);
+}
+
+function canSaveCandidatePdf(draft, version) {
+  return Boolean(draft?.candidate && !draft.candidate.conflict && !candidateNeedsPageTarget(draft) &&
+    version === activeDraftVersion(draft));
+}
+
 function renderActiveDraftStrip() {
   const result = state.lastResult;
   const candidate = result?.candidate;
+  const needsPageTarget = candidateNeedsPageTarget(result);
   els.candidateStrip.hidden = !candidate;
-  els.candidateLabel.textContent = candidate?.conflict ? 'Draft changed. Review before applying.' : 'Changes ready for review';
-  els.btnApplyCandidate.hidden = candidate?.mode === 'manual' && candidate.pageCount > (result.pageTarget ?? 1);
+  els.candidateLabel.textContent = 'Changes ready for review';
+  if (candidate?.conflict) els.candidateLabel.textContent = 'Draft changed. Review before applying.';
+  else if (needsPageTarget) els.candidateLabel.textContent = 'Choose a page target in Preview.';
+  els.btnApplyCandidate.hidden = needsPageTarget;
   if (!result) {
     els.btnOpenPreview.hidden = true;
     els.btnSavePdf.hidden = true;
@@ -1389,7 +1401,11 @@ function renderActiveDraftStrip() {
   }
   const { pdf, tex } = draftViewAssets(result, state.viewingVersion);
   els.btnOpenPreview.hidden = !pdf && !tex;
-  els.btnSavePdf.hidden = !pdf;
+  const savesCandidate = canSaveCandidatePdf(result, state.viewingVersion);
+  els.btnSavePdf.hidden = !pdf && !savesCandidate;
+  els.btnSavePdf.textContent = 'Save PDF';
+  if (savesCandidate) els.btnSavePdf.textContent = 'Save & Download PDF';
+  else if (candidate) els.btnSavePdf.textContent = `Save v${state.viewingVersion} PDF`;
   els.btnGenerate.textContent = 'Regenerate Fresh';
   els.draftStrip.hidden = false;
   const viewedRevision = revisions.find(({ version }) => version === state.viewingVersion);
@@ -1481,30 +1497,54 @@ async function changePageTarget() {
   }
 }
 
-async function changeCandidate(action) {
+async function changeCandidate(action, { download = false } = {}) {
   const draft = state.lastResult;
   const candidate = draft?.candidate;
   if (!candidate || state.mutatingCandidate || state.activeAbortController) return;
+  if (action === 'apply' && (candidate.conflict || candidateNeedsPageTarget(draft))) return;
   const serverUrl = currentResumeServerUrl();
   const token = state.sessionToken;
+  const isCurrentDraft = () => token === state.sessionToken &&
+    serverUrl === currentResumeServerUrl() && sameDraftIdentity(draft, state.lastResult);
   state.mutatingCandidate = true;
   renderActiveDraftStrip();
   try {
     const result = await candidateAction(serverUrl, draft.resumeId, action, { candidateId: candidate.id });
-    if (token !== state.sessionToken || !sameDraftIdentity(draft, state.lastResult)) return;
-    if (action === 'apply') {
-      addCommand(reviewActivityText('apply', { version: activeDraftVersion(result.draft) }));
-      await applyDraftResult(result.draft, serverUrl, { mySessionToken: token, intent: 'edit' });
-    } else {
+    if (action === 'discard') {
+      if (!isCurrentDraft()) return;
       state.lastResult = { ...state.lastResult, candidate: null };
       addCommand(reviewActivityText('discard'));
       renderChatThread();
       await persistActiveSession();
       await publishPreviewSession({ result: state.lastResult, status: 'ready' });
+      return;
+    }
+
+    const { revision } = result;
+    if (!sameDraftIdentity(draft, result.draft) || !Number.isSafeInteger(revision?.version) || revision.version < 1) {
+      throw new Error('Could not verify the saved revision. Open Preview to check the draft.');
+    }
+    const url = `${serverUrl}${resumeFilePath(draft.resumeId, 'pdf', revision.version)}`;
+    const filename = revision.pdfFilename || result.draft.pdfFilename;
+    const folder = await autoExportPdf(url, filename, { notifyFailure: !download });
+    if (isCurrentDraft()) addCommand(reviewActivityText('apply', { version: revision.version }));
+    if (download && folder?.saved) {
+      if (isCurrentDraft()) addCommand(reviewActivityText('savePdf', { version: revision.version }));
+      showToast(`Saved ${folder.filename} to "${folder.folderName}".`, 'success');
+    } else if (download) {
+      await triggerSaveAsDialog(url, filename, {
+        version: revision.version, token, failureMessage: `Saved revision v${revision.version}. Could not download the PDF.`,
+      });
+    }
+
+    if (isCurrentDraft()) {
+      await applyDraftResult({ ...result.draft, candidate: result.candidate }, serverUrl, {
+        mySessionToken: token, intent: 'edit', exportToFolder: false,
+      });
     }
   } catch (error) {
     showToast(error.message, 'error');
-    void refreshActiveResume();
+    if (isCurrentDraft()) void refreshActiveResume();
   } finally {
     state.mutatingCandidate = false;
     renderActiveDraftStrip();
@@ -1842,6 +1882,7 @@ async function showReviewRequestError(msg, response, data, feedback) {
 async function applyDraftResult(donePayload, baseUrl, {
   mySessionToken = state.sessionToken,
   intent = 'edit',
+  exportToFolder = intent === 'edit' || (intent === 'generate' && activeDraftVersion(donePayload) === 1),
   existingMessage = null,
   remainingConfirmToken = '',
   remainingOverflowEditable = false,
@@ -1865,9 +1906,9 @@ async function applyDraftResult(donePayload, baseUrl, {
   updateJobDisplay();
   renderActiveDraftStrip();
 
-  const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, activeDraftVersion(donePayload))}`;
-  const folderExport = intent === 'generate' && activeDraftVersion(donePayload) === 1
-    ? await autoExportDraft(baseUrl, donePayload, 1) : null;
+  const version = activeDraftVersion(donePayload);
+  const fullDownloadUrl = `${baseUrl}${draftPdfPath(donePayload, version)}`;
+  const folderExport = exportToFolder ? await autoExportDraft(baseUrl, donePayload, version) : null;
 
   if (state.sessionToken !== mySessionToken) return;
 
@@ -2719,6 +2760,7 @@ function setBusy(busy) {
   els.btnStop.hidden = !busy;
   els.btnStop.disabled = state.activeRun?.state === 'cancelling';
   els.btnRestoreRevision.disabled = busy;
+  els.btnSavePdf.disabled = state.mutatingCandidate || (busy && canSaveCandidatePdf(state.lastResult, state.viewingVersion));
   els.btnApplyCandidate.disabled = Boolean(busy || state.mutatingCandidate || state.lastResult?.candidate?.conflict);
   els.btnDiscardCandidate.disabled = Boolean(busy || state.mutatingCandidate);
   els.draftPageBadge.disabled = busy || state.viewingVersion !== activeDraftVersion(state.lastResult);
@@ -2732,8 +2774,9 @@ function setBusy(busy) {
   els.editorContextNote.hidden = !restriction;
 }
 
-async function triggerSaveAsDialog(url, filename, version) {
-  const token = state.sessionToken;
+async function triggerSaveAsDialog(url, filename, {
+  version, token = state.sessionToken, failureMessage = 'Could not save the PDF.',
+} = {}) {
   try {
     const pdf = await fetchPdf(new URL(url).origin, url);
     const downloadId = await savePdfAs(pdf, filename);
@@ -2744,7 +2787,7 @@ async function triggerSaveAsDialog(url, filename, version) {
       void persistActiveSession();
     });
   } catch (error) {
-    showToast(`Save PDF: ${error.message}`, 'error');
+    showToast(`${failureMessage} ${error.message}`, 'error');
     return false;
   }
   return true;
@@ -2771,7 +2814,12 @@ async function savePdfToSelectedFolder(downloadUrl, filename, { interactive = fa
   return { saved: true, ...file };
 }
 
-async function autoExportDraft(serverUrl, draft, version) {
+function autoExportDraft(serverUrl, draft, version) {
+  const path = draft.resumeId ? resumeFilePath(draft.resumeId, 'pdf', version) : draftPdfPath(draft, version);
+  return autoExportPdf(`${serverUrl}${path}`, draft.pdfFilename);
+}
+
+async function autoExportPdf(url, filename, { notifyFailure = true } = {}) {
   if (!state.folder?.handle && isFolderPickerSupported()) {
     const seq = state.folderSeq;
     const folder = await getSavedFolder();
@@ -2782,11 +2830,11 @@ async function autoExportDraft(serverUrl, draft, version) {
   }
   if (!state.folder?.handle) return null;
   try {
-    const saved = await savePdfToSelectedFolder(`${serverUrl}${draftPdfPath(draft, version)}`, draft.pdfFilename);
-    if (!saved.saved) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
+    const saved = await savePdfToSelectedFolder(url, filename);
+    if (!saved.saved && notifyFailure) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
     return saved;
   } catch {
-    showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
+    if (notifyFailure) showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
     return { saved: false };
   }
 }
@@ -2811,7 +2859,16 @@ async function saveCurrentPdf(result = state.lastResult, version = state.viewing
       showToast(`Folder save failed: ${err.message}`, 'error');
     }
   }
-  await triggerSaveAsDialog(url, result.pdfFilename, version);
+  await triggerSaveAsDialog(url, result.pdfFilename, { version, token });
+}
+
+async function saveDraftPdf() {
+  if (state.mutatingCandidate) return;
+  if (canSaveCandidatePdf(state.lastResult, state.viewingVersion)) {
+    await changeCandidate('apply', { download: true });
+    return;
+  }
+  await saveCurrentPdf();
 }
 
 async function openPreviewFromGesture({ bumpNonce = false } = {}) {
@@ -3434,6 +3491,14 @@ async function checkMasterSource({ force = false, beforeRequest = false } = {}) 
     // No bound draft means Generate will already use the active master.
     if (!resumeId) {
       renderMasterSource({ active });
+      return true;
+    }
+    // Older Companions don't identify which import a draft belongs to.
+    if (context.selected.kind === 'draft' && !previous && context.selected.masterId !== active.id) {
+      els.masterSource.hidden = false;
+      els.masterSource.classList.toggle('is-earlier', true);
+      els.masterLabel.textContent = 'Master unverified. Update and restart the Companion to check this draft.';
+      els.btnSwitchMaster.hidden = true;
       return true;
     }
     renderMasterSource(context);
@@ -4104,10 +4169,8 @@ function wireEvents() {
   });
 
   els.btnGenerate.addEventListener('click', handleOneClickGenerate);
-  els.btnOpenPreview.addEventListener('click', openPreviewFromGesture);
-  els.btnSavePdf.addEventListener('click', async () => {
-    await saveCurrentPdf();
-  });
+  els.btnOpenPreview.addEventListener('click', () => { void openPreviewFromGesture(); });
+  els.btnSavePdf.addEventListener('click', saveDraftPdf);
 
   els.btnRestoreRevision.addEventListener('click', async () => {
     if (state.activeAbortController || !canRestoreViewingRevision()) return;
@@ -4115,7 +4178,7 @@ function wireEvents() {
     const { lastResult: targetDraft, sessionToken: token, viewingVersion: sourceVersion } = state;
     try {
       const res = await companionFetch(
-        baseUrl, draftRestorePath(targetDraft, state.viewingVersion),
+        baseUrl, draftRestorePath(targetDraft, sourceVersion),
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

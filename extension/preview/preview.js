@@ -153,9 +153,10 @@ function updateToolbarEnabled() {
   const hasPreview = Boolean(getCurrentPdfUrl());
   const candidate = tex.currentPdf() || remoteCandidate();
   const hasSavedPdf = hasPreview && !candidate && !tex.isMutationPending() && !state.savingCandidate;
-  setEnabled(els.btnSaveAs, hasSavedPdf);
-  els.btnSaveAs.textContent = 'Save PDF';
-  els.btnSaveAs.title = candidate ? 'Apply pending changes before downloading' : '';
+  const pendingStyle = Boolean(candidate?.templateId);
+  setEnabled(els.btnSaveAs, hasSavedPdf || (!pendingStyle && canApplyCandidate()));
+  els.btnSaveAs.title = pendingStyle ? 'Apply pending changes before downloading' : '';
+  els.btnSaveAs.textContent = candidate && !pendingStyle ? 'Save & Download PDF' : 'Save PDF';
   setEnabled(els.btnOpenTab, hasSavedPdf);
   const result = state.session?.result;
   const pathVersion = result?.retrievedVersion || result?.activeVersion;
@@ -565,8 +566,15 @@ async function discardCandidate() {
     } else {
       await candidateAction(getBaseUrl(), pending.resumeId, 'discard', { candidateId: pending.id });
     }
-    if (pending) await updateDisplayedSession(session, (current) => current.result.candidate?.id === pending.id
-      ? { result: { ...current.result, candidate: null } } : null);
+    if (pending) {
+      const cleared = await updateDisplayedSession(session, (current) => current.result.candidate?.id === pending.id
+        ? { result: { ...current.result, candidate: null } } : null);
+      // Startup can recover a preview from the server before storage has its ID.
+      const current = state.session;
+      if (!cleared && sameOwner(current, session) && current.result.candidate?.id === pending.id) {
+        await applySession({ ...current, result: { ...current.result, candidate: null } }, { keepPending: true });
+      }
+    }
     announce('Discarded the preview.');
     await recordActivity(session, 'discard', { candidateId: pending?.id || local?.candidate?.id });
   } catch (error) {

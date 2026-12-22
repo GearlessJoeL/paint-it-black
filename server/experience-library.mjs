@@ -366,7 +366,8 @@ export class ExperienceLibrary {
             }
           } else if (input.formattedText === undefined && sameNoteAndTarget && old.formattedText) {
             saved.formattedText = old.formattedText;
-          } else if (input.wordingMode === 'polish' || old?.formattedText) {
+          } else if (input.wordingMode === 'polish' || old?.formattedText ||
+              (wordingMode === 'polish' && !sameNoteAndTarget)) {
             throw new ExperienceLibraryError('Format and review your resume bullet before saving.', 422);
           }
         }

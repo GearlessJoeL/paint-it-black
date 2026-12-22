@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { TailorService } from '../tailor-service.mjs';
+import { applyResumeTemplate, resumeTemplateId } from '../../extension/shared/resume-templates.js';
 import { buildImportFolderName, createResumeSetup, MAX_RESUME_UPLOAD_BYTES } from '../resume-setup.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
-import { TailorService } from '../tailor-service.mjs';
 import { ResumeLibrary } from '../resume-library.mjs';
-import { applyResumeTemplate, resumeTemplateId } from '../../extension/shared/resume-templates.js';
 
 const LATEX = '\\documentclass{article}\n\\begin{document}Alex Example. Team member at Example Cafe, 2022--2025.\\end{document}\n';
 const PDF = Buffer.from('%PDF-1.7\nfictional PDF fixture');
@@ -190,6 +190,31 @@ test('CLI PDF conversion isolates both the initial prompt and a bounded repair',
   assertPrivateImportPrompt(deps.calls[0].prompt);
   assert.match(deps.calls[1].prompt, /Page count is 2/);
   assertPrivateImportPrompt(deps.calls[1].prompt);
+});
+
+test('PDF overflow repair reserves space for local reference paragraphs without exposing their text', async (t) => {
+  const deps = await fixture(t);
+  deps.extractPdfText = async () => `${FACTS}\nTaylor Reviewer, another@private.test\nSkills\nCustomer service\nProfessional References\nMorgan Reviewer, third@private.test`;
+  const compiler = deps.compiler;
+  deps.compiler = async (options) => {
+    const latex = await fs.readFile(path.join(options.workDir, 'resume.tex'), 'utf8');
+    for (const name of ['Casey', 'Taylor', 'Morgan']) {
+      assert.equal(latex.split(`${name} Reviewer`).length, 2);
+    }
+    await compiler(options);
+    return deps.compileCalls.length === 1 ? { ok: true, logSummary: { pageCount: 2, isOnePage: false } } : onePage;
+  };
+
+  const result = await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'api' });
+  assert.equal(result.pages, 1);
+  assert.equal(deps.calls.length, 2);
+  assert.match(deps.calls[1].prompt, /Page count is 2/);
+  for (const { prompt } of deps.calls) {
+    assertPrivateImportPrompt(prompt);
+    assert.match(prompt, /Reserve space for 2 reference section heading\(s\) and 3 reference paragraph\(s\)/);
+    assert.match(prompt, /may wrap across lines/);
+    assert.doesNotMatch(prompt, /Taylor Reviewer|Morgan Reviewer|private\.test|Professional References/);
+  }
 });
 
 test('PDF repairs are preflighted again and cannot replace the local preamble', async (t) => {

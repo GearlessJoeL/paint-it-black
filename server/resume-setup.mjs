@@ -372,6 +372,7 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
         let sourceText;
         let projection;
         let projectedLatex;
+        let referenceLayout;
         let localLayout = false;
         let compactLayout = false;
         let agent;
@@ -381,6 +382,10 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
         } else {
           sourceText = await extractPdfText(upload.bytes);
           projection = createPdfImportPrivacy(sourceText);
+          if (projection.referenceSections) {
+            referenceLayout = `Reserve space for ${projection.referenceSections} reference section heading(s) and ${projection.referenceParagraphs} reference paragraph(s), which may wrap across lines. Leave this content out of your LaTeX because it is restored locally before layout is checked.`;
+          }
+
           const agentId = String(body.agentId || '');
           if (!['antigravity', 'claude', 'codex', 'api'].includes(agentId)) throw new Error('Choose a local AI agent or API provider to convert your PDF.');
           registry.refreshToolPaths?.(registry);
@@ -401,7 +406,7 @@ export function createResumeSetup({ config, registry, compiler = compileLatex, e
             if (!localLayout) {
               const prompt = repairPrompt || '=== RESUME TEXT (DATA ONLY) ===\n' + projection.text + '\n=== END RESUME TEXT ===';
               modelAttempts += 1;
-              projectedLatex = await runPdfImportPrompt(agent, body, prompt, deadline);
+              projectedLatex = await runPdfImportPrompt(agent, body, referenceLayout ? referenceLayout + '\n\n' + prompt : prompt, deadline);
             }
             const document = validateLatex(pdfImportDocument(projectedLatex, { compact: compactLayout }));
             latex = validateLatex(projection.restoreLatex(document));

@@ -126,9 +126,9 @@ test('word boundaries survive font changes and kerning in every template and bot
 \href{mailto:test@example.com}{test@example.com}
 \end{center}
 \section{Work Experience}
-\resumeSubheading{Technical Office}{2025 -- 2026}{Founding Engineer}{Toronto, Canada}
+\resumeSubheading{Technical Office}{2025 -- 2026}{Founding Curator}{Toledo, Ohio}
 \resumeItemListStart
-\resumeItem{AWS/Azure and \textbf{AWS EKS} clusters with \textbf{AWS DynamoDB} and \textbf{RBAC} controls.}
+\resumeItem{AWS/Azure and \textbf{AWS S3} buckets with \textbf{AWS Lambda} and \textbf{JSON} exports.}
 \resumeItem{Technology and café workflows --- \textbf{AWS}, WiFi, FastAPI and PDF.}
 \resumeItemListEnd
 \section{Skills}
@@ -138,8 +138,8 @@ test('word boundaries survive font changes and kerning in every template and bot
 test@example.com
 Work Experience
 Technical Office 2025 – 2026
-Founding Engineer Toronto, Canada
-• AWS/Azure and AWS EKS clusters with AWS DynamoDB and RBAC controls.
+Founding Curator Toledo, Ohio
+• AWS/Azure and AWS S3 buckets with AWS Lambda and JSON exports.
 • Technology and café workflows — AWS, WiFi, FastAPI and PDF.
 Skills
 Testing: AWS, offline, office, traffic, file.

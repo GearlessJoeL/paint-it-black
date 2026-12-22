@@ -126,3 +126,64 @@ test('the role target catches conflicting attribution and the sample supplies no
     target,
   }), (error) => error instanceof ExperienceLibraryError && error.statusCode === 422);
 });
+
+test('keeps the user’s own work after punctuation in Chinese notes', () => {
+  for (const punctuation of ['，', '；', '！', '？', '。', ',']) {
+    const text = `我的同事搭了部署流水线${punctuation}我写了单元测试`;
+    assert.doesNotThrow(() => validateExperienceRewrite({ text, formatted: '编写了单元测试' }), punctuation);
+    assert.doesNotThrow(() => validateExperienceRewrite({ text, formatted: 'Wrote unit tests.' }), punctuation);
+    assert.throws(() => validateExperienceRewrite({ text, formatted: '搭建了部署流水线并编写了单元测试' }), {
+      statusCode: 422,
+    }, punctuation);
+  }
+});
+
+test('distinguishes an employer from a percentile or venue', () => {
+  const target = { organization: 'Acme Corp' };
+  for (const text of ['Measured latency at P95.', 'Presented research at NeurIPS.']) {
+    assert.doesNotThrow(() => validateExperienceRewrite({ text, formatted: text, target }), text);
+  }
+  assert.throws(() => validateExperienceRewrite({
+    text: 'I wrote tests.',
+    formatted: 'Wrote tests at Other Corp.',
+    target,
+  }), /different employer/);
+});
+
+test('distinguishes tools from collaborators after “worked with”', () => {
+  const formatted = 'Processed 500 records using Python.';
+  assert.doesNotThrow(() => validateExperienceRewrite({
+    text: 'I worked with Python to process 500 records.',
+    formatted,
+  }));
+  assert.throws(() => validateExperienceRewrite({
+    text: 'I worked with another engineer to process 500 records using Python.',
+    formatted,
+  }), /contribution or ownership/);
+});
+
+test('accepts common ways to describe a measured improvement', () => {
+  assert.doesNotThrow(() => validateExperienceRewrite({
+    text: 'I sped up the build by 20%.',
+    formatted: 'Accelerated the build by 20%.',
+  }));
+  assert.doesNotThrow(() => validateExperienceRewrite({
+    text: 'I cut build times by 20%.',
+    formatted: 'Reduced build times by 20%.',
+  }));
+  assert.throws(() => validateExperienceRewrite({
+    text: 'I cut build times by 20%.',
+    formatted: 'Reduced build times by 30%.',
+  }), { statusCode: 422 });
+  assert.throws(() => validateExperienceRewrite({
+    text: 'I did not speed up the build.',
+    formatted: 'Accelerated the build.',
+  }), /adds an outcome/);
+});
+
+test('accepts corrections of the Terraform typo regardless of case', () => {
+  assert.doesNotThrow(() => validateExperienceRewrite({
+    text: 'Used Terrafrom for deployment checks.',
+    formatted: 'Performed deployment checks using Terraform.',
+  }));
+});
