@@ -1,7 +1,9 @@
 import { stripLatexComments } from './latex-comments.mjs';
+import { templateCommands } from './latex-template-macros.mjs';
 
 const HEADER_END = /\\(?:section|subsection|chapter|paragraph|rSection|resumeSection)\*?(?=\s*[{[])|\\begin\s*\{\s*(?:rSection|resumeSection|itemize|enumerate|description)\s*\}/;
 const CONTACT_COMMANDS = /\\(author|name|firstname|lastname|familyname|givenname|address|email|mail|phone|mobile|social|homepage|photo|portfolio)(?![A-Za-z@])\s*(?:\[[^\]]*\]\s*)*\{/gi;
+const CONTACT_SECTION = /^contact(?: details| information)?\s*:?$/iu;
 const CONTACT_DEFINITIONS = /\\(?:newcommand|renewcommand|providecommand)\*?\s*\{\s*\\(?:candidate(?:name|email|phone|address|website)|(?:my|full|resume)name|my(?:email|phone|address|website))\s*\}\s*\{/gi;
 const PDF_AUTHOR = /\bpdfauthor\s*=\s*\{/gi;
 const EMAIL = /(?<![\p{L}\p{N}._%+@-])(?:[\p{L}\p{N}._%+&'-]|\\[_%&])+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/giu;
@@ -42,9 +44,8 @@ function groupAt(source, opening) {
   return null;
 }
 
-function contactValues(source) {
+function contactValues(source, structure) {
   const values = [];
-  const structure = stripLatexComments(source, { maskLiterals: true });
   const readValue = (opening) => {
     const span = groupAt(structure, opening);
     return span ? { ...span, value: source.slice(span.start, span.end) } : null;
@@ -72,15 +73,25 @@ function contactValues(source) {
   return values.sort((a, b) => a.start - b.start);
 }
 
-function headerRange(source) {
-  const structure = stripLatexComments(source, { maskLiterals: true });
+function headerRange(source, structure, customSections) {
   const begin = /\\begin\s*\{\s*document\s*\}/.exec(structure);
   if (!begin) return null;
   const start = begin.index + begin[0].length;
   const body = structure.slice(start);
   const firstHeading = HEADER_END.exec(body);
   let length = firstHeading?.index;
-  if (firstHeading && !body.slice(0, firstHeading.index).trim() && /^\\(?:section|paragraph)/.test(firstHeading[0])) {
+  const [custom, nextCustom] = customSections;
+  const customStart = custom?.headerStart;
+  if (customStart !== undefined && customStart - start < (length ?? body.length)) {
+    length = customStart - start;
+    // A one-argument styled name can look like an inferred heading. Keep it
+    // inside the header when its block is the candidate's contact line.
+    const next = Math.min(custom.scopeEnd, nextCustom?.headerStart ?? structure.length, start + (firstHeading?.index ?? body.length));
+    const block = structure.slice(custom.bodyStart, next);
+    const leadsContact = !body.slice(0, length).trim() &&
+      (block.match(EMAIL) || block.match(PHONE) || CONTACT_SECTION.test(nextCustom?.title));
+    if (!isReferenceSectionTitle(custom.title) && (leadsContact || /name/i.test(custom.command))) length = next - start;
+  } else if (firstHeading && !body.slice(0, firstHeading.index).trim() && /^\\(?:section|paragraph)/.test(firstHeading[0])) {
     // Some templates use an unnumbered initial heading for the candidate name.
     // A contact line before the next section identifies this as a header.
     const following = body.slice(firstHeading.index + firstHeading[0].length);
@@ -104,7 +115,11 @@ function headerRange(source) {
     if (endDocument >= 0) length = Math.min(length, endDocument);
   }
   const end = start + length;
-  return { start, end, value: source.slice(start, end) };
+  // A sidebar may begin before its first custom heading. Keep the minipage
+  // wrappers balanced so the projected document can still be parsed.
+  const wrappers = structure.slice(start, end).match(/\\(?:begin|end)\s*\{minipage\}(?:\s*\[[tcb]\])?(?:\s*\{[\d.]*\\(?:textwidth|linewidth)\})?/g);
+  const replacement = ['\n' + HEADER_MARKER, ...(wrappers || []), ''].join('\n');
+  return { start, end, value: source.slice(start, end), replacement };
 }
 
 function plainLatexText(value) {
@@ -125,16 +140,17 @@ export function isReferenceSectionTitle(value) {
   });
 }
 
-function privateReferenceSections(source) {
-  const structure = stripLatexComments(source, { maskLiterals: true });
+function privateSections(structure, customSections) {
   const document = /\\begin\s*\{\s*document\s*\}/.exec(structure);
   const documentStart = document ? document.index + document[0].length : 0;
   const tail = structure.slice(documentStart);
   const end = tail.search(/\\end\s*\{\s*document\s*\}/);
-  const documentEnd = end < 0 ? source.length : documentStart + end;
+  const documentEnd = end < 0 ? structure.length : documentStart + end;
   const commands = /\\(chapter|section|subsection|subsubsection|paragraph|subparagraph|rSection|resumeSection)\*?\s*(?:\[[^\]\n]*]\s*)?\{|\\begin\s*\{\s*(rSection|resumeSection)\s*\}\s*\{/g;
   const levels = ['chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const sections = [];
+  const sections = customSections.map(({ headerStart, title, titleEnd, scopeEnd, command }) => ({
+    start: headerStart, title: { value: title, end: titleEnd }, level: 1, scopeEnd, command,
+  }));
   commands.lastIndex = documentStart;
   for (let match; (match = commands.exec(structure)) && match.index < documentEnd;) {
     const title = groupAt(structure, commands.lastIndex - 1);
@@ -144,30 +160,48 @@ function privateReferenceSections(source) {
     });
     commands.lastIndex = title.end + 1;
   }
-  const references = [];
+  sections.sort((left, right) => left.start - right.start);
+  const replacements = [];
   for (const [index, section] of sections.entries()) {
-    if (!isReferenceSectionTitle(section.title.value)) continue;
+    const contact = CONTACT_SECTION.test(plainLatexText(section.title.value));
+    if (!contact && !isReferenceSectionTitle(section.title.value)) continue;
     const start = section.title.end + 1;
-    const next = sections.slice(index + 1).find(({ level }) => level <= section.level);
-    const limit = section.environment ? documentEnd : next?.start ?? documentEnd;
+    // A styled referee name can resemble a custom heading. Do not let it
+    // terminate the references block of a different heading command.
+    const next = sections.slice(index + 1).find(({ level, command }) => level <= section.level &&
+      (!command || command === section.command));
+    const limit = section.environment ? documentEnd : Math.min(section.scopeEnd ?? documentEnd, next?.start ?? documentEnd);
     // Keep the closing LaTeX environment in the projection.
     const closing = section.environment
       ? new RegExp('\\\\end\\s*\\{\\s*' + section.environment + '\\s*\\}')
       : /\\end\s*\{\s*(?:rSection|resumeSection)\s*\}/;
     const envEnd = closing.exec(structure.slice(start, limit));
-    references.push({
+    replacements.push({
       start, end: envEnd ? start + envEnd.index : limit,
-      replacement: '\n' + REFERENCES_MARKER + '\n',
+      replacement: '\n' + (contact ? HEADER_MARKER : REFERENCES_MARKER) + '\n',
     });
   }
-  return references;
+  return replacements;
 }
+
+function privateDocument(source) {
+  const clean = stripLatexComments(source);
+  const structure = stripLatexComments(clean, { maskLiterals: true });
+  const { sections } = templateCommands(structure);
+  return {
+    source, clean, header: headerRange(clean, structure, sections), fields: contactValues(clean, structure),
+    privateSections: privateSections(structure, sections),
+  };
+}
+
+const HEADER_LABEL = /^(?:résumé|resume|cv|curriculum vitae|contact(?: details| information)?|personal details)\s*:?$/iu;
 
 function headerNames(value) {
   const nameWords = /^[\p{L}\p{M}.'’\-]+(?: [\p{L}\p{M}.'’\-]+){0,4}$/u;
   for (const line of value.split(/\n|\\\\|\\par\b/)) {
-    const text = plainLatexText(line.replace(/\\textbar\b/g, '|'));
-    if (!text || /^(?:résumé|resume|cv|curriculum vitae|contact(?: details)?|personal details)$/i.test(text)) continue;
+    const text = plainLatexText(line.replace(/\\textbar\b/g, '|')
+      .replace(/\\(?:color|vspace\*?)\s*\{[^{}]*\}|\\fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}/g, ''));
+    if (!text || HEADER_LABEL.test(text)) continue;
     const name = text.split(/[|｜]|\s+[–—-]\s+/u, 1)[0].replace(/\$+\s*$/, '').trim();
     const parts = name.split(/[,，]/u).map((part) => part.trim());
     if (parts.length === 2 && parts.every((part) => nameWords.test(part))) {
@@ -216,10 +250,9 @@ function createPrivacyProjection(latexSources, contactText = []) {
 
   for (const source of latexSources) {
     if (!source) continue;
-    const clean = stripLatexComments(source);
-    const header = headerRange(clean);
-    const fields = contactValues(clean);
-    documents.push({ source, clean, header, fields });
+    const document = privateDocument(source);
+    documents.push(document);
+    const { header, fields } = document;
     if (header) {
       for (const name of headerNames(header.value)) rememberName(name);
       const plain = plainLatexText(header.value);
@@ -247,17 +280,19 @@ function createPrivacyProjection(latexSources, contactText = []) {
 
   function sanitizeText(value) {
     let text = String(value ?? '');
-    for (const pattern of [EMAIL, PHONE, PROFILE, STREET_ADDRESS]) text = text.replace(pattern, mask);
+    for (const pattern of [EMAIL, PHONE, PROFILE]) text = text.replace(pattern, mask);
+    // A year before an Experience heading and an employer ending in "Street"
+    // can look like one multi-line address. Keep wrapped real addresses masked.
+    text = text.replace(STREET_ADDRESS, (match) =>
+      match.split(/\r?\n/).some((line) => PDF_SECTION_TITLE.test(line.trim())) ? match : mask(match));
     if (compiledNeedles) text = text.replace(compiledNeedles, mask);
     return text;
   }
 
   /** Contains only printable TeX structure and the request's private tokens. */
-  function projectDoc({ clean, header, fields }) {
-    const replacements = privateReferenceSections(clean);
-    if (header?.value.trim()) {
-      replacements.push({ ...header, replacement: '\n' + HEADER_MARKER + '\n' });
-    }
+  function projectDoc({ clean, header, fields, privateSections }) {
+    const replacements = [...privateSections];
+    if (header?.value.trim()) replacements.push(header);
     for (const field of fields) {
       if (!field.value.trim() || (header && field.start >= header.start && field.start < header.end)) continue;
       replacements.push({ ...field, replacement: mask(field.value) });
@@ -280,8 +315,7 @@ function createPrivacyProjection(latexSources, contactText = []) {
     projectLatex(value) {
       const source = String(value ?? '');
       if (projections.has(source)) return projections.get(source);
-      const clean = stripLatexComments(source);
-      return projectDoc({ clean, header: headerRange(clean), fields: contactValues(clean) });
+      return projectDoc(privateDocument(source));
     },
     // The caller validates which scalar tokens may appear in each editable
     // slot before doing a local restoration. Structural markers stay opaque.
@@ -292,7 +326,7 @@ function createPrivacyProjection(latexSources, contactText = []) {
   };
 }
 
-const PDF_SECTION_TITLE = /^(?:(?:professional |work |relevant |technical |academic |core )*(?:summary|profile|objective|experience|employment|education|certifications?|qualifications?|awards?|publications?|projects?|skills?|competencies|languages?|volunteering|interests)|个人简介|個人簡介|工作经历|工作經歷|专业技能|專業技能|教育背景|项目经历|項目經歷|学歴|職歴|経験|경력|학력|기술)\s*:?$/iu;
+const PDF_SECTION_TITLE = /^(?:(?:professional |work |relevant |technical |academic |core |selected |career )*(?:summary|profile|objective|experience|employment|education|certifications?|qualifications?|awards?|publications?|projects?|skills?|competencies|languages?|volunteering|interests)|(?:work|career|employment) history|about me|summary of qualifications|个人简介|個人簡介|工作经历|工作經歷|专业技能|專業技能|教育背景|项目经历|項目經歷|学歴|職歴|経験|경력|학력|기술)\s*:?$/iu;
 const PDF_REFERENCE_PLACEHOLDER = 'PBPDFREFERENCESEND';
 const TEX_LITERAL_ESCAPE = {
   '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&', '%': '\\%',
@@ -303,7 +337,7 @@ const TEX_TEXT_SYMBOLS = new Map(Object.entries(TEX_LITERAL_ESCAPE)
   .filter(([, escaped]) => escaped.startsWith('\\text'))
   .map(([symbol, escaped]) => [escaped.slice(1, -2), symbol]));
 
-function latexLiteral(text) {
+export function latexLiteral(text) {
   return text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\\{}$&%#_~^<>|]/g, (character) => TEX_LITERAL_ESCAPE[character]);
 }
 
@@ -370,17 +404,43 @@ function restorePdfContacts(source, redaction) {
   };
 }
 
+function pdfHeaderNames(lines) {
+  const start = lines.findIndex((line) => !HEADER_LABEL.test(line));
+  if (start < 0) return [];
+  const [first, second] = lines.slice(start, start + 2)
+    .map((line) => line.split(/[|｜·•]|\s+[–—-]\s+|\s+(?=\S+@)/u, 1)[0].trim());
+  if (!first || PDF_SECTION_TITLE.test(first) || isReferenceSectionTitle(first)) return [];
+
+  // A narrow sidebar can put the given and family names on separate lines.
+  // Register one whitespace-flexible name, never two global single-word masks.
+  const single = /^[\p{L}\p{M}.'’-]+$/u;
+  if (single.test(first) && second && single.test(second) && !HEADER_LABEL.test(second) &&
+      !PDF_SECTION_TITLE.test(second) && !isReferenceSectionTitle(second)) {
+    return headerNames(first + ' ' + second);
+  }
+
+  // A PDF reader may merge the name and a separate title column into one line.
+  // Keep the role in the prompt when there is a clear separator or case change.
+  const [left] = first.split(/\t+| {2,}/u);
+  if (left !== first && headerNames(left).length) return headerNames(left);
+  const words = first.split(/\s+/);
+  let end = words.length;
+  while (end > 2 && /^[\p{Lu}\d.'’/-]+$/u.test(words[end - 1])) end -= 1;
+  if (words.length - end >= 2 && /\p{Ll}/u.test(first)) return headerNames(words.slice(0, end).join(' '));
+  return headerNames(first);
+}
+
 // PDF text has no stable template slots. Keep recognizable identity and
 // reference content in a local projection that also survives compile retries.
 export function createPdfImportPrivacy(text) {
-  const lines = String(text).split(/\r?\n/);
-  const firstHeading = lines.findIndex((line) => PDF_SECTION_TITLE.test(line.trim()));
-  const name = firstHeading === 0 ? '' : headerNames(lines.slice(0, 3).join('\n'))[0] || '';
-  const header = lines.slice(0, firstHeading >= 0 ? Math.min(firstHeading, 8) : 4).join('\n');
-  const contact = new Set([name, ...[EMAIL, PHONE, PROFILE, CONTACT_URL, STREET_ADDRESS]
+  const lines = String(text).trim().split(/\r?\n/);
+  const firstHeading = lines.findIndex((line) => PDF_SECTION_TITLE.test(line.trim()) || isReferenceSectionTitle(line));
+  const headerLines = lines.slice(0, firstHeading < 0 ? lines.length : firstHeading).map((line) => line.trim()).filter(Boolean);
+  const header = headerLines.filter((line) => !HEADER_LABEL.test(line)).slice(0, 8).join('\n');
+  const [name, ...aliases] = pdfHeaderNames(headerLines);
+  const contact = new Set([...(name ? [name] : []), ...[EMAIL, PHONE, PROFILE, CONTACT_URL, STREET_ADDRESS]
     .flatMap((pattern) => [...header.matchAll(pattern)].map((match) => match[0].replace(/[.,;]+$/, '')))]);
-  contact.delete('');
-  const redaction = createPrivacyProjection([], [...contact]);
+  const redaction = createPrivacyProjection([], [...contact, ...aliases]);
   const projected = [];
   const references = [];
   let current;
@@ -399,6 +459,7 @@ export function createPdfImportPrivacy(text) {
   }
 
   return {
+    contacts: [...contact],
     text: redaction.sanitizeText(projected.join('\n')),
     projectLatex: redaction.sanitizeText,
     referenceSections: references.length,

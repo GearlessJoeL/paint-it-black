@@ -1,6 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { experienceProvenance, matchesSavedExperience, overlayExperience, unwrapExperience } from './experience-overlay.mjs';
+import {
+  experienceProvenance, matchesSavedExperience, overlayExperience, rebaseExperiencePreamble, unwrapExperience,
+} from './experience-overlay.mjs';
 import { describeStructuredEditDocument } from './structured-edit-document.mjs';
+import { applyResumeTemplate, resumeTemplateId } from '../extension/shared/resume-templates.js';
 
 export { COMPANION_EXTENSION_ORIGIN as RESUME_EDITOR_ORIGIN } from './companion-auth.mjs';
 
@@ -37,7 +40,31 @@ function compileError(diagnostics = []) {
   throw Object.assign(error, { statusCode: 422, diagnostics });
 }
 
-export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster, readJobDescription = async () => '', publish, stageCandidate }) {
+// The editor receives the draft without its saved experience. Prove that only
+// the generated preamble changed before styling the actual published source.
+// Textareas normalize CRLF, so compare with LF but keep the file's line endings.
+function restylePublishedExperience(base, submitted) {
+  const { usage, latex } = base.unwrapped;
+  const id = resumeTemplateId(submitted);
+  if (!usage || id === resumeTemplateId(latex)) return null;
+  let expected;
+  try {
+    expected = applyResumeTemplate(latex, id);
+  } catch {
+    return null; // Handwritten TeX edits still use the normal editing workflow.
+  }
+  if (expected.replace(/\r\n?/g, '\n') !== submitted.replace(/\r\n?/g, '\n')) return null;
+
+  try {
+    const styled = applyResumeTemplate(base.bytes.toString('utf8'), id);
+    const source = rebaseExperiencePreamble(styled, base.unwrapped, expected);
+    if (source && Buffer.byteLength(source) <= MAX_SOURCE_BYTES) return source;
+  } catch { /* Keep the published draft intact if the marker cannot round-trip. */ }
+  fail(422, 'The template could not preserve the experience in this draft. Try another layout.', 'EXPERIENCE_REPLAY_FAILED');
+}
+
+export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster,
+  readJobDescription = async () => '', publish, stageCandidate }) {
   const receipts = new Map();
   let active;
   let pending;
@@ -136,9 +163,58 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     return id;
   }
 
-  async function render(resumeId, { version, fingerprint, latex, editorId, disableExperience = true, pageTarget = 1, replacesId }, signal) {
+  async function replayExperience(resumeId, base, latex, { pageTarget, signal, deadline }) {
+    const previous = base.unwrapped;
+    const context = await readExperienceMaster(resumeId, base.item.masterFilename).catch(() => null);
+    const entries = context ? await experienceLibrary.confirmed(context.masterPath).catch(() => []) : [];
+    const entry = entries.find(({ id, targetKey }) => id === previous.usage.id && targetKey === previous.usage.targetKey);
+    if (!entry) return { experienceStatus: 'unavailable' };
+    let overlay;
+    try {
+      overlay = overlayExperience({
+        entries: [entry], masterLatex: unwrapExperience(context.masterTex).latex,
+        latex, previous, companyName: base.item.companyName,
+        jobDescription: await readJobDescription(base.item),
+      });
+    } catch {
+      return { experienceStatus: 'unavailable' };
+    }
+    if (!overlay) return { experienceStatus: 'target_changed' };
+    signal.throwIfAborted();
+    const compiled = await compiler.compile({ latex: overlay.latex, signal, deadline }).catch(() => null);
+    signal.throwIfAborted();
+    if (!printablePdf(compiled)) return { experienceStatus: 'compile_failed' };
+    if (!(compiled.logSummary.pageCount <= pageTarget) || compiled.logSummary.hasSevereOverfull) {
+      return { experienceStatus: 'overflow' };
+    }
+    return {
+      rendered: { pdf: compiled.pdf, logSummary: compiled.logSummary, latex: overlay.latex,
+        experience: experienceProvenance(overlay.usage) },
+      experienceStatus: 'applied',
+      applied: { ...entry, masterFingerprint: hash(context.masterTex), masterFilename: base.item.masterFilename },
+      diagnostics: [],
+    };
+  }
+
+  async function compileDraft(resumeId, base, latex, { pageTarget, disableExperience, signal, deadline }) {
+    signal.throwIfAborted();
+    const preserved = disableExperience !== true && restylePublishedExperience(base, latex);
+    const compiled = await compiler.compile({ latex: preserved || latex, signal, deadline });
+    signal.throwIfAborted();
+    if (!printablePdf(compiled)) compileError(compiled?.diagnostics);
+    const result = {
+      rendered: { pdf: compiled.pdf, logSummary: compiled.logSummary, latex: preserved || latex,
+        experience: preserved ? experienceProvenance(base.unwrapped.usage) : null },
+      experienceStatus: preserved ? 'applied' : 'none', applied: null, diagnostics: compiled.diagnostics || [],
+    };
+    if (preserved || !base.unwrapped.usage) return result;
+    if (disableExperience !== false) return { ...result, experienceStatus: 'disabled' };
+    return { ...result, ...await replayExperience(resumeId, base, latex, { pageTarget, signal, deadline }) };
+  }
+
+  async function render(resumeId, { version, fingerprint, latex, editorId, disableExperience, pageTarget = 1, replacesId }, signal) {
     if (!Number.isSafeInteger(version) || version < 1 || !/^[0-9a-f]{64}$/.test(fingerprint || '') ||
-        typeof editorId !== 'string' || !ID.test(editorId) || typeof disableExperience !== 'boolean' ||
+        typeof editorId !== 'string' || !ID.test(editorId) || (disableExperience !== undefined && typeof disableExperience !== 'boolean') ||
         !Number.isSafeInteger(pageTarget) || pageTarget < 1 ||
         typeof latex !== 'string' || !latex.trim() || Buffer.byteLength(latex) > MAX_SOURCE_BYTES) {
       fail(400, 'Provide a resume version, page target, and up to 512 KiB of TeX.');
@@ -150,58 +226,14 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     return schedule(JSON.stringify([resumeId, editorId]), signal, async (renderSignal, deadline) => {
       const { head, selected: base, fingerprint: currentFingerprint } = await editorBase(resumeId, version);
       if (!head.writable || !base.writable || fingerprint !== currentFingerprint) conflict();
-      let archivedTex = latex;
-      let compiled = await compiler.compile({ latex, signal: renderSignal, deadline });
-      renderSignal.throwIfAborted();
-      if (!printablePdf(compiled)) compileError(compiled?.diagnostics);
-
-      let experienceStatus = 'none';
-      let applied = null;
-      let experience = null;
-      if (base.unwrapped.usage) {
-        const previous = base.unwrapped;
-        if (disableExperience) {
-          experienceStatus = 'disabled';
-        } else {
-          const context = await readExperienceMaster(resumeId, base.item.masterFilename).catch(() => null);
-          const entries = context ? await experienceLibrary.confirmed(context.masterPath).catch(() => []) : [];
-          const entry = entries.find(({ id, targetKey }) => id === previous.usage.id && targetKey === previous.usage.targetKey);
-          let overlay;
-          experienceStatus = entry ? 'target_changed' : 'unavailable';
-          if (entry) {
-            try {
-              overlay = overlayExperience({
-                entries: [entry], masterLatex: unwrapExperience(context.masterTex).latex,
-                latex, previous, companyName: base.item.companyName,
-                jobDescription: await readJobDescription(base.item),
-              });
-            } catch {
-              experienceStatus = 'unavailable';
-            }
-          }
-          if (overlay) {
-            const candidate = await compiler.compile({ latex: overlay.latex, signal: renderSignal, deadline }).catch(() => null);
-            renderSignal.throwIfAborted();
-            experienceStatus = 'compile_failed';
-            if (printablePdf(candidate)) {
-              experienceStatus = 'overflow';
-              if (candidate.logSummary.pageCount <= pageTarget && !candidate.logSummary.hasSevereOverfull) {
-                compiled = { ...candidate, diagnostics: [] };
-                archivedTex = overlay.latex;
-                experience = experienceProvenance(overlay.usage);
-                applied = { ...entry, masterFingerprint: hash(context.masterTex), masterFilename: base.item.masterFilename };
-                experienceStatus = 'applied';
-              }
-            }
-          }
-        }
-      }
+      const { rendered, applied, experienceStatus, diagnostics } = await compileDraft(resumeId, base, latex, {
+        pageTarget, disableExperience, signal: renderSignal, deadline,
+      });
 
       renderSignal.throwIfAborted();
       const current = await getBase(resumeId);
       if (!current.writable || current.fingerprint !== head.fingerprint) conflict();
-      const { pdf, logSummary } = compiled;
-      const rendered = { pdf, logSummary, latex: archivedTex, experience };
+      const { pdf, logSummary } = rendered;
       const canSave = Number.isSafeInteger(logSummary.pageCount) && logSummary.pageCount > 0;
       const staged = canSave && stageCandidate ? await stageCandidate(resumeId, {
         baseVersion: head.version, baseFingerprint: head.fingerprint, rendered, pageTarget,
@@ -210,14 +242,14 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
       const renderId = canSave ? storeReceipt({
         resumeId, editorId, fingerprint: head.fingerprint, version: head.version, applied,
         rendered, pageTarget, candidateId: staged?.id,
-        size: pdf.length + Buffer.byteLength(archivedTex),
+        size: pdf.length + Buffer.byteLength(rendered.latex),
       }) : null;
       const aiTargetsLost = describeStructuredEditDocument(base.unwrapped.latex).targets.length > 0 &&
         describeStructuredEditDocument(latex).targets.length === 0;
       return {
         pdfBase64: pdf.toString('base64'), renderId, candidate: staged, pageCount: logSummary.pageCount,
         pageTarget, canSave, experienceStatus, aiTargetsLost,
-        diagnostics: compiled.diagnostics || [],
+        diagnostics,
       };
     });
   }

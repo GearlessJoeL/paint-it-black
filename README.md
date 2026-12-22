@@ -71,10 +71,21 @@ In the extension's **Setup & Settings** page, choose how to run the AI:
 
 Optionally choose a **Reasoning effort** level and click **Test connection** to verify your backend. Under **Your resume**, you can set a custom **Resume archive folder** with **Browse…** (or by entering a local path) before importing.
 
-Choose a text-based PDF or self-contained `.tex` file and click **Import my resume**.
-A PDF uses the selected backend for conversion to editable LaTeX. The Companion
-masks recognized contact details before conversion. A `.tex` file compiles locally.
-Click **Review imported PDF**, then **Use this resume** when it is ready.
+Choose a text-based PDF or self-contained `.tex` file. To try a different design,
+expand **Resume template** and select a preview before clicking **Import my resume**.
+Run OCR first if any part of a PDF is a scan. A large image with too little
+selectable text can block the import to prevent silent omissions.
+
+With a local endpoint selected, the Companion can format some PDFs directly
+when it recognizes headings, dated jobs and bullet lists. Otherwise, it masks
+recognized contact details and sends the extracted text to the selected backend
+for conversion. The Companion checks the compiled page for lost text and
+contact details. A `.tex` file compiles locally and keeps its own layout by default.
+
+Setup shows how many editable bullets it found and warns when a template has
+no fields for automatic tailoring. Open the PDF preview and compare
+names, jobs, dates and numbers with the original before clicking **Use this resume**.
+Discard the review to try another template.
 
 If the setup page opened before the installer finished, click **Reconnect**.
 For a manual start without Native Messaging, run `npm start -- --pair` and enter
@@ -86,6 +97,46 @@ the one-time terminal code in Setup.
 ![First-run setup in an earlier demo profile](docs/screenshots/onboarding.png)
 
 </details>
+
+## Change a resume template
+
+For an existing editable draft, open **Resume Preview → TeX → Template**.
+Selecting a style renders a local preview with your current edits. Check the
+page count, line breaks and **Apply saved experience** setting, then click
+**Apply** to save a revision. **Original layout** restores the draft's own
+TeX layout while keeping your wording. A template change alone retains any
+already-published experience in that revision. To customize the generated style block by hand, switch
+templates first. The editor protects handwritten changes inside that block.
+
+The nine designs adapt [RenderCV](https://github.com/rendercv/rendercv)'s
+Classic, Engineering Classic, Engineering Résumés, Harvard, ModernCV, Sb2nov,
+Ink, Opal and Ember themes for pdfLaTeX. They style standard section titles,
+bullets and centered name blocks. They keep your document body, margins and
+entry commands. Local fonts and custom TeX commands can change the appearance
+from the examples. TeX sources with reduced line spacing use smaller headings
+to keep compact layouts. Switching styles needs no model or RenderCV account.
+
+In Setup, **Keep original template and layout** is the default for TeX.
+For a PDF, use **View original PDF** or **Save original PDF** during import
+review for an exact copy. The editable conversion rebuilds the layout.
+Use the original TeX file to retain custom formatting while editing.
+
+The local Companion writes explicit word spaces to newly rendered PDFs and
+disables letter-pair kerning and ligatures for basic Latin letters. It also
+keeps hyphenated keywords together by default. These settings help PDF
+readers recognize word boundaries. They can shift line breaks,
+so check the preview before applying. Saved TeX and earlier PDFs stay unchanged.
+Compiling the TeX outside the Companion uses your own compiler settings.
+
+To run the PDF extraction regression with both PDF.js and pypdf, set
+`PAINT_PYPDF_PYTHON` to a Python executable with pypdf installed and run
+`PAINT_REQUIRE_NATIVE_TEX=1 node --test server/tests/resume-templates.test.mjs`.
+Python is optional for testing and is not used to render PDFs.
+
+The [design settings](extension/shared/rendercv-designs.js) are bundled with
+the [RenderCV MIT license](extension/shared/RenderCV-LICENSE.txt). To refresh
+them from the [pinned source](https://github.com/rendercv/rendercv/tree/d7414127c931a3b6095017bcf95e44d0e61798bd),
+run `node scripts/import-rendercv-themes.mjs /path/to/rendercv`.
 
 ## Tailor a resume
 

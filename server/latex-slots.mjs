@@ -1,5 +1,8 @@
+import { findMatchingBrace, templateCommands } from './latex-template-macros.mjs';
 import { stripLatexComments } from './latex-comments.mjs';
 import { isReferenceSectionTitle } from './resume-privacy.mjs';
+
+export { findMatchingBrace };
 
 const QUALIFICATION_SECTION_RE =
   /^(?:education|academic background|publications?|awards?|honors?|honours?|certifications?|licenses?|qualifications?|formation|etudes|diplomes|certificats?|publicaciones?|educacion|formacion(?: academica)?|certificaciones?|学历|教育|教育经历|证书|資格|学歴)$/u;
@@ -7,6 +10,7 @@ const SKILLS_SECTION_RE =
   /^(?:(?:(?:technical|core|professional|relevant) )?skills(?: (?:and|&) tools)?|tools (?:and|&) skills|competencies|competences(?: techniques| et outils)?|habilidades(?: tecnicas| y herramientas)?|competencias|技能(?:与工具)?|專業技能|专业技能|スキル)$/u;
 const SUMMARY_SECTION_RE =
   /^(?:summary|(?:professional |career )profile|professional summary|profile summary|summary of qualifications|(?:professional |career |qualifications? )?highlights(?: of qualifications)?|objective|career objective|profil|resume professionnel|perfil|resumen profesional|个人简介|個人簡介|职业概述|概要)$/u;
+const FIELD_WORK_RE = /^(?:[\p{L}-]+ ){0,3}work$/u;
 const EDITABLE_BULLET_SECTIONS = [
   /^(?:(?:(?:work|professional|relevant|research|clinical|teaching|volunteer|leadership|engineering|software) )?experience|employment(?: history)?|work history|career history)$/u,
   /^(?:(?:selected|relevant|professional|academic|personal) )?projects?$/u,
@@ -45,35 +49,6 @@ export function sanitizeLatexCommands(raw) {
     tex = fence[1].trim();
   }
   return tex.replace(/\\\\(?=[a-zA-Z%&$#_])/g, '\\');
-}
-
-/**
- * Find the matching closing brace `}` index for an opening `{` at `openIdx`,
- * skipping escaped braces (`\{`, `\}`) and `%` line comments.
- */
-export function findMatchingBrace(text, openIdx) {
-  if (text[openIdx] !== '{') return -1;
-  let depth = 0;
-  for (let i = openIdx; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '\\') {
-      i += 1; // skip escaped char
-      continue;
-    }
-    if (ch === '%') {
-      const nl = text.indexOf('\n', i);
-      if (nl === -1) break;
-      i = nl;
-      continue;
-    }
-    if (ch === '{') {
-      depth += 1;
-    } else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
 }
 
 export function hasBalancedLatexBraces(text) {
@@ -156,7 +131,17 @@ export function resumeDocumentRange(tex, visible = stripLatexComments(tex, { mas
 }
 
 export function resumeSections(tex, visible = stripLatexComments(tex, { maskLiterals: true })) {
-  const sections = [];
+  const custom = templateCommands(visible);
+  // A styled name or employer can look like a heading. Require evidence of
+  // section use, then keep *all* its headings as boundaries, even unknown ones.
+  const headingCommands = new Set();
+  for (const { command, title } of custom.sections) {
+    const label = normalizedSectionTitle(title);
+    if (isReferenceSectionTitle(title) || /^(?:contact|personal)(?: details| information)?:?$/.test(label) ||
+        [QUALIFICATION_SECTION_RE, SKILLS_SECTION_RE, SUMMARY_SECTION_RE, FIELD_WORK_RE, ...EDITABLE_BULLET_SECTIONS]
+          .some((pattern) => pattern.test(label))) headingCommands.add(command);
+  }
+  const sections = custom.sections.filter(({ command }) => headingCommands.has(command));
   const document = resumeDocumentRange(tex, visible);
   const re = /(?<!\\)\\(?:(?:section\*?|rSection|resumeSection)\s*(?:\[[^\]\n]*]\s*)?|begin\s*\{\s*(rSection|resumeSection)\s*\}\s*)\{/g;
   re.lastIndex = document.start;
@@ -190,10 +175,15 @@ export function resumeSections(tex, visible = stripLatexComments(tex, { maskLite
     });
     re.lastIndex = braceEnd + 1;
   }
+  sections.sort((a, b) => a.headerStart - b.headerStart);
   for (let i = 0; i < sections.length; i += 1) {
     const section = sections[i];
     const enclosing = sections.slice(0, i).filter(({ bodyStart, scopeEnd }) => bodyStart <= section.headerStart && scopeEnd > section.headerStart);
     section.bodyEnd = Math.min(section.scopeEnd, sections[i + 1]?.headerStart ?? document.end, ...enclosing.map(({ scopeEnd }) => scopeEnd));
+    const customRoles = custom.roles.filter(({ start, end }) => start >= section.bodyStart && end <= section.bodyEnd);
+    const customBullets = custom.bullets.filter(({ itemStart, itemEnd }) => itemStart >= section.bodyStart && itemEnd <= section.bodyEnd);
+    if (customRoles.length) section.customRoles = customRoles;
+    if (customBullets.length) section.customBullets = customBullets;
   }
   return sections;
 }
@@ -209,10 +199,11 @@ export function extractLockedQualifications(tex = '') {
     .slice(0, 4_000);
 }
 
-function findPrecedingSubheadingLabel(sectionBody, offsetInSection) {
-  const prefix = sectionBody.slice(0, offsetInSection);
+function findPrecedingSubheadingLabel(visible, section, offset) {
+  const custom = section.customRoles?.findLast(({ start }) => start < offset);
+  const prefix = visible.slice(custom?.end ?? section.bodyStart, offset);
   const re = /\\(resumeSubheading(?:Large)?|resumeProjectHeading)\s*\{/g;
-  let lastLabel = '';
+  let lastLabel = custom?.args.filter(Boolean).join(' · ') ?? '';
   let m;
   while ((m = re.exec(prefix)) !== null) {
     // Most templates put the name, date, and role in the first three arguments.
@@ -296,17 +287,19 @@ function isDatedHeading(content) {
 export function visibleResumeBulletStarts(tex) {
   const visible = stripLatexComments(tex, { maskLiterals: true });
   const { start, end } = resumeDocumentRange(tex, visible);
-  const skills = resumeSections(tex, visible).filter(({ title }) => SKILLS_SECTION_RE.test(normalizedSectionTitle(title)));
+  const sections = resumeSections(tex, visible);
+  const skills = sections.filter(({ title }) => SKILLS_SECTION_RE.test(normalizedSectionTitle(title)));
   const commands = /\\(?:[A-Za-z@_]+|.)/gs;
   commands.lastIndex = start;
-  const bullets = [];
+  const bullets = sections.flatMap((section) =>
+    skills.includes(section) ? [] : (section.customBullets || []).map(({ itemStart }) => itemStart));
   for (let match; (match = commands.exec(visible)) && match.index < end;) {
     if (match[0] !== '\\item' && match[0] !== '\\resumeItem') continue;
     if (skills.some(({ bodyStart, bodyEnd }) => match.index >= bodyStart && match.index < bodyEnd)) continue;
     if (match[0] === '\\item' && /^\s*\[\s*\]/.test(visible.slice(commands.lastIndex))) continue;
     bullets.push(match.index);
   }
-  return bullets;
+  return bullets.sort((a, b) => a - b);
 }
 
 /**
@@ -335,10 +328,16 @@ export function extractLatexSlots(tex) {
     const title = normalizedSectionTitle(sec.title);
     const skills = SKILLS_SECTION_RE.test(title);
     const summary = SUMMARY_SECTION_RE.test(title);
-    if (!skills && !summary && !EDITABLE_BULLET_SECTIONS.some((pattern) => pattern.test(title))) continue;
+    // A field-specific work heading needs a dated entry before any of its
+    // content can be treated as employment history.
+    const requiresDatedRole = !skills && !summary && !EDITABLE_BULLET_SECTIONS.some((pattern) => pattern.test(title));
+    if (requiresDatedRole && (!FIELD_WORK_RE.test(title) || !sec.customRoles)) continue;
 
     const body = visible.slice(sec.bodyStart, sec.bodyEnd);
     const items = plainListItems(body, sec.bodyStart);
+    for (const item of sec.customBullets || []) {
+      if (!isDatedHeading(visible.slice(item.start, item.end).trim())) items.push(item);
+    }
 
     if (skills) {
       // Support direct braced skill items in template-specific list wrappers.
@@ -372,6 +371,7 @@ export function extractLatexSlots(tex) {
       }
     }
     for (const item of items.sort((a, b) => a.start - b.start)) {
+      if (requiresDatedRole && !sec.customRoles.findLast(({ start }) => start < item.itemStart)?.args.length) continue;
       const content = source.slice(item.start, item.end).trim();
       if (!content || !isInlineResumeLatex(content)) continue;
       if (skills) {
@@ -379,7 +379,7 @@ export function extractLatexSlots(tex) {
         continue;
       }
       bulletCounter += 1;
-      const subLabel = findPrecedingSubheadingLabel(body, item.itemStart - sec.bodyStart);
+      const subLabel = findPrecedingSubheadingLabel(visible, sec, item.itemStart);
       slots.push({
         id: `B${bulletCounter}`,
         label: subLabel ? `${sec.title} · ${subLabel}` : sec.title,
