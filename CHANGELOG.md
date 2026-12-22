@@ -8,6 +8,7 @@ pull request or commit. Use the issue link while a pull request is pending.
 Move the relevant entries under a dated version heading when a release is tagged.
 
 ## Unreleased
+- **2026-12-22 · @GearlessJoeL, with Codex** — Preview nine RenderCV styles during import or on an existing draft, then switch back to the original TeX layout. Check PDF imports for missing text and keep words together in downloaded PDFs. [Implementation commit](https://github.com/GearlessJoeL/paint-it-black/commit/49da58aa196cf7481078f492812a3940190af389)
 
 - **2026-12-19 · Joel H (@GearlessJoeL), with Codex** — Check the employer and position against the posting before naming a resume. Keep manual corrections, reject job IDs as employers, and recover missing qualifications from matching page text. [PR #28](https://github.com/GearlessJoeL/paint-it-black/pull/28)
 
