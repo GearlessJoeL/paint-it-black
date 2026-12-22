@@ -134,6 +134,7 @@ const els = {
   btnRetryHealth: document.getElementById('btn-retry-health'),
 
   jobHeadline: document.getElementById('job-headline'),
+  jobSubline: document.getElementById('job-subline'),
   jobCaptureSource: document.getElementById('job-capture-source'),
   jobCaptureHint: document.getElementById('job-capture-hint'),
   masterSource: document.getElementById('master-source'),
@@ -141,7 +142,6 @@ const els = {
   btnSwitchMaster: document.getElementById('btn-switch-master'),
   btnPasteJob: document.getElementById('btn-paste-job'),
   btnAcceptJobCapture: document.getElementById('btn-accept-job-capture'),
-  jdCountBadge: document.getElementById('jd-count-badge'),
   btnOpenJobUrl: document.getElementById('btn-open-job-url'),
   btnExtractTab: document.getElementById('btn-extract-tab'),
   jobAccessDialog: document.getElementById('job-access-dialog'),
@@ -287,16 +287,16 @@ function updateJobDisplay() {
   els.jobHeadline.title = els.jobHeadline.textContent;
 
   const edited = status === 'ready' && state.jobDescriptionManual && !state.capture.selected;
-  els.jobCaptureSource.textContent = parked ? '' :
+  const sourceText = parked ? '' :
     edited ? 'Edited description' : source || (status === 'archive' ? 'From Resumes' : 'Pasted description');
+  els.jobCaptureSource.textContent = sourceText;
+  if (els.jobSubline) els.jobSubline.hidden = !sourceText;
   els.jobCaptureHint.textContent = hint || '';
   els.jobCaptureHint.hidden = !hint;
   els.btnPasteJob.hidden = !parked || Boolean(state.activeAbortController);
   els.btnToggleJobEdit.hidden = parked;
   els.btnAcceptJobCapture.hidden = status !== 'review';
   els.btnAcceptJobCapture.disabled = jdLen < 30;
-  els.jdCountBadge.hidden = parked || !jdLen;
-  els.jdCountBadge.textContent = `${jdLen.toLocaleString()} chars`;
   const sourceUrl = parked ? '' : safeHttpUrl(state.sourceUrl);
   els.btnOpenJobUrl.hidden = !sourceUrl;
   if (sourceUrl) {
@@ -857,11 +857,11 @@ function renderComposerPills() {
 
 function renderFolderState() {
   if (!isFolderPickerSupported()) {
-    els.selectedFolderName.textContent = 'Unavailable (uses Save As window)';
+    els.selectedFolderName.textContent = 'Save As dialog';
     els.btnPickFolder.disabled = true;
     els.btnClearFolder.hidden = true;
   } else if (!state.folder) {
-    els.selectedFolderName.textContent = 'Not selected (uses Save As window)';
+    els.selectedFolderName.textContent = 'Save As dialog';
     els.btnPickFolder.textContent = 'Choose';
     els.btnClearFolder.hidden = true;
   } else {
@@ -1680,12 +1680,6 @@ function renderEmptyWelcome() {
   heading.className = 'chat-empty-title';
   heading.textContent = hasDraft ? 'Ready to refine' : 'Ready to tailor';
 
-  const body = document.createElement('p');
-  body.className = 'chat-empty-body';
-  body.textContent = hasDraft
-    ? 'Your current resume draft is still active. Ask for edits, feedback, or tailored tweaks below.'
-    : 'Click Generate Resume above for a tailored 1-page PDF, or start with a quick prompt below.';
-
   const suggestions = document.createElement('div');
   suggestions.className = 'chat-suggestions';
   suggestions.setAttribute('role', 'group');
@@ -1718,11 +1712,7 @@ function renderEmptyWelcome() {
     suggestions.append(chip);
   }
 
-  const shortcut = document.createElement('p');
-  shortcut.className = 'chat-empty-shortcut';
-  shortcut.textContent = 'Press Enter to send · Shift+Enter for new line';
-
-  empty.append(heading, body, suggestions, shortcut);
+  empty.append(heading, suggestions);
   frag.append(empty);
   els.chatMessages.replaceChildren(frag);
 }

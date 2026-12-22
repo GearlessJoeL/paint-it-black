@@ -229,15 +229,20 @@ function refreshSaveButton({ preserveStatus = false } = {}) {
   }
 }
 
+function setConnectionDetail(text = '') {
+  els['connection-detail'].textContent = text;
+  els['connection-detail'].hidden = !text;
+}
+
 function applyPageHeading() {
   if (state.settings.setupComplete) {
     els['page-title'].textContent = 'Setup & settings';
-    els['page-intro'].textContent =
-      'Manage your local companion, AI backend credentials, resume file, and tailoring preferences.';
+    els['page-intro'].textContent = '';
+    els['page-intro'].hidden = true;
   } else {
     els['page-title'].textContent = 'Your resume, ready to tailor.';
-    els['page-intro'].textContent =
-      'First-time setup takes a minute. Everything stays local except the AI backend you choose.';
+    els['page-intro'].textContent = 'Everything stays local except the AI backend you choose.';
+    els['page-intro'].hidden = false;
   }
 }
 
@@ -466,11 +471,15 @@ function updateNotice() {
   const pdfNotice = selection.agentId === 'api' && selection.apiProvider === 'local'
     ? 'The Companion first checks whether it can format the PDF directly. If needed, it sends the masked text to your selected model server.'
     : 'PDF conversion uses your selected AI backend. Review the editable result before using it. Provider usage charges may apply.';
-  els['sharing-notice'].textContent = file && !format
-    ? 'Choose a PDF or LaTeX (.tex) resume up to 8 MB.'
-    : format === 'tex'
-      ? 'Your LaTeX file will be compiled locally. This import does not send it to an AI backend.'
-      : pdfNotice;
+  const notice = !file
+    ? ''
+    : !format
+      ? 'Choose a PDF or LaTeX (.tex) resume up to 8 MB.'
+      : format === 'tex'
+        ? 'Your LaTeX file will be compiled locally. This import does not send it to an AI backend.'
+        : pdfNotice;
+  els['sharing-notice'].textContent = notice;
+  els['sharing-notice'].hidden = !notice;
   els.import.disabled = !state.ready || !format || state.importing || Boolean(state.pendingImport);
   els['resume-file'].disabled = els['resume-templates'].disabled = state.importing || Boolean(state.pendingImport);
   els['template-locked'].hidden = !state.pendingImport;
@@ -487,7 +496,6 @@ function renderBackend({
   els['api-options'].hidden = !isApi;
   els['local-only-option'].hidden = !isLocalEndpoint();
   els['api-base-url'].disabled = !isApi || state.importing;
-  els['backend-detail'].hidden = isApi && Boolean(state.health);
   const provider = agent?.providers?.[els['api-provider'].value];
   renderApiModels(isApi, provider, apiAgent);
   const models = isApi ? [] : agent?.models || [];
@@ -498,20 +506,20 @@ function renderBackend({
       .map((entry) => new Option(entry.label || entry.id, entry.id)),
   );
   if ([...els.model.options].some((option) => option.value === preferredModel)) els.model.value = preferredModel;
+  let detail = '';
   if (!state.health) {
-    els['backend-detail'].textContent = 'Connect the companion to discover installed agents and their models.';
-  } else if (isApi) {
-    els['backend-detail'].textContent = '';
-  } else if (!agent?.installed) {
-    els['backend-detail'].textContent =
-      `${agent?.label || els.agent.selectedOptions[0]?.textContent || 'The selected CLI'} is not installed. Install and sign in to it, then reconnect, or choose API key / local endpoint.`;
-  } else if (!agent.authenticated) {
-    els['backend-detail'].textContent = agent.message || 'Sign in to the selected CLI in your terminal, then reconnect.';
-  } else {
-    els['backend-detail'].textContent = ['codex', 'claude'].includes(agent.id)
-      ? getCliModelHint(agent)
-      : `${agent.label || 'Selected backend'} is ready.`;
+    detail = 'Connect the companion to discover installed agents and their models.';
+  } else if (!isApi) {
+    if (!agent?.installed) {
+      detail = `${agent?.label || els.agent.selectedOptions[0]?.textContent || 'The selected CLI'} is not installed. Install and sign in to it, then reconnect, or choose API key / local endpoint.`;
+    } else if (!agent.authenticated) {
+      detail = agent.message || 'Sign in to the selected CLI in your terminal, then reconnect.';
+    } else if (['codex', 'claude'].includes(agent.id)) {
+      detail = getCliModelHint(agent);
+    }
   }
+  els['backend-detail'].textContent = detail;
+  els['backend-detail'].hidden = !detail;
   renderEfforts();
   updateNotice();
   updateBackendStatusBadge();
@@ -575,9 +583,7 @@ async function applyArchiveDir({ reset = false } = {}) {
       : 'Archive updated · Ready to import a resume below';
     setArchiveStatus(summary, 'saved');
     void refreshMaster(serverUrl(), { changed: true }).catch(() => {});
-    els['connection-detail'].textContent = result.resumeConfigured
-      ? 'Your resume is configured. You can import a replacement below; existing files stay unchanged.'
-      : 'The companion and LaTeX are ready. Choose your own resume below to finish setup.';
+    setConnectionDetail('');
     return true;
   } catch (error) {
     setArchiveStatus(error.message, 'error');
@@ -634,11 +640,9 @@ async function connect() {
       els['archive-dir'].value = archiveDir;
     }
     refreshArchiveControls();
-    els['connection-detail'].textContent = state.ready
-      ? status.resumeConfigured
-        ? 'Your resume is configured. You can import a replacement below; existing files stay unchanged.'
-        : 'The companion and LaTeX are ready. Choose your own resume below to finish setup.'
-      : 'Run the companion setup to automatically prepare LaTeX, then reconnect.';
+    setConnectionDetail(state.ready
+      ? ''
+      : 'Run the companion setup to automatically prepare LaTeX, then reconnect.');
 
     const chosen = health.agents?.find((entry) => entry.id === els.agent.value);
     const mayPreselect = !backendChosen && !backendSelectionSaved && !state.settings.setupComplete;
@@ -668,9 +672,9 @@ async function connect() {
     els['manual-pairing'].hidden = error.code === 'COMPANION_UPDATE_REQUIRED';
     els['connection-status'].textContent = error.code === 'COMPANION_UPDATE_REQUIRED' ? 'Update companion' : 'Not connected';
     refreshArchiveControls();
-    els['connection-detail'].textContent = error.code === 'COMPANION_UPDATE_REQUIRED'
+    setConnectionDetail(error.code === 'COMPANION_UPDATE_REQUIRED'
       ? 'Run the setup command above, reload Paint It Black, then reconnect.'
-      : 'Run the companion setup, then reconnect. Keep this page open while setup finishes.';
+      : 'Run the companion setup, then reconnect. Keep this page open while setup finishes.');
     errorMessage(error.message);
     renderBackend({ preserveSaveStatus: true });
   } finally {
@@ -915,7 +919,7 @@ els['server-url'].addEventListener('input', () => {
   els['connection-status'].dataset.ready = 'false';
   setArchiveStatus('');
   refreshArchiveControls();
-  els['connection-detail'].textContent = 'Reconnect to check this companion address.';
+  setConnectionDetail('Reconnect to check this companion address.');
   renderBackend();
 });
 

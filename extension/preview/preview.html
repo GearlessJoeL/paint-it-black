@@ -93,16 +93,24 @@
   <main class="preview-main" id="preview-main">
     <section id="tex-pane" class="tex-pane" aria-labelledby="tex-title" hidden>
       <div class="tex-header">
-        <h2 id="tex-title">TeX source</h2>
+        <h2 id="tex-title">TeX</h2>
         <span id="tex-version" class="pill"></span>
-        <button type="button" id="btn-copy-tex" class="tb-btn" disabled>Copy TeX</button>
-        <label id="tex-template-field" class="tex-template" for="tex-template" hidden>
-          Template
-          <select id="tex-template" aria-describedby="tex-template-hint" disabled>
+        <button type="button" id="btn-copy-tex" class="tb-btn tb-btn-icon" aria-label="Copy TeX" title="Copy TeX" disabled>
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="7" y="7" width="9" height="10" rx="1.5"/>
+            <path d="M5 13H4.5A1.5 1.5 0 0 1 3 11.5v-7A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5V5"/>
+          </svg>
+        </button>
+        <div id="tex-template-field" class="tex-template" hidden>
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3.5" width="14" height="13" rx="1.5"/>
+            <path d="M3 8h14M8 8v8.5"/>
+          </svg>
+          <select id="tex-template" aria-label="Resume template" aria-describedby="tex-template-hint" title="Resume template" disabled>
             <option value="original">Original layout</option>
             <optgroup id="tex-rendercv-templates" label="RenderCV styles"></optgroup>
           </select>
-        </label>
+        </div>
         <span class="visually-hidden" id="tex-template-hint">Original layout keeps your wording and restores the draft’s own TeX formatting. Apply saves a new revision.</span>
       </div>
       <div class="tex-input-row" id="tex-input-row" hidden>
@@ -152,7 +160,7 @@
   <footer class="preview-footer">
     <details id="notes-details" class="notes-disclosure" hidden>
       <summary>
-        <span>Keywords &amp; summary of changes</span>
+        <span>Match &amp; changes</span>
         <span class="pill" id="notes-pill">Details</span>
       </summary>
       <div class="notes-body">

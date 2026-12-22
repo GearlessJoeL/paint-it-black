@@ -481,7 +481,9 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     version.textContent = versionLabel ? `v${versionLabel}${editable ? dirty ? ' · Unsaved' : '' : ' · Read only'}` : '';
     version.hidden = !version.textContent;
     copy.disabled = row.hidden;
-    copy.textContent = dirty && isStale() ? 'Copy edits' : 'Copy TeX';
+    const copyLabel = dirty && isStale() ? 'Copy edits' : 'Copy TeX';
+    copy.title = copyLabel;
+    copy.setAttribute('aria-label', copyLabel);
     experience.hidden = !source?.hasExperience || !editable;
     includeExperience.checked = dirty?.disableExperience === false;
     includeExperience.disabled = input.readOnly;

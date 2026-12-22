@@ -132,8 +132,7 @@ export function wireExperienceLibrary({
     sectionBullets.disabled = busy || !needsBullets;
     sectionHint.textContent = !adding() ? ''
       : !sectionList?.editable ? sectionList?.reason || OPEN_EDITABLE_DRAFT
-      : action ? 'Section changes apply to this draft.'
-      : !sectionList.sections.length ? 'This draft has no sections to replace or remove.' : '';
+      : !action && !sectionList.sections.length ? 'This draft has no sections to replace or remove.' : '';
     sectionHint.hidden = !sectionHint.textContent;
     const impact = [
       action === 'remove' && section ? `Removing “${section.title}” deletes the heading and all its contents.` : '',

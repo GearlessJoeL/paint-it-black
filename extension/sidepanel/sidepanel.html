@@ -56,9 +56,8 @@
     <div class="job-summary-row">
       <div class="job-identity">
         <p class="job-headline" id="job-headline" aria-live="polite">Checking the active tab…</p>
-        <p class="job-subline">
+        <p class="job-subline" id="job-subline" hidden>
           <span id="job-capture-source"></span>
-          <span class="jd-tag" id="jd-count-badge" hidden></span>
         </p>
       </div>
       <div class="job-mini-actions">
@@ -245,7 +244,7 @@
     <ul id="resumes-list" class="resumes-list" aria-label="Local resumes"></ul>
   </main>
 
-  <dialog id="job-access-dialog" class="modal-dialog" aria-labelledby="job-access-title" aria-describedby="job-access-description">
+  <dialog id="job-access-dialog" class="modal-dialog" aria-labelledby="job-access-title">
     <div class="dialog-header">
       <h2 id="job-access-title">Enable job capture for <bdi id="job-access-host"></bdi>?</h2>
       <button type="button" class="icon-btn" id="btn-close-job-access" aria-label="Close job capture options">
@@ -254,7 +253,6 @@
         </svg>
       </button>
     </div>
-    <p id="job-access-description">Automatically load job descriptions when this site is active, or load just this posting.</p>
     <p id="job-access-status" role="status"></p>
     <div class="job-access-actions">
       <button type="button" class="btn btn-primary" id="btn-allow-job-site">Allow this site</button>
@@ -326,8 +324,7 @@
       </div>
       <div class="field" id="experience-section-bullets-field" hidden>
         <label for="experience-section-bullets">Section bullets</label>
-        <textarea id="experience-section-bullets" rows="5" aria-describedby="experience-section-bullets-hint" required disabled></textarea>
-        <p id="experience-section-bullets-hint" class="field-hint">Enter one bullet per line.</p>
+        <textarea id="experience-section-bullets" rows="5" placeholder="One bullet per line" required disabled></textarea>
       </div>
       <p id="experience-section-impact" class="experience-item-text" role="status" hidden></p>
       <label class="experience-exact" id="experience-exact-field"><input type="checkbox" id="experience-exact"> Use my exact wording</label>
@@ -383,9 +380,7 @@
         <div class="field">
           <label for="local-api-base-url">Local model server URL</label>
           <input type="url" id="local-api-base-url" placeholder="http://127.0.0.1:11434/v1"
-            autocomplete="off" autocapitalize="none" spellcheck="false"
-            aria-describedby="local-api-url-hint" disabled>
-          <p id="local-api-url-hint" class="field-hint">Include the server port. Leave blank for Ollama on its default port.</p>
+            autocomplete="off" autocapitalize="none" spellcheck="false" disabled>
         </div>
         <div class="field">
           <label for="local-api-key">Local API key (optional)</label>
@@ -443,8 +438,8 @@
         <summary>Automatic job capture</summary>
         <div class="settings-disclosure-body">
           <p class="field-hint" id="ats-permission-status" role="status">Off by default. Use the toolbar button, highlighted text, or paste.</p>
-          <p class="field-hint">Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards.</p>
-          <button type="button" id="btn-ats-permission" class="btn btn-secondary btn-sm" disabled>Allow job boards</button>
+          <button type="button" id="btn-ats-permission" class="btn btn-secondary btn-sm"
+            title="Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards" disabled>Allow job boards</button>
           <p class="field-hint" id="custom-site-permission-status" role="status">Open an HTTPS careers site to allow it here.</p>
           <button type="button" id="btn-custom-site-permission" class="btn btn-secondary btn-sm"
             aria-describedby="custom-site-permission-status" disabled>Allow this site</button>
@@ -454,7 +449,7 @@
       <div class="folder-picker-row">
         <div class="folder-info">
           <span class="folder-label">Direct save folder</span>
-          <p class="folder-name" id="selected-folder-name">Not selected (uses Save As window)</p>
+          <p class="folder-name" id="selected-folder-name">Save As dialog</p>
         </div>
         <div class="folder-buttons">
           <button type="button" id="btn-pick-folder" class="btn btn-secondary btn-sm">Choose</button>

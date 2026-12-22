@@ -592,9 +592,13 @@
   .tex-template {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 5px;
     color: var(--text-secondary);
     font-size: 12px;
+  }
+
+  .tex-template svg {
+    flex-shrink: 0;
   }
 
   .tex-template select {

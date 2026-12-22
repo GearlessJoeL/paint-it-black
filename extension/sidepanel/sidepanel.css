@@ -248,18 +248,6 @@
     align-self: start;
   }
 
-  .jd-tag {
-    flex-shrink: 0;
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-muted);
-
-    &::before {
-      content: "·";
-      margin-inline-end: 6px;
-    }
-  }
-
   .job-mini-actions {
     display: flex;
     align-items: center;

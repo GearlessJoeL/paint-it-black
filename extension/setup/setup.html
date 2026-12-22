@@ -18,12 +18,11 @@
         <p class="eyebrow">PAINT IT BLACK</p>
       </div>
       <h1 id="page-title">Your resume, ready to tailor.</h1>
-      <p id="page-intro" class="intro">First-time setup takes a minute. Everything stays local except the AI backend you choose.</p>
+      <p id="page-intro" class="intro">Everything stays local except the AI backend you choose.</p>
     </header>
 
     <div class="setup-layout">
       <nav class="section-nav" aria-label="On this page">
-        <p class="section-nav-title">On this page</p>
         <ol>
           <li><a href="#companion-section">Companion</a></li>
           <li><a href="#backend-section">AI Backend</a></li>
@@ -53,7 +52,7 @@
           </div>
           <button id="retry" class="secondary" type="button">Reconnect</button>
         </div>
-        <p class="hint" id="connection-detail" role="status"></p>
+        <p class="hint" id="connection-detail" role="status" hidden></p>
         <details id="manual-pairing" hidden>
           <summary>Pair a manually started companion</summary>
           <p class="hint">Run <code>npm run pair</code> in the companion folder and enter the one-time code from your terminal.</p>
@@ -73,7 +72,6 @@
           <h2 id="backend-title">AI backend &amp; credentials</h2>
           <span id="backend-status" class="badge" role="status">Checking…</span>
         </div>
-        <p class="hint">Used to turn a PDF into editable LaTeX and tailor your resume later. A LaTeX import is compiled locally without AI conversion.</p>
         <div class="field">
           <label for="agent">AI backend</label>
           <select id="agent" aria-describedby="backend-disclosure">
@@ -84,7 +82,7 @@
           </select>
         </div>
         <p class="hint" id="backend-disclosure" role="status"></p>
-        <p class="hint" id="backend-detail"></p>
+        <p class="hint" id="backend-detail" hidden></p>
         <div id="api-options" hidden>
           <div class="field-grid">
             <div class="field">
@@ -110,7 +108,7 @@
           <div class="field">
             <label for="api-key">API key</label>
             <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Your provider API key" aria-describedby="api-key-hint">
-            <p class="hint" id="api-key-hint">Saved only in this Chrome profile. Never saved with your resume. Leave blank to use the companion's existing provider credentials.</p>
+            <p class="hint" id="api-key-hint">Stored only in this Chrome profile.</p>
           </div>
           <div class="field">
             <div class="model-field-heading">
@@ -147,19 +145,17 @@
           <h2 id="resume-title">Your resume</h2>
         </div>
         <p id="active-master" class="hint" hidden></p>
-        <p>Choose a text-based PDF or a self-contained LaTeX file, up to 8 MB. For a PDF, make sure all resume text is selectable. Run OCR on scanned pages before importing.</p>
         <div class="field">
-          <label class="file-label" for="resume-file">Resume file</label>
+          <label class="file-label" for="resume-file">Resume file (.pdf or .tex, max 8 MB)</label>
           <input id="resume-file" type="file" accept=".pdf,.tex,application/pdf,text/x-tex">
         </div>
         <details class="template-picker">
           <summary id="template-summary">
-            <span>Resume template <strong id="template-name">Original TeX or standard PDF</strong></span>
+            <span>Template <strong id="template-name">Original TeX or standard PDF</strong></span>
             <span id="template-count">RenderCV designs</span>
           </summary>
-          <fieldset id="resume-templates" aria-describedby="template-hint">
+          <fieldset id="resume-templates">
             <legend class="visually-hidden">Resume template</legend>
-            <p class="hint" id="template-hint">These RenderCV designs use local LaTeX. Custom commands in a TeX file may override some styles.</p>
             <label class="template-default">
               <input type="radio" name="resume-template" value="original" checked>
               <span><span id="base-template-label">Keep original template and layout for TeX</span>
@@ -181,13 +177,12 @@
               <button id="btn-browse-archive" class="secondary" type="button" disabled>Browse…</button>
               <button id="btn-reset-archive" class="secondary" type="button" hidden>Reset</button>
             </div>
-            <p id="archive-hint" class="hint">This folder stores your imports. To update your master, choose a file above and click Import my resume. You can leave this folder unchanged.</p>
+            <p id="archive-hint" class="hint">Local folder for imported resumes and drafts.</p>
             <p id="archive-status" class="hint" role="status"></p>
           </div>
         </details>
-        <p id="sharing-notice" class="notice">Choose a resume and backend to continue.</p>
-        <p class="hint">For tailoring, your chosen AI backend receives the job posting, editable resume text, and relevant qualifications. The companion keeps the contact header local and masks contact details it recognizes.</p>
-        <p class="hint">Your original stays unchanged. Each import gets a separate local folder. The fictional sample is never selected for you.</p>
+        <p id="sharing-notice" class="notice" hidden></p>
+        <p class="hint">Contacts stay local and masked. Your original file is never modified.</p>
         <button id="import" type="button" disabled>Import my resume</button>
         <p id="progress" class="progress" role="status" aria-live="polite"></p>
         <p id="error" class="error" role="alert" hidden></p>
@@ -234,9 +229,10 @@
           <span class="step">5</span>
           <h2 id="browser-title">Browser capture</h2>
         </div>
-        <p class="hint">Allow automatic capture on Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards.</p>
         <p class="hint" id="ats-permission-status" role="status">Off by default. Use the toolbar button, highlighted text, or paste.</p>
-        <button type="button" id="btn-ats-permission" class="secondary" aria-describedby="ats-permission-status" disabled>Allow job boards</button>
+        <button type="button" id="btn-ats-permission" class="secondary"
+          title="Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards"
+          aria-describedby="ats-permission-status" disabled>Allow job boards</button>
       </section>
 
       <footer class="save-bar">
