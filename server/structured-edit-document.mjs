@@ -49,6 +49,21 @@ function readGroup(source, start) {
 
 function roleHeadings(visible, section, occurrenceByIdentity) {
   const roles = [];
+  const add = (start, end, role) => {
+    if (!role) {
+      roles.push({ start, end, role: null, roleId: null });
+      return;
+    }
+    const identity = [plainLatexText(section.title), role.organization, role.title, role.dates].map(normalized);
+    const key = JSON.stringify(identity);
+    const occurrence = (occurrenceByIdentity.get(key) || 0) + 1;
+    occurrenceByIdentity.set(key, occurrence);
+    roles.push({ start, end, role, roleId: 'role-' + digest([...identity, occurrence]).slice(0, 24) });
+  };
+  for (const { start, end, args } of section.customRoles || []) {
+    const title = args.map(plainLatexText).filter(Boolean).join(' · ');
+    add(start, end, title ? { organization: '', title, dates: '' } : null);
+  }
   const headings = new RegExp(ROLE_HEADING.source, ROLE_HEADING.flags);
   headings.lastIndex = section.bodyStart;
   for (let match; (match = headings.exec(visible)) && match.index < section.bodyEnd;) {
@@ -66,19 +81,14 @@ function roleHeadings(visible, section, occurrenceByIdentity) {
     // An unrecognized heading still ends the previous role's scope.
     const position = match.index;
     if (args.length !== argCount || !args[0]) {
-      roles.push({ start: position, end, role: null, roleId: null });
+      add(position, end, null);
       continue;
     }
     headings.lastIndex = end;
     const [organization, dates = '', title = ''] = args;
-    const role = { organization, title, dates };
-    const identity = [plainLatexText(section.title), organization, title, dates].map(normalized);
-    const key = JSON.stringify(identity);
-    const occurrence = (occurrenceByIdentity.get(key) || 0) + 1;
-    occurrenceByIdentity.set(key, occurrence);
-    roles.push({ start: position, end, role, roleId: 'role-' + digest([...identity, occurrence]).slice(0, 24) });
+    add(position, end, { organization, title, dates });
   }
-  return roles;
+  return roles.sort((a, b) => a.start - b.start);
 }
 
 function roleAt(roles, offset) {
@@ -93,12 +103,12 @@ function roleForBullet(visible, roles, containers, bullets, slot) {
   if (!heading?.roleId) return null;
   if (container) return visible.slice(heading.end, boundary).trim() ? null : heading;
 
-  // Some templates use only consecutive \resumeItem calls for a role.
+  // Some templates use only consecutive standalone bullet calls for a role.
   let previousEnd = heading.end;
   for (const bullet of bullets) {
     if (bullet.itemStart < heading.end) continue;
     if (bullet.itemStart > slot.itemStart) break;
-    if (!visible.startsWith('\\resumeItem', bullet.itemStart) || visible.slice(previousEnd, bullet.itemStart).trim()) return null;
+    if ((!bullet.customBullet && !visible.startsWith('\\resumeItem', bullet.itemStart)) || visible.slice(previousEnd, bullet.itemStart).trim()) return null;
     previousEnd = bullet.itemEnd;
   }
   return heading;

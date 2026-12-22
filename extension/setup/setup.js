@@ -10,6 +10,7 @@ import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
 import { encodeResumeUpload, resumeUploadFormat } from '../resume-upload.js';
+import { createOriginalPdfLinks, createTemplatePicker, requestImportPreview } from './template-picker.js';
 import { describeBackendRoute, inferencePolicyFor, modelEndpointOrigin } from '../shared/backend-route.js';
 import { wireJobBoardPermission } from '../shared/job-permissions.js';
 import { companionFetch, pairCompanion, pairCompanionWithCode } from '../companion-client.js';
@@ -26,12 +27,26 @@ const ids = [
   'api-model-back', 'api-model-hint', 'api-key', 'api-key-hint', 'api-base-url',
   'api-base-url-label', 'api-base-url-hint', 'refresh-local-models', 'effort',
   'test-agent-connection', 'agent-connection-status', 'resume-file', 'sharing-notice',
+  'resume-templates', 'template-name', 'template-locked',
   'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder',
-  'success-title', 'activate-import', 'discard-import', 'resume-folder-hint',
+  'success-title', 'import-capabilities', 'activate-import', 'discard-import', 'resume-folder-hint',
   'done', 'setup-form', 'auto-save-as', 'setting-fast-mode', 'save-settings', 'save-status',
   'btn-ats-permission', 'ats-permission-status',
 ];
 const els = Object.fromEntries(ids.map((id) => [id, $(id)]));
+const templatePicker = createTemplatePicker({
+  fieldset: els['resume-templates'],
+  grid: $('template-grid'),
+  name: els['template-name'],
+  count: $('template-count'),
+  baseLabel: $('base-template-label'),
+  baseHint: $('base-template-hint'),
+});
+const originalPdf = createOriginalPdfLinks({
+  container: $('original-pdf'),
+  view: $('view-original-pdf'),
+  save: $('save-original-pdf'),
+});
 const apiModelPicker = createApiModelPicker({
   select: els['api-model-select'],
   input: els['api-model'],
@@ -443,10 +458,19 @@ function updateNotice() {
   const credentialHint = selection.agentId === 'api' && configuredOrigin && !selection.apiBaseUrl && selection.apiKey
     ? ' Enter the endpoint URL to use your API key with this address.' : '';
   els['backend-disclosure'].textContent = `${route.detail}${credentialHint} Tailoring can send job text, relevant resume evidence, and your message.`;
-  els['sharing-notice'].textContent = file?.name.toLowerCase().endsWith('.tex')
-    ? 'Your LaTeX file will be compiled locally. This import does not send it to an AI backend.'
+  const format = file && resumeUploadFormat(file);
+  templatePicker.setFormat(format);
+  const pdfNotice = selection.agentId === 'api' && selection.apiProvider === 'local'
+    ? 'The Companion first checks whether it can format the PDF directly. If needed, it sends the masked text to your selected model server.'
     : 'PDF conversion uses your selected AI backend. Review the editable result before using it. Provider usage charges may apply.';
-  els.import.disabled = !state.ready || !file || state.importing || Boolean(state.pendingImport);
+  els['sharing-notice'].textContent = file && !format
+    ? 'Choose a PDF or LaTeX (.tex) resume up to 8 MB.'
+    : format === 'tex'
+      ? 'Your LaTeX file will be compiled locally. This import does not send it to an AI backend.'
+      : pdfNotice;
+  els.import.disabled = !state.ready || !format || state.importing || Boolean(state.pendingImport);
+  els['resume-file'].disabled = els['resume-templates'].disabled = state.importing || Boolean(state.pendingImport);
+  els['template-locked'].hidden = !state.pendingImport;
 }
 
 function renderBackend({
@@ -717,9 +741,10 @@ async function saveUnifiedSettings(event) {
 }
 
 async function importResume() {
-  if (state.importing || !state.ready) return;
+  if (state.importing || state.pendingImport || !state.ready) return;
   const file = els['resume-file'].files[0];
   if (!file) return;
+  const template = templatePicker.selected();
   errorMessage();
   const format = resumeUploadFormat(file);
   if (!format) {
@@ -734,35 +759,45 @@ async function importResume() {
   }
   for (const control of els['setup-form'].elements) control.disabled = true;
   els['success'].hidden = true;
+  originalPdf.clear();
   els.progress.textContent =
     format === 'pdf'
-      ? 'Reading your PDF, converting it with the selected backend, and checking the one-page result… This can take a few minutes.'
+      ? 'Reading your PDF and checking the converted page… This can take a few minutes.'
       : 'Preparing any required LaTeX packages and rendering your resume…';
   try {
     const validatedUrl = serverUrl();
     const choices = { ...readBackendChoices(), serverUrl: validatedUrl };
     const model = choices.agentId === 'api' ? choices.customModel : choices.model;
-    const result = await request('/api/setup/resume', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        filename: file.name,
-        format,
-        contentBase64: await encodeResumeUpload(file),
-        review: true,
-        ...choices,
-        model,
-        inferencePolicy: inferencePolicyFor(choices),
-      }),
-      signal: AbortSignal.timeout(12 * 60_000),
-    });
-    if (!result.reviewId) throw new Error('The Companion did not return an import preview.');
-    state.pendingImport = { reviewId: result.reviewId, choices, filename: result.filename || file.name };
+    // Snapshot the exact upload once, even if the source file changes on disk.
+    const pdf = format === 'pdf' ? new Blob([await file.arrayBuffer()], { type: 'application/pdf' }) : null;
+    const result = await requestImportPreview(request, validatedUrl, {
+      filename: file.name,
+      format,
+      contentBase64: await encodeResumeUpload(pdf || file),
+      ...choices,
+      model,
+      inferencePolicy: inferencePolicyFor(choices),
+    }, template);
+    const manualOnly = result.canTailor === false;
+    const layoutName = els['template-name'].textContent;
+    state.pendingImport = { reviewId: result.reviewId, choices, filename: result.filename || file.name, manualOnly, template, layoutName };
     els.progress.textContent = '';
     els['success-title'].textContent = 'Review your import';
+    const capabilities = els['import-capabilities'];
+    capabilities.hidden = typeof result.canTailor !== 'boolean';
+    capabilities.classList.toggle('warning', manualOnly);
+    capabilities.textContent = manualOnly
+      ? 'This template has no recognized fields for automatic tailoring. To enable Generate Resume, import a text-based PDF or use standard LaTeX sections and bullets.'
+      : result.editableBullets
+        ? `${result.editableBullets} editable ${result.editableBullets === 1 ? 'bullet' : 'bullets'} found. Check the preview for missing content before saving.`
+        : 'Only summary or skills fields are available for tailoring. No editable bullets were found.';
     els['success-detail'].textContent = `${state.pendingImport.filename} · ${result.pages} ${result.pages === 1 ? 'page' : 'pages'}`;
+    els['success-detail'].textContent += ` · ${layoutName}`;
+    if (result.localLayout) els['success-detail'].textContent += ' · Formatted locally without AI';
+    els['review-pdf'].textContent = pdf ? 'Review editable conversion' : 'Review imported PDF';
     els['review-pdf'].href = pdfTabUrl({ serverUrl: validatedUrl,
       resource: `/api/setup/resume/pdf?review=${encodeURIComponent(result.reviewId)}`, filename: 'imported-resume.pdf' });
+    if (pdf) originalPdf.show(pdf);
     els['activate-import'].hidden = els['discard-import'].hidden = false;
     els['resume-folder-hint'].hidden = els.done.hidden = true;
     els['resume-folder'].textContent = '';
@@ -790,6 +825,10 @@ async function importResume() {
 async function finishImport(activate) {
   const pending = state.pendingImport;
   if (!pending || state.importing) return;
+  if (activate && pending.template?.id !== templatePicker.selected()?.id) {
+    errorMessage('The template changed. Discard this import and review the new template.');
+    return;
+  }
   state.importing = true;
   els['activate-import'].disabled = els['discard-import'].disabled = true;
   errorMessage();
@@ -800,12 +839,16 @@ async function finishImport(activate) {
     state.pendingImport = null;
     if (!activate) {
       els.success.hidden = true;
+      originalPdf.clear();
+      $('template-summary').focus();
       return;
     }
     state.settings = await saveSettings({ ...pending.choices, setupComplete: true });
     applyPageHeading();
-    els['success-title'].textContent = 'Resume ready';
-    els['success-detail'].textContent = `${pending.filename} is ready to tailor.`;
+    els['success-title'].textContent = pending.manualOnly ? 'Resume imported' : 'Resume ready';
+    els['success-detail'].textContent = pending.manualOnly
+      ? `${pending.filename} was saved as your master.` : `${pending.filename} is ready to tailor.`;
+    els['success-detail'].textContent += ` Template · ${pending.layoutName}`;
     els['review-pdf'].href = pdfTabUrl({ serverUrl: pending.choices.serverUrl, resource: '/api/setup/resume/pdf', filename: 'imported-resume.pdf' });
     els['resume-folder'].textContent = result.resumeRepoDir;
     els['activate-import'].hidden = els['discard-import'].hidden = true;
@@ -964,7 +1007,16 @@ els['local-only-inference'].addEventListener('change', () => {
   void refreshLocalModelList();
 });
 els['test-agent-connection'].addEventListener('click', runAgentConnectionTest);
-els['resume-file'].addEventListener('change', updateNotice);
+for (const id of ['resume-file', 'resume-templates']) {
+  els[id].addEventListener('change', () => {
+    errorMessage();
+    if (!state.pendingImport) {
+      els.success.hidden = true;
+      originalPdf.clear();
+    }
+    updateNotice();
+  });
+}
 els.import.addEventListener('click', importResume);
 els['activate-import'].addEventListener('click', () => { void finishImport(true); });
 els['discard-import'].addEventListener('click', () => { void finishImport(false); });

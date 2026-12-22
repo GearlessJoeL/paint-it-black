@@ -538,8 +538,37 @@
     margin: 0;
   }
 
+  .tex-header {
+    container-type: inline-size;
+  }
+
   #btn-copy-tex {
     margin-inline-start: auto;
+  }
+
+  .tex-template {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  .tex-template select {
+    min-inline-size: 0;
+    min-block-size: 30px;
+    padding: 4px 7px;
+    border: 1px solid var(--border-input);
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  @container (max-width: 460px) {
+    .tex-template { inline-size: 100%; }
+    .tex-template select { flex: 1; }
   }
 
   .tex-input-row {
@@ -787,7 +816,8 @@
     font-size: 12px;
   }
 
-  .tex-pane .tb-btn:disabled {
+  .tex-pane .tb-btn:disabled,
+  .tex-template select:disabled {
     opacity: 0.55;
     cursor: default;
   }

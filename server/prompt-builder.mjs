@@ -1,4 +1,5 @@
-import { extractLatexSlots, extractLockedQualifications } from './latex-slots.mjs';
+import { stripLatexComments } from './latex-comments.mjs';
+import { extractLatexSlots, extractLockedQualifications, resumeSections } from './latex-slots.mjs';
 import { overviewRequestTitle, resumeRequestClauses } from './resume-edits.mjs';
 import { createResumePrivacy, isReferenceSectionTitle } from './resume-privacy.mjs';
 
@@ -392,6 +393,33 @@ const GENERATION_RULES = [
 function lockedQualificationsContext(masterLatex, privacy) {
   const qualifications = extractLockedQualifications(privacy.projectLatex(masterLatex));
   return qualifications ? '\n=== LOCKED QUALIFICATIONS (evidence only; do not rewrite) ===\n' + qualifications : '';
+}
+
+// Structured generation omits education from its editable context. Share only
+// standalone degree labels whose entire field also appears in the posting.
+const DEGREE_LABEL = /^(?:[BM]\.?(?:A|S|Sc|Eng)\.?|Ph\.?D\.?|(?:Master|Bachelor) of (?:Arts|Science|Engineering)|Doctor of Philosophy)(?:, *| in )(\p{L}+(?:[ -]\p{L}+){0,5})$/iu;
+
+export function buildDegreeMatchPrompt(tex, jobDescription, privacy) {
+  if (!/\b(?:degrees?|(?:master|bachelor)(?:['’]?s| of)|doctorate|ph\.?d|[bm]\.?(?:a|s|sc|eng)\.? in)\b/i.test(jobDescription)) return '';
+  const posting = ' ' + jobDescription.toLowerCase().replace(/[^\p{L}-]+/gu, ' ') + ' ';
+  const visible = stripLatexComments(privacy.projectLatex(tex), { maskLiterals: true });
+  const labels = new Set();
+  for (const { title, bodyStart, bodyEnd } of resumeSections(visible, visible)) {
+    if (!/^(?:education|training|education (?:and|\\&) training|academic background)$/i.test(title)) continue;
+    const body = visible.slice(bodyStart, bodyEnd);
+    // Avoid presenting an unfinished course of study as an earned degree when
+    // its status is on a separate line and cannot be linked to a specific entry.
+    if (/\b(?:expected|anticipated|pending|ongoing|candidate|in progress|incomplete|pursuing)\b/i.test(body)) continue;
+    for (const line of body.split(/\n|\\par\b|\\\\/)) {
+      const label = line.trim().replace(/^\\(?:textbf|textit|emph)\{([^{}]+)\}$/, '$1');
+      if (label.length > 100) continue;
+      const field = DEGREE_LABEL.exec(label)?.[1];
+      if (!field || /\b(?:college|university|school|institute|academy)\b/i.test(field)) continue;
+      if (posting.includes(' ' + field.toLowerCase() + ' ')) labels.add(label);
+    }
+  }
+  return labels.size ? 'Read-only degree evidence for matchedKeywords and missingKeywords only. Count supported levels and fields as matches. Do not use these labels for edits or infer graduation dates.\n' +
+    JSON.stringify([...labels].slice(0, 4)) : '';
 }
 
 const PRIVATE_MARKER_RULE = '- Private markers represent details kept locally. Preserve markers in the supplied structure and do not add them to new content or summaries.';

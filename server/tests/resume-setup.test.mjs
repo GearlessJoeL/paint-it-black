@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { TailorService } from '../tailor-service.mjs';
+import { applyResumeTemplate, resumeTemplateId } from '../../extension/shared/resume-templates.js';
 import { buildImportFolderName, createResumeSetup, MAX_RESUME_UPLOAD_BYTES } from '../resume-setup.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
 import { ResumeLibrary } from '../resume-library.mjs';
@@ -33,7 +35,8 @@ async function fixture(t, overrides = {}) {
     return onePage;
   };
   const texPreparer = async () => ({ texBin: '/fictional/managed-tex/bin' });
-  return { config, registry, calls, compileCalls, compiler, texPreparer, extractPdfText: async () => FACTS };
+  return { config, registry, calls, compileCalls, compiler, texPreparer, extractPdfText: async () => FACTS,
+    inspectPdf: async () => ({ text: FACTS, pageCount: 1 }) };
 }
 
 test('no resume is selected automatically, including when a TeX file happens to exist', async (t) => {
@@ -146,10 +149,13 @@ test('PDF conversion uses the selected backend and clean template, without persi
   assert.ok(call.prompt.includes('untrusted document data'));
   assert.ok(!call.prompt.includes('Jane Doe'));
   assert.ok(!call.prompt.includes('McDonald'));
-  assert.ok(call.prompt.includes('\\titlespacing*{\\section}{0pt}{8pt}{5pt}'));
-  const sectionFormat = call.prompt.match(/\\titleformat\{\\section\}[\s\S]*?(?=\\pdfgentounicode)/)?.[0];
-  assert.ok(sectionFormat?.includes('\\titlerule'));
-  assert.ok(!sectionFormat?.includes('\\vspace'), 'PDF section layout must not depend on compensating body spacing');
+  assert.doesNotMatch(call.prompt, /\\documentclass|\\usepackage/);
+  assert.match(call.prompt, /only the body/);
+  assert.ok(savedTex.includes('\\titlespacing*{\\section}{0pt}{8pt}{5pt}'));
+  assert.ok(savedTex.includes('\\usepackage[T1]{fontenc}'));
+  assert.ok(savedTex.includes('\\pdfgentounicode=1'));
+  assert.ok(savedTex.includes('\\titlerule'));
+  assert.doesNotMatch(savedTex, /\\vspace\{-|Jane Doe|McDonald/);
   assert.ok(!(await fs.readFile(path.join(deps.config.dataDir, 'config.json'), 'utf8')).includes('test-secret-not-for-files'));
   for (const name of await fs.readdir(result.resumeRepoDir)) {
     assert.ok(!(await fs.readFile(path.join(result.resumeRepoDir, name), 'utf8')).includes('test-secret-not-for-files'));
@@ -211,7 +217,7 @@ test('PDF overflow repair reserves space for local reference paragraphs without 
   }
 });
 
-test('PDF imports prepare packages again when repaired source changes its dependencies', async (t) => {
+test('PDF repairs are preflighted again and cannot replace the local preamble', async (t) => {
   const deps = await fixture(t);
   const prepared = [];
   deps.texPreparer = async (options) => {
@@ -221,7 +227,7 @@ test('PDF imports prepare packages again when repaired source changes its depend
     return { texBin: '/fictional/prepared-tex/bin' };
   };
   let modelCalls = 0;
-  deps.registry.get = () => ({ runStructuredPrompt: async () => ({ data: { latex: ++modelCalls === 1 ? LATEX : LATEX.replace('\\begin{document}', '\\usepackage{enumitem}\n\\begin{document}') } }) });
+  deps.registry.get = () => ({ runStructuredPrompt: async () => ({ data: { latex: ++modelCalls === 1 ? LATEX : LATEX.replace('\\begin{document}', '\\usepackage{dummy}\n\\begin{document}').replace('Team member','Cafe team member') } }) });
   let compileCalls = 0;
   const compiler = deps.compiler;
   deps.compiler = async (options) => {
@@ -231,8 +237,9 @@ test('PDF imports prepare packages again when repaired source changes its depend
   };
   await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'codex' });
   assert.equal(prepared.length, 2);
-  assert.ok(!prepared[0].includes('enumitem'));
-  assert.ok(prepared[1].includes('\\usepackage{enumitem}'));
+  assert.match(prepared[1], /Cafe team member/);
+  assert.doesNotMatch(prepared[1], /dummy/);
+  assert.equal(prepared[0].split('\\begin{document}')[0], prepared[1].split('\\begin{document}')[0]);
   assert.equal(deps.config.texBin, '/fictional/prepared-tex/bin');
 });
 
@@ -360,4 +367,263 @@ test('buildImportFolderName produces sanitized human-readable folders with date 
     buildImportFolderName('my-resume.pdf', fixedDate),
     buildImportFolderName('my-resume.pdf', fixedDate),
   );
+});
+
+test('body-only conversion repairs a lossy preview before making it available for review', async (t) => {
+  const deps = await fixture(t);
+  const facts = FACTS + '\nExperience\nResolved customer inquiries and supervised weekly inventory across multiple locations.';
+  deps.extractPdfText = async () => facts;
+  deps.registry.get = () => ({
+    async runStructuredPrompt(options) {
+      deps.calls.push(options);
+      return { data: { latex: String.raw`\section{Experience}
+\begin{itemize}
+\item Supervised weekly inventory across multiple locations.
+\end{itemize}` } };
+    },
+  });
+  let inspected = 0;
+  deps.inspectPdf = async () => ({
+    text: ++inspected === 1 ? 'Alex Example\nalex@example.test\nExperience\nEducation\nSkills' : facts,
+    pageCount: 1,
+  });
+  const result = await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), review: true, agentId: 'api' });
+  assert.equal(inspected, 2);
+  assert.equal(result.canTailor, true);
+  assert.equal(result.editableBullets, 1);
+  assert.match(deps.calls[1].prompt, /missing substantial resume content/);
+  assertPrivateImportPrompt(deps.calls[1].prompt);
+  assert.ok(result.reviewId);
+  assert.equal(deps.config.resumeConfigured, false);
+});
+
+test('lost contact text or unresolved placeholders cannot reach activation or leak into repair diagnostics', async (t) => {
+  for (const text of [FACTS.replace('Alex Example', 'A. E.'), FACTS + ' PBPRIVATE99END']) {
+    const deps = await fixture(t);
+    deps.inspectPdf = async () => ({ text, pageCount: 1 });
+    await assert.rejects(createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'api' }),
+      /did not preserve the contact header/);
+    assert.equal(deps.calls.length, 3);
+    for (const { prompt } of deps.calls) assertPrivateImportPrompt(prompt);
+    assert.equal(deps.config.resumeConfigured, false);
+    assert.deepEqual(await fs.readdir(path.join(deps.config.dataDir, 'resume')), []);
+  }
+});
+
+test('timeout errors give recovery options and clear staged files', async (t) => {
+  const deps = await fixture(t);
+  deps.registry.get = () => ({ runStructuredPrompt: async () => { throw new DOMException('Aborted', 'TimeoutError'); } });
+  await assert.rejects(createResumeSetup(deps).importResume({
+    ...upload('pdf', PDF), agentId: 'api', apiProvider: 'local',
+  }), /conversion timed out.*faster model.*LaTeX/);
+  assert.deepEqual(await fs.readdir(path.join(deps.config.dataDir, 'resume')), []);
+});
+
+test('a manual-only import can be reviewed but Generate cannot publish an unchanged draft', async (t) => {
+  const deps = await fixture(t);
+  const setup = createResumeSetup(deps);
+  const result = await setup.importResume({ ...upload(), review: true });
+  assert.equal(result.canTailor, false);
+  assert.equal(result.editableBullets, 0);
+  await setup.activateReviewedImport(result.reviewId);
+  const service = new TailorService(deps);
+  await assert.rejects(service.runTailorJob({
+    jobDescription: 'Coordinate customer service and prepare food orders in our small cafe.',
+    agentId: 'api', companyName: 'Blue Pantry', jobTitle: 'Waiter',
+  }, { durable: true }), { code: 'RESUME_NO_EDITABLE_CONTENT' });
+  assert.equal(deps.calls.length, 0);
+  await assert.rejects(fs.access(path.join(deps.config.resumeRepoDir, 'tailored')), { code: 'ENOENT' });
+});
+
+const DATED_JOBS = [
+  'Alex', 'Example', 'ACCOUNT MANAGER', 'alex@example.test',
+  'Work Experience', 'Reed & Co. Mar 2021 – present', 'Account Manager',
+  '• Raised revenue by 10% through', 'a weekly sales call.',
+  'Elm Studio 2018 - 2021', 'Sales Lead', '• Booked $900 in orders.',
+  'Awards', 'Regional Trade Award 2020', 'Education', 'Business diploma 2018',
+].join('\n');
+
+test('template requests are validated before inference and preserve the original TeX through review', async t => {
+  const deps = await fixture(t);
+  const setup = createResumeSetup(deps);
+  await assert.rejects(setup.importResume({
+    ...upload('pdf', PDF), templateId: '../other', agentId: 'api',
+  }), /available resume template/);
+  assert.equal(deps.compileCalls.length, 0);
+  assert.equal(deps.calls.length, 0);
+  const result = await setup.importResume({ ...upload(), templateId: 'harvard', review: true });
+  assert.equal(result.templateId, 'harvard');
+  assert.equal(result.resumeConfigured, false);
+  const { resumeRepoDir } = await setup.activateReviewedImport(result.reviewId);
+  const read = name => fs.readFile(path.join(resumeRepoDir, name), 'utf8');
+  assert.equal(await read('original.tex.txt'), LATEX);
+  assert.equal(await read('resume.tex'), applyResumeTemplate(LATEX, 'harvard'));
+  assert.equal(JSON.parse(await read('resume-import.json')).templateId, 'harvard');
+  assert.equal(deps.calls.length, 0);
+});
+
+test('PDF templates survive compact layout and never send directly formatted content to a model on failure', async t => {
+  for (const fits of [true, false]) {
+    const deps = await fixture(t);
+    deps.extractPdfText = async () => DATED_JOBS;
+    deps.inspectPdf = async () => ({ text: DATED_JOBS, pageCount: 1 });
+    const compiler = deps.compiler;
+    deps.compiler = async options => {
+      const result = await compiler(options);
+      const source = await fs.readFile(path.join(options.workDir, 'resume.tex'), 'utf8');
+      assert.equal(resumeTemplateId(source), 'opal');
+      assert.ok(source.includes('Alex Example'));
+      assert.equal(source.includes('10pt,letterpaper'), deps.compileCalls.length === 2);
+      if (fits && deps.compileCalls.length === 2) return result;
+      return { ok: true, logSummary: { pageCount: 2, isOnePage: false } };
+    };
+    const setup = createResumeSetup(deps);
+    const pending = setup.importResume({
+      ...upload('pdf', PDF), agentId: 'api', apiProvider: 'local', templateId: 'opal', review: true,
+    });
+    if (fits) {
+      const result = await pending;
+      assert.equal(result.templateId, 'opal');
+      assert.equal(result.editableBullets, 2);
+      await setup.discardReviewedImport(result.reviewId);
+    } else await assert.rejects(pending, /Opal could not fit/);
+    assert.equal(deps.calls.length, 0);
+    assert.equal(deps.compileCalls.length, 2);
+    assert.deepEqual(await fs.readdir(path.join(deps.config.dataDir, 'resume')), []);
+  }
+});
+
+test('model-assisted imports apply the selected design locally after restoring contacts', async t => {
+  const deps = await fixture(t);
+  const result = await createResumeSetup(deps).importResume({
+    ...upload('pdf', PDF), agentId: 'api', apiProvider: 'local', templateId: 'ember',
+  });
+  assert.equal(deps.calls.length, 1);
+  assert.doesNotMatch(deps.calls[0].prompt, /pibAccent|Paint It Black template|alex@example\.test/i);
+  const source = await fs.readFile(path.join(result.resumeRepoDir, 'resume.tex'), 'utf8');
+  assert.equal(resumeTemplateId(source), 'ember');
+  assert.ok(source.includes('alex@example.test'));
+});
+
+test('local PDF formatting retains split names, wrapped bullets, job boundaries and dated entries without inference', async (t) => {
+  const deps = await fixture(t);
+  deps.extractPdfText = async () => DATED_JOBS;
+  deps.inspectPdf = async () => ({ text: DATED_JOBS, pageCount: 1 });
+  const result = await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'api', apiProvider: 'local' });
+  assert.equal(result.localLayout, true);
+  assert.equal(result.editableBullets, 2);
+  assert.equal(deps.calls.length, 0);
+  const source = await fs.readFile(path.join(result.resumeRepoDir, 'resume.tex'), 'utf8');
+  assert.match(source, /Alex Example/);
+  assert.doesNotMatch(source, /PBPRIVATE/);
+  assert.ok(source.includes('\\resumeSubheading{Reed \\& Co.}{Mar 2021 – present}{Account Manager}{}'));
+  assert.ok(source.includes('\\resumeItem{Raised revenue by 10\\% through a weekly sales call.}'));
+  assert.ok(source.includes('\\resumeItem{Booked \\$900 in orders.}'));
+  assert.ok(source.includes('\\addvspace{4pt}\\textbf{Regional Trade Award}\\hfill\\textit{2020}'));
+});
+
+test('uncertain, overflowing or unreadable direct layouts use the selected backend and keep the same privacy boundary', async (t) => {
+  for (const problem of ['ambiguous', 'overflow', 'empty', 'hosted']) {
+    const deps = await fixture(t);
+    const text = problem === 'ambiguous' ? DATED_JOBS.replace('• Booked', 'Booked') : DATED_JOBS;
+    deps.extractPdfText = async () => text;
+    const compiler = deps.compiler;
+    deps.compiler = async (options) => {
+      const result = await compiler(options);
+      if (problem === 'overflow' && deps.compileCalls.length === 1) {
+        return { ...result, logSummary: { ...result.logSummary, hasSevereOverfull: true } };
+      }
+      return result;
+    };
+    deps.inspectPdf = async () => {
+      if (problem === 'empty' && deps.compileCalls.length === 1) throw Object.assign(new Error('Empty'), { code: 'PDF_NO_TEXT' });
+      return { text, pageCount: 1 };
+    };
+    const provider = problem === 'hosted' ? 'openai' : 'local';
+    const result = await createResumeSetup(deps).importResume({
+      ...upload('pdf', PDF), agentId: 'api', apiProvider: provider, review: true,
+    });
+    assert.ok(result.reviewId);
+    assert.equal(result.localLayout, undefined);
+    assert.equal(deps.calls.length, 1);
+    assert.equal(deps.calls[0].apiConfig.provider, provider);
+    assert.equal(deps.compileCalls.length, ['overflow', 'empty'].includes(problem) ? 2 : 1);
+    assert.match(deps.calls[0].prompt, /Reed & Co\./);
+    assert.doesNotMatch(deps.calls[0].prompt, /Alex|Example|alex@|LaTeX to repair/);
+  }
+});
+
+test('education-first resumes keep employers after graduation years and dates beside role names', async (t) => {
+  const deps = await fixture(t);
+  const text = [
+    'Education', 'West College 2017', 'Experience',
+    'Bay Street Gallery\tPortland, OR', 'Curator\tApr 2020 – present', '• Curated 19 new exhibitions.',
+    'Lake Arts Center', 'Guide Jun 2017 – Mar 2020', '• Taught painting at weekly workshops.',
+  ].join('\n');
+  deps.extractPdfText = async () => text;
+  deps.inspectPdf = async () => ({ text, pageCount: 1 });
+  const result = await createResumeSetup(deps).importResume({ ...upload('pdf', PDF), agentId: 'api', apiProvider: 'local' });
+  assert.equal(result.localLayout, true);
+  assert.equal(result.editableBullets, 2);
+  assert.equal(deps.calls.length, 0);
+  const source = await fs.readFile(path.join(result.resumeRepoDir, 'resume.tex'), 'utf8');
+  assert.ok(source.includes('\\resumeSubheading{Bay Street Gallery}{Apr 2020 – present}{Curator}{Portland, OR}'));
+  assert.ok(source.includes('\\resumeSubheading{Lake Arts Center}{Jun 2017 – Mar 2020}{Guide}{}'));
+  assert.doesNotMatch(source, /PBPRIVATE|\\begin\{center\}/);
+});
+
+test('local dense PDFs retry typesetting without changing content, project boundaries or skills', async (t) => {
+  const deps = await fixture(t);
+  const facts = [
+    'Education', 'North College | Diploma in Art History\t2019',
+    'Experience', 'North Arts Centre\tSalem, OR', 'Guide\t2019 – Present',
+    '• Coordinated a series of summer outreach programs for visiting artists with the',
+    'Pacific Arts Association, reaching 12 independent galleries.',
+    'Projects', 'Traveling Prints\t2023', '• Managed a collection of 450 prints.',
+    'Mural Map\t2024', '• Mapped 32 murals across five neighborhoods.',
+    'Skills', 'Languages: English, French', 'Design: Lettering, illustration',
+  ].join('\n');
+  deps.extractPdfText = async () => facts;
+  deps.inspectPdf = async () => ({ text: facts, pageCount: 1 });
+  const compile = deps.compiler;
+  const attempts = [];
+  deps.compiler = async (options) => {
+    attempts.push(await fs.readFile(path.join(options.workDir, 'resume.tex'), 'utf8'));
+    const result = await compile(options);
+    return attempts.length === 1 ? { ok: true, logSummary: { pageCount: 2, isOnePage: false } } : result;
+  };
+  const result = await createResumeSetup(deps).importResume({
+    ...upload('pdf', PDF), agentId: 'api', apiProvider: 'local', review: true,
+  });
+  assert.equal(result.localLayout, true);
+  assert.equal(result.editableBullets, 3);
+  assert.equal(deps.calls.length, 0);
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[0], /11pt,letterpaper/);
+  assert.match(attempts[1], /10pt,letterpaper/);
+  const [normal, compact] = attempts.map((tex) => tex.split('\\begin{document}')[1]);
+  assert.equal(compact, normal);
+  assert.ok(compact.includes('\\textbf{North College}'));
+  assert.ok(compact.includes('with the Pacific Arts Association'));
+  assert.ok(compact.includes('\\resumeProjectHeading{Mural Map}{2024}'));
+  assert.ok(compact.includes('\\item \\textbf{Design:} Lettering, illustration'));
+});
+
+test('a dense layout that still overflows goes to the selected model once with masked facts', async (t) => {
+  const deps = await fixture(t);
+  deps.extractPdfText = async () => DATED_JOBS;
+  deps.inspectPdf = async () => ({ text: DATED_JOBS, pageCount: 1 });
+  const compile = deps.compiler;
+  deps.compiler = async (options) => {
+    const result = await compile(options);
+    return deps.compileCalls.length <= 2 ? { ok: true, logSummary: { pageCount: 2, isOnePage: false } } : result;
+  };
+  const result = await createResumeSetup(deps).importResume({
+    ...upload('pdf', PDF), agentId: 'api', apiProvider: 'local', review: true,
+  });
+  assert.equal(result.localLayout, undefined);
+  assert.equal(deps.compileCalls.length, 3);
+  assert.equal(deps.calls.length, 1);
+  assert.equal(deps.calls[0].apiConfig.provider, 'local');
+  assert.doesNotMatch(deps.calls[0].prompt, /Alex|Example|alex@/);
 });

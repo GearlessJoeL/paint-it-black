@@ -57,13 +57,13 @@ const els = {
 
 const tex = createTexEditor({
   onViewChange({ redraw = true } = {}) {
-    updateToolbarEnabled();
     updatePageBadge();
     if (redraw) renderPdf();
   },
   onLayoutChange: syncWindowWidthForTexLayout,
   onCommit: (session, result) => publishSavedRevision(session, result, 'saveTex'),
   onRefresh: refreshArchive,
+  onDiscard: discardCandidate,
   pageTargetForSave: () => Number(els.candidateTarget.value) || currentPageTarget(),
   announce,
 });
@@ -139,7 +139,7 @@ function currentPageTarget() {
 
 function canApplyCandidate() {
   const local = tex.currentPdf();
-  return !state.savingCandidate && (local ? local.canSave && !local.stale && !tex.isMutationPending()
+  return !state.savingCandidate && !tex.isMutationPending() && (local ? local.canSave && !local.stale
     : Boolean(remoteCandidate() && !remoteCandidate().conflict));
 }
 
@@ -150,9 +150,11 @@ function updateToolbarEnabled() {
   };
   const hasPreview = Boolean(getCurrentPdfUrl());
   const candidate = tex.currentPdf() || remoteCandidate();
-  const hasSavedPdf = hasPreview && !candidate;
-  setEnabled(els.btnSaveAs, hasSavedPdf || canApplyCandidate());
-  els.btnSaveAs.textContent = candidate ? 'Save & Download PDF' : 'Save PDF';
+  const hasSavedPdf = hasPreview && !candidate && !tex.isMutationPending() && !state.savingCandidate;
+  const pendingStyle = Boolean(candidate?.templateId);
+  setEnabled(els.btnSaveAs, hasSavedPdf || (!pendingStyle && canApplyCandidate()));
+  els.btnSaveAs.title = pendingStyle ? 'Apply pending changes before downloading' : '';
+  els.btnSaveAs.textContent = candidate && !pendingStyle ? 'Save & Download PDF' : 'Save PDF';
   setEnabled(els.btnOpenTab, hasSavedPdf);
   const result = state.session?.result;
   const pathVersion = result?.retrievedVersion || result?.activeVersion;
@@ -161,6 +163,7 @@ function updateToolbarEnabled() {
 }
 
 function updatePageBadge() {
+  updateToolbarEnabled();
   const local = tex.currentPdf();
   const candidate = local || remoteCandidate();
   els.candidateStatus.hidden = !candidate;
@@ -422,7 +425,6 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
 
   state.session = nextSession || null;
   tex.syncSession(state.session);
-  updateToolbarEnabled();
   updatePageBadge();
 
   const result = state.session?.result;
@@ -527,7 +529,6 @@ async function applyCandidate() {
   const local = tex.currentPdf();
   const pending = remoteCandidate();
   state.savingCandidate = true;
-  updateToolbarEnabled();
   updatePageBadge();
   try {
     if (local) return await tex.saveBuffer();
@@ -540,7 +541,6 @@ async function applyCandidate() {
     return result;
   } finally {
     state.savingCandidate = false;
-    updateToolbarEnabled();
     updatePageBadge();
   }
 }
@@ -650,6 +650,7 @@ function wireEvents() {
     if (state.restoring || tex.isMutationPending() || !(result?.folderSlug || result?.resumeId) || result.readOnly ||
         !revision || revision.hasPdf === false || revision.hasTex === false) return;
     state.restoring = true;
+    tex.setRestoring(true);
     els.btnRestore.disabled = true;
     try {
       const res = await companionFetch(
@@ -669,6 +670,7 @@ function wireEvents() {
       if (sameOwner(state.session, session)) announce(`Restore failed: ${err.message}`);
     } finally {
       state.restoring = false;
+      tex.setRestoring(false);
       els.btnRestore.disabled = false;
     }
   });

@@ -61,7 +61,7 @@ export function plainExperienceText(value) {
 function sectionHeadings(visible, section) {
   const body = visible.slice(section.bodyStart, section.bodyEnd);
   const pattern = /(?<!\\)\\(resumeSubheading(?:Large)?|resumeProjectHeading)\s*\{/g;
-  return Array.from(body.matchAll(pattern), (match) => {
+  const headings = Array.from(body.matchAll(pattern), (match) => {
     const args = [];
     let pos = match.index + match[0].length - 1;
     const count = match[1] === 'resumeProjectHeading' ? 2 : 3;
@@ -76,6 +76,12 @@ function sectionHeadings(visible, section) {
       : '';
     return { start: section.bodyStart + match.index, args, key };
   });
+  for (const { start, args } of section.customRoles || []) {
+    const fields = args.map(plainExperienceText).filter(Boolean);
+    const key = fields.length ? digest('role', normalize(section.title), ...fields.map(normalize)) : '';
+    headings.push({ start, args: fields, key, custom: true });
+  }
+  return headings.sort((a, b) => a.start - b.start);
 }
 
 function layout(masterTex) {
@@ -130,7 +136,7 @@ function layout(masterTex) {
     const overviewKey = !heading && overviews.get(section);
     targets.set(key, {
       key, label: label.slice(0, MAX_TEXT), slotId: id, sampleText: text.slice(0, 240),
-      ...(heading?.args[0] ? { organization: heading.args[0] } : {}),
+      ...(!heading?.custom && heading?.args[0] ? { organization: heading.args[0] } : {}),
       ...(overviewKey ? { overviewKey } : {}),
     });
   }
@@ -179,17 +185,19 @@ function experienceCandidates(masterTex, { locate, headingAt, bullets, targets, 
     }
     if (!eligibleSections.get(section)) continue;
     const block = masterTex.slice(start, Math.min(end, section.bodyEnd)).replace(/^([ \t]*)%/gm, '$1 ');
-    const items = /^[ \t]*\\((?:resumeItem|item|resumeSubheading(?:Large)?|resumeProjectHeading|section)\b|begin[ \t]*\{(?:rSection|resumeSection)\})[ \t]*/gm;
+    const items = /^[ \t]*\\(begin[ \t]*\{(?:rSection|resumeSection)\}|[A-Za-z@]+)[ \t]*/gm;
     const heading = headingAt(section, start);
     const anchors = bullets.filter((bullet) => bullet.section === section);
     let key = heading?.key ?? (anchors.length === 1 ? anchors[0].key : overviews.get(section) || '');
     for (let match; (match = items.exec(block));) {
       const command = match[1];
-      if (command === 'section' || command.startsWith('begin')) break;
-      if (command !== 'resumeItem' && command !== 'item') {
+      if (/^(?:section|rSection|resumeSection)$|^begin\s*\{/.test(command) || command === section.command) break;
+      if (/^(?:resumeSubheading(?:Large)?|resumeProjectHeading)$/.test(command) ||
+          section.customRoles?.some((role) => role.command === command)) {
         key = '';
         continue;
       }
+      if (command !== 'resumeItem' && command !== 'item') continue;
       const itemStart = items.lastIndex;
       const braced = groupAt(block, itemStart);
       if (!braced && (command === 'resumeItem' || block[itemStart] === '[')) continue;

@@ -86,6 +86,25 @@ function addTrailer(latex, usage) {
   return encoded.length <= 48000 ? { latex: latex + TRAILER + encoded, usage } : null;
 }
 
+// A preamble change shifts appended overview bullets. Slot replacements are
+// anchored by bullet ID and keep their original marker. Verify both against
+// the restyled underlying TeX before the new source can be saved.
+export function rebaseExperiencePreamble(styled, previous, expected) {
+  const { usage, latex } = previous;
+  if (!usage) return null;
+  if (usage.version === 2) {
+    const offset = styled.lastIndexOf(TRAILER);
+    if (offset < 0) return null;
+    const moved = addTrailer(styled.slice(0, offset), {
+      ...usage, start: usage.start + expected.length - latex.length, baseHash: sourceHash(expected),
+    });
+    if (!moved) return null;
+    styled = moved.latex + styled.slice(styled.trimEnd().length);
+  }
+  const check = unwrapExperience(styled);
+  return check.usage?.id === usage.id && check.latex === expected ? styled : null;
+}
+
 // Recover the underlying draft before it can reach a model prompt.
 export function unwrapExperience(latex) {
   const offset = latex.lastIndexOf(TRAILER);

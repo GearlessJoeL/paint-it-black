@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { AgentRegistry } from '../agents/registry.mjs';
 import { experienceTargets, ExperienceLibrary } from '../experience-library.mjs';
-import { overlayExperience } from '../experience-overlay.mjs';
+import { overlayExperience, unwrapExperience } from '../experience-overlay.mjs';
+import { applyResumeTemplate } from '../../extension/shared/resume-templates.js';
 import { createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { RESUME_EDITOR_ORIGIN } from '../resume-editor.mjs';
 
@@ -339,4 +340,57 @@ test('manual rendering keeps optional experience local, reports fallback, and re
   const disabled = await (await render(current, MASTER, { replacesId: toInvalidate.candidate.id })).json();
   assert.equal(disabled.experienceStatus, 'disabled');
   assert.equal((await save(disabled.renderId)).status, 200);
+});
+
+test('template switches and Original preserve the published experience even after library changes', async t => {
+  for (const overview of [true, false]) {
+    const text = 'Taught watercolor workshops for youth.';
+    const source = overview ? MASTER : MASTER.replaceAll('\n', '\r\n');
+    let published;
+    const { read, render, post, draftDir } = await start(t, {
+      prepare: async ({ dataDir, masterPath, draftDir }) => {
+        const library = new ExperienceLibrary({ dataDir });
+        const view = await library.review(masterPath, MASTER);
+        const target = view.targets.find(item => overview ? item.kind === 'overview' : item.slotId === 'B3');
+        const saved = await library.mutate(masterPath, MASTER, {
+          action: 'save', master: view.master, revision: view.revision, text, targetKey: target.key,
+        });
+        published = overlayExperience({
+          entries: saved.entries, masterLatex: MASTER, latex: source, jobDescription: 'Teach watercolor workshops.',
+        }).latex;
+        await fs.writeFile(path.join(draftDir, 'resume.tex'), published);
+        await library.mutate(masterPath, MASTER, {
+          master: view.master, revision: saved.revision, id: saved.entries[0].id,
+          ...(overview ? { action: 'save', text: 'Coordinated community events.' } : { action: 'remove' }),
+        });
+      },
+    });
+    for (const id of ['harvard', 'opal', 'original']) {
+      const base = await read();
+      assert.equal(base.hasExperience, true);
+      assert.ok(!base.latex.includes(text));
+      const latex = applyResumeTemplate(base.latex.replaceAll('\r\n', '\n'), id);
+      const preview = await (await render(base, latex, overview ? { disableExperience: false } : {})).json();
+      assert.equal(preview.experienceStatus, 'applied');
+      const result = await post('/candidate', { action: 'apply', candidateId: preview.candidate.id });
+      assert.equal(result.status, 200);
+      const { draft } = await result.json();
+      assert.equal(draft.experience.text, text);
+      const committed = await fs.readFile(path.join(draftDir, 'resume.tex'), 'utf8');
+      assert.equal(unwrapExperience(committed).latex, applyResumeTemplate(source, id));
+      assert.equal(unwrapExperience(committed).usage.text, text);
+      assert.equal(committed.split(text).length, 2);
+      assert.deepEqual(Buffer.from(preview.pdfBase64, 'base64'), renderedPdf(committed));
+      if (id === 'original') assert.equal(committed, published);
+    }
+    const original = await read();
+    const themed = applyResumeTemplate(original.latex, 'classic');
+    const off = await (await render(original, themed, { disableExperience: true })).json();
+    assert.equal(off.experienceStatus, 'disabled');
+    assert.deepEqual(Buffer.from(off.pdfBase64, 'base64'), renderedPdf(themed));
+    const manual = themed.replace('Trained volunteers.', 'Trained 15 volunteers.');
+    const changed = await (await render(original, manual, { replacesId: off.candidate.id })).json();
+    assert.equal(changed.experienceStatus, 'disabled');
+    assert.deepEqual(Buffer.from(changed.pdfBase64, 'base64'), renderedPdf(manual));
+  }
 });

@@ -159,11 +159,29 @@
           <p id="archive-hint" class="hint">Where imported resumes and tailored drafts are stored on your computer. Choose a folder with Browse or enter a local path.</p>
           <p id="archive-status" class="hint" role="status"></p>
         </div>
-        <p>Choose a text-based PDF or a self-contained LaTeX file, up to 8 MB. PDF imports become an editable one-page template with your own facts.</p>
+        <p>Choose a text-based PDF or a self-contained LaTeX file, up to 8 MB. For a PDF, make sure all resume text is selectable. Run OCR on scanned pages before importing.</p>
         <div class="field">
           <label class="file-label" for="resume-file">Resume file</label>
           <input id="resume-file" type="file" accept=".pdf,.tex,application/pdf,text/x-tex">
         </div>
+        <details class="template-picker">
+          <summary id="template-summary">
+            <span>Resume template <strong id="template-name">Original TeX or standard PDF</strong></span>
+            <span id="template-count">RenderCV designs</span>
+          </summary>
+          <fieldset id="resume-templates" aria-describedby="template-hint">
+            <legend class="visually-hidden">Resume template</legend>
+            <p class="hint" id="template-hint">These RenderCV designs use local LaTeX. Custom commands in a TeX file may override some styles.</p>
+            <label class="template-default">
+              <input type="radio" name="resume-template" value="original" checked>
+              <span><span id="base-template-label">Keep original template and layout for TeX</span>
+                <span class="hint" id="base-template-hint">PDFs use the standard editable layout.</span>
+              </span>
+            </label>
+            <div class="template-grid" id="template-grid"></div>
+          </fieldset>
+        </details>
+        <p id="template-locked" class="hint" hidden>Discard the pending import to change the file or template.</p>
         <p id="sharing-notice" class="notice">Choose a resume and backend to continue.</p>
         <p class="hint">For tailoring, your chosen AI backend receives the job posting, editable resume text, and relevant qualifications. The companion keeps the contact header local and masks contact details it recognizes.</p>
         <p class="hint">Your original stays unchanged. Each import gets a separate local folder. The fictional sample is never selected for you.</p>
@@ -173,7 +191,15 @@
         <div id="success" class="success" hidden aria-labelledby="success-title">
           <h3 id="success-title">Review your import</h3>
           <p id="success-detail"></p>
+          <p id="import-capabilities" class="hint" hidden></p>
           <p><a id="review-pdf" target="_blank" rel="noopener noreferrer">Review imported PDF</a></p>
+          <div id="original-pdf" hidden>
+            <p class="hint">Your original PDF keeps the exact uploaded layout. Tailoring uses the editable conversion above.</p>
+            <p class="original-pdf-links">
+              <a id="view-original-pdf" target="_blank" rel="noopener noreferrer">View original PDF</a>
+              <a id="save-original-pdf" download="original.pdf">Save original PDF</a>
+            </p>
+          </div>
           <button type="button" id="activate-import">Use this resume</button>
           <button type="button" id="discard-import" class="secondary">Discard import</button>
           <p id="resume-folder-hint" class="hint" hidden>Your editable <code>resume.tex</code> and tailoring rules are saved in:</p>

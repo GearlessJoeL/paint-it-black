@@ -79,6 +79,14 @@
         <h2 id="tex-title">TeX source</h2>
         <span id="tex-version" class="pill"></span>
         <button type="button" id="btn-copy-tex" class="tb-btn" disabled>Copy TeX</button>
+        <label id="tex-template-field" class="tex-template" for="tex-template" hidden>
+          Template
+          <select id="tex-template" aria-describedby="tex-template-hint" disabled>
+            <option value="original">Original layout</option>
+            <optgroup id="tex-rendercv-templates" label="RenderCV styles"></optgroup>
+          </select>
+        </label>
+        <span class="visually-hidden" id="tex-template-hint">Original layout keeps your wording and restores the draft’s own TeX formatting. Apply saves a new revision.</span>
       </div>
       <div class="tex-input-row" id="tex-input-row" hidden>
         <pre id="tex-gutter" class="tex-gutter" aria-hidden="true">1</pre>
