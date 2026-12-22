@@ -112,6 +112,10 @@ render it locally. The **Page target** sets the limit for assisted edits. You ca
 keep that target and save a longer manual render. Use **Save & Download PDF** to
 apply and export the preview in one action.
 
+The conversation records completed actions such as applying edits, discarding a
+preview, restoring a version and saving a PDF. These entries stay in the browser
+session and are excluded from the conversation sent to the model.
+
 Open **Resumes** in the side panel to browse tailored resumes by company and role.
 **View** opens the selected resume in the editor or the PDF viewer for read-only
 archives. **Job Post** opens the original listing when its link is available.
@@ -143,6 +147,22 @@ The library stores the original note and approved wording locally under the
 selected master resume. Use or reference a saved experience explicitly when you
 want to reuse it. Removing an experience stops future reuse. Older PDF revisions
 preserve the content you saw at the time.
+
+### Update your master resume
+
+When upgrading Paint It Black, update the local companion and reload the Chrome
+extension together so the panel can identify each draft’s master.
+
+In Setup, choose the new file, click **Import my resume**, check the preview and
+click **Use this resume**. New jobs use this master immediately. Setup shows both
+import dates and offers **Delete previous master** for an unused managed import.
+You can keep the previous import even when deletion is available.
+
+When you open a job linked to an earlier master, choose **Use updated master**,
+then **Generate Resume**. The job details stay in the panel. The earlier draft,
+versions and pending preview remain available in **Resumes**. To continue editing
+the earlier draft, choose **Keep current draft**. You can choose **Switch master**
+later from the job header.
 
 ## Architecture
 

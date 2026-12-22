@@ -1,6 +1,7 @@
 import { renderNativePdfFrame } from './native-pdf-viewer.js';
 import { computeTexWindowUpdate } from './window-layout.js';
 import { displayUrlHost, safeHttpUrl } from '../sidepanel/resume-positions.js';
+import { onPdfSaved, publishReviewActivity } from '../sidepanel/review-activity.js';
 import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { companionFetch } from '../companion-client.js';
 import { candidateAction } from '../resume-candidates.js';
@@ -61,7 +62,7 @@ const tex = createTexEditor({
     if (redraw) renderPdf();
   },
   onLayoutChange: syncWindowWidthForTexLayout,
-  onCommit: publishSavedRevision,
+  onCommit: (session, result) => publishSavedRevision(session, result, 'saveTex'),
   onRefresh: refreshArchive,
   pageTargetForSave: () => Number(els.candidateTarget.value) || currentPageTarget(),
   announce,
@@ -318,7 +319,16 @@ async function updateDisplayedSession(previous, update) {
   return false;
 }
 
-async function publishSavedRevision(previous, result) {
+async function recordActivity(session, action, details) {
+  try {
+    await publishReviewActivity(session, action, details);
+  } catch {
+    // A chat storage failure must not report a successful revision or download as failed.
+    announce('Could not add this action to the conversation.');
+  }
+}
+
+async function publishSavedRevision(previous, result, action) {
   const nonce = Date.now();
   const serverUrl = normalizeServerUrl(previous.serverUrl);
   const commit = { serverUrl, resumeId: result.resumeId, result, nonce };
@@ -330,6 +340,7 @@ async function publishSavedRevision(previous, result) {
     lastCommitNonce: nonce,
   } : null);
   announce(`Saved revision v${result.activeVersion}.`);
+  await recordActivity(previous, action, { version: result.activeVersion });
 }
 
 async function refreshArchive(previous) {
@@ -525,7 +536,7 @@ async function applyCandidate() {
         pageTarget: Number(els.candidateTarget.value) || currentPageTarget(),
       }),
     }, AbortSignal.timeout(60_000));
-    await publishSavedRevision(session, result.draft);
+    await publishSavedRevision(session, result.draft, 'apply');
     return result;
   } finally {
     state.savingCandidate = false;
@@ -537,15 +548,32 @@ async function applyCandidate() {
 async function discardCandidate() {
   const session = state.session;
   const pending = remoteCandidate();
-  if (state.savingCandidate || tex.isMutationPending()) return;
+  const local = tex.currentPdf();
+  if (state.savingCandidate || tex.isMutationPending() || (!pending && !local)) return;
+  state.savingCandidate = true;
+  updatePageBadge();
   try {
-    if (!await tex.discardCandidate() && pending) {
+    if (local) {
+      if (!await tex.discardCandidate()) return;
+    } else {
       await candidateAction(getBaseUrl(), pending.resumeId, 'discard', { candidateId: pending.id });
     }
-    if (pending) await updateDisplayedSession(session, (current) => ({ result: { ...current.result, candidate: null } }));
+    if (pending) {
+      const cleared = await updateDisplayedSession(session, (current) => current.result.candidate?.id === pending.id
+        ? { result: { ...current.result, candidate: null } } : null);
+      // Startup can recover a preview from the server before storage has its ID.
+      const current = state.session;
+      if (!cleared && sameOwner(current, session) && current.result.candidate?.id === pending.id) {
+        await applySession({ ...current, result: { ...current.result, candidate: null } }, { keepPending: true });
+      }
+    }
     announce('Discarded the preview.');
+    await recordActivity(session, 'discard', { candidateId: pending?.id || local?.candidate?.id });
   } catch (error) {
     announce(error.message);
+  } finally {
+    state.savingCandidate = false;
+    updatePageBadge();
   }
 }
 
@@ -560,8 +588,9 @@ function wireEvents() {
 
   els.btnSaveAs.addEventListener('click', async () => {
     if (!guardEnabled(els.btnSaveAs) || !state.session?.result) return;
+    const session = state.session;
     const serverUrl = getBaseUrl();
-    let { pdfFilename } = state.session.result;
+    let { pdfFilename } = session.result;
     let resource = getSavedPdfUrl();
     let savedVersion;
     try {
@@ -572,7 +601,9 @@ function wireEvents() {
         resource = resumeFilePath(result.draft.resumeId, 'pdf', savedVersion);
         pdfFilename = result.revision?.pdfFilename || result.draft.pdfFilename;
       }
-      await savePdfAs(await fetchPdf(serverUrl, resource), pdfFilename);
+      const downloadId = await savePdfAs(await fetchPdf(serverUrl, resource), pdfFilename);
+      const version = savedVersion ?? session.viewingVersion ?? session.result.activeVersion;
+      onPdfSaved(downloadId, () => recordActivity(session, 'saveAs', { version }));
       announce('Opened Save PDF dialog.');
     } catch (error) {
       announce(savedVersion ? `Saved revision v${savedVersion}. The PDF can be downloaded again.` : error.message);
@@ -633,6 +664,7 @@ function wireEvents() {
         revisionNonce: Date.now(),
       } : null);
       if (published) announce(`Restored version ${restored.activeVersion} as active draft`);
+      await recordActivity(session, 'restore', { version: restored.activeVersion, sourceVersion: version });
     } catch (err) {
       if (sameOwner(state.session, session)) announce(`Restore failed: ${err.message}`);
     } finally {

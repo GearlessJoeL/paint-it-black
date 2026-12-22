@@ -173,6 +173,7 @@ export function loadConfig(overrides = {}) {
     resumeRepoDir,
     resumeArchiveRoot,
     resumeMasterFilename,
+    previousMasterId: savedResume && path.resolve(savedResume) === resumeRepoDir ? setup.previousMasterId : null,
     resumeExplicitRoot,
     resumeLibraryRoots,
     revisionsDir,

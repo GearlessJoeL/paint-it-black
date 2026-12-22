@@ -108,8 +108,29 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
   const preview = await fetch(base + staged.pdfUrl);
   assert.deepEqual(Buffer.from(await preview.arrayBuffer()), pdf);
 
+  const deletion = await post(`/api/resumes/${original.resumeId}/delete`, {});
+  assert.equal(deletion.status, 409);
+  assert.equal((await deletion.json()).code, 'RESUME_REVIEW_EXISTS');
+
+  // Generating from the same posting without an open draft must identify the pending review.
+  const blockedId = 'fixture-blocked-retry';
+  const blocked = await finish('/api/tailor', { ...posting, runId: blockedId });
+  const pendingCandidate = { id: staged.id, resumeId: original.resumeId };
+  assert.deepEqual(blocked.find(([name]) => name === 'error')?.[1], {
+    code: 'RESUME_REVIEW_EXISTS', message: 'Review or discard the current candidate before regenerating.', pendingCandidate,
+  });
+  const failed = blocked.at(-1)[1];
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.code, 'RESUME_REVIEW_EXISTS');
+  assert.deepEqual(failed.pendingCandidate, pendingCandidate);
+  assert.equal(failed.candidate, undefined);
+  assert.equal(providerCalls, 2);
+
   await close();
   await start();
+  const reconnected = events(await (await fetch(base + `/api/runs/${blockedId}/events`)).text());
+  assert.deepEqual(reconnected, [['run', failed]]);
+  assert.equal(providerCalls, 2);
   const found = await (await post(route, { action: 'read' })).json();
   assert.equal(found.candidate.id, staged.id);
   assert.equal(found.candidate.conflict, false);
@@ -153,6 +174,36 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
     jobDescription: 'The team will work on community events and logistics.' });
   assert.equal(missing.find(([name]) => name === 'error')?.[1].code, 'JOB_IDENTITY_UNCLEAR', JSON.stringify(missing));
   assert.ok(!missing.some(([name]) => name === 'done'));
+
+  // A new master can target the exact same posting without replacing the prior V1 or its preview.
+  const target = { ...posting, sourceUrl: separate.sourceUrl };
+  const previous = await finish('/api/tailor', { ...target, runId: 'fixture-before-import' });
+  const pending = previous.find(([name]) => name === 'candidate')[1].candidate;
+  const pendingFile = path.join(config.dataDir, 'review-candidates', separate.resumeId + '.json');
+  const savedPreview = await fs.readFile(pendingFile);
+  const savedSource = await fs.readFile(separate.texPath);
+  const reviewId = crypto.randomUUID();
+  const reviewed = path.join(config.dataDir, 'resume', '.review-' + reviewId);
+  await fs.mkdir(reviewed, { recursive: true });
+  const revised = (await fs.readFile(SAMPLE_TEX, 'utf8')).replace('Service Ticket Board', 'Updated Ticket Board');
+  await fs.writeFile(path.join(reviewed, 'resume.tex'), revised);
+  await fs.writeFile(path.join(reviewed, 'resume-import.json'), JSON.stringify({ filename: 'resume.tex', pages: 1 }));
+  assert.equal((await post('/api/setup/resume/activate', { reviewId })).status, 200);
+  const { items } = await (await fetch(base + '/api/resumes')).json();
+  const active = items.find((item) => item.active);
+  assert.equal(items.find((item) => item.previous).id, separate.masterId);
+  const fresh = await finish('/api/tailor', { ...target, runId: 'fixture-after-import', resumeId: active.id });
+  const updated = fresh.find(([name]) => name === 'done')?.[1];
+  assert.equal(updated?.masterId, active.id, JSON.stringify(fresh));
+  assert.equal(updated.activeVersion, 1);
+  assert.notEqual(updated.resumeId, separate.resumeId);
+  assert.match(await fs.readFile(updated.texPath, 'utf8'), /Updated Ticket Board/);
+  const { draft: prior } = await (await post(`/api/resumes/${separate.resumeId}`, {})).json();
+  assert.equal(prior.activeVersion, 1);
+  assert.equal(prior.candidate.id, pending.id);
+  assert.equal(prior.candidate.conflict, false);
+  assert.deepEqual(await fs.readFile(pendingFile), savedPreview);
+  assert.deepEqual(await fs.readFile(separate.texPath), savedSource);
 });
 
 test('a detached run is independently cancellable and cancellation survives restart', async (t) => {

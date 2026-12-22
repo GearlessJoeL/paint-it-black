@@ -1,0 +1,68 @@
+@layer components {
+  .master-change {
+    box-sizing: border-box;
+    margin: auto;
+    inline-size: min(26rem, 94vw);
+    max-block-size: 92dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: clamp(15px, 5vw, 22px);
+    border: 0;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-dialog);
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+
+    &::backdrop { background: rgb(16 16 14 / .46); }
+    h2 {
+      margin-block-end: 8px;
+      font-size: 17px;
+      font-weight: 650;
+      letter-spacing: -.02em;
+    }
+    p { color: var(--text-secondary); }
+    dl {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 6px 12px;
+      margin-block: 14px 10px;
+      padding: 12px;
+      background: var(--bg-canvas);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+    }
+    dt { font-weight: 600; }
+    dt:first-child { color: var(--success-fg); }
+    dd { margin: 0; min-inline-size: 0; }
+    .master-note { font-size: 12px; }
+    .master-error:not(:empty) { margin-block-start: 8px; color: var(--danger-fg); }
+    .master-actions { display: grid; gap: 7px; margin-block-start: 18px; }
+    button {
+      min-block-size: 36px;
+      border-radius: var(--radius-sm);
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: var(--brand);
+      color: var(--brand-text);
+      &:hover:not(:disabled) { background: var(--brand-hover); }
+      &:disabled { cursor: wait; opacity: .55; }
+    }
+    .master-secondary {
+      background: var(--bg-surface);
+      border-color: var(--border-input);
+      color: var(--text-primary);
+      &:hover:not(:disabled) { background: var(--bg-subtle); }
+    }
+    .master-danger {
+      background: transparent;
+      color: var(--danger-fg);
+      &:hover:not(:disabled) { background: var(--danger-bg); }
+    }
+  }
+}

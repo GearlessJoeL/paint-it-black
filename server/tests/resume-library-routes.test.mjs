@@ -9,6 +9,7 @@ import { loadConfig } from '../config.mjs';
 import { COMPANION_EXTENSION_ORIGIN, createCompanionServer, fetch } from './companion-http-fixture.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
 import { RESUME_EDITOR_ORIGIN } from '../resume-editor.mjs';
+import { activateResumeMaster } from '../resume-setup.mjs';
 
 function master(name, bullet) {
   return String.raw`\documentclass{article}
@@ -107,6 +108,8 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   const second = await job('/api/tailor', { ...input, resumeId: historical.id });
   assert.equal(first.folderSlug, second.folderSlug);
   assert.notEqual(first.resumeId, second.resumeId);
+  assert.equal(first.masterId, active.id);
+  assert.equal(second.masterId, historical.id);
   assert.equal(first.activeVersion, 1);
   assert.equal(second.activeVersion, 1);
   assert.equal(first.pageCount, 1);
@@ -120,6 +123,7 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   assert.equal(loaded.draft.folderSlug, second.folderSlug);
   assert.equal(loaded.draft.jobDescription, input.jobDescription);
   assert.equal(loaded.draft.resumeId, second.resumeId);
+  assert.equal(loaded.draft.masterId, historical.id);
 
   const experiences = '/api/experiences';
   const scopedExperiences = (resumeId) => experiences + '?resumeId=' + resumeId;
@@ -224,6 +228,94 @@ test('sidebar routes load, edit, export and delete same-job drafts independently
   assert.equal(catalogued.active, false);
   assert.match(await extractResumePdfText(await pdf(route(newMaster.resumeId, 'pdf'))), /Marion Fiction/);
   assert.equal(await fs.readFile(path.join(looseDir, looseFilename), 'utf8'), loose);
+});
+
+test('quick delete rechecks both master IDs and keeps drafts, user originals and nested imports safe', async (t) => {
+  const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paint-previous-master-')));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const dataDir = path.join(temp, 'data');
+  const old = path.join(dataDir, 'resume', 'resume-12345678-abcd');
+  const current = path.join(old, 'application-2026-01-20-fabc');
+  const original = path.join(temp, 'original');
+  const importedAt = '2026-01-20T10:00:00.000Z';
+  for (const folder of [old, current, original]) {
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, folder === original ? 'cv.tex' : 'resume.tex'), 'sample source');
+    if (folder === original) continue;
+    await fs.writeFile(path.join(folder, 'original.tex.txt'), 'sample source');
+    await fs.writeFile(path.join(folder, 'resume-import.json'), JSON.stringify({ filename: 'Sample.tex', importedAt }));
+  }
+  const initial = loadConfig({ dataDir });
+  await activateResumeMaster(initial, original);
+  await activateResumeMaster(initial, old);
+  const { server, config } = createCompanionServer({ config: { dataDir } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/resumes`;
+  const list = async () => (await (await fetch(base)).json()).items;
+  const remove = (id, previousMasterOf) => fetch(`${base}/${id}/delete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: COMPANION_EXTENSION_ORIGIN },
+    body: JSON.stringify({ previousMasterOf }),
+  });
+  const before = await list();
+  const userSource = before.find((item) => item.previous);
+  const previous = before.find((item) => item.active);
+  assert.equal(userSource.kind, 'master');
+  assert.equal(userSource.filename, 'cv.tex');
+  assert.equal(userSource.canQuickDelete, false);
+  assert.equal((await remove(userSource.id, previous.id)).status, 409);
+  const firstDraft = path.join(original, 'tailored', 'original-job');
+  await fs.mkdir(firstDraft, { recursive: true });
+  await fs.writeFile(path.join(firstDraft, 'resume.tex'), 'earlier resume');
+  await fs.writeFile(path.join(firstDraft, 'metadata.json'), JSON.stringify({ masterUsed: 'cv.tex' }));
+  // A user may have selected the first import's folder as the next archive root.
+  config.resumeArchiveRoot = old;
+  await activateResumeMaster(config, current);
+  const items = await list();
+  const active = items.find((item) => item.active);
+  const prior = items.find((item) => item.previous);
+  const older = items.find((item) => item.id === userSource.id);
+  assert.equal(older.kind, 'master');
+  assert.equal(older.draftCount, 1);
+  assert.equal(older.canDelete, false);
+  assert.equal(loadConfig({ dataDir }).previousMasterId, previous.id);
+  assert.equal(prior.id, previous.id);
+  assert.notEqual(active.id, previous.id);
+  assert.equal(active.importedAt, importedAt);
+  assert.equal(active.name, 'Sample.tex');
+  assert.equal(active.canQuickDelete, false);
+  assert.equal(prior.canQuickDelete, true);
+  assert.equal((await remove(prior.id, userSource.id)).status, 409);
+  assert.equal((await remove(active.id, active.id)).status, 409);
+  const draft = path.join(old, 'tailored', 'fictional-job');
+  await fs.mkdir(draft, { recursive: true });
+  await fs.writeFile(path.join(draft, 'resume.tex'), 'linked draft');
+  const changed = await list();
+  const linked = changed.find((item) => item.kind === 'draft' && item.masterId === previous.id);
+  assert.equal(linked.masterId, previous.id);
+  assert.equal(changed.find((item) => item.previous).draftCount, 1);
+  assert.equal(changed.find((item) => item.previous).canQuickDelete, false);
+  assert.equal(changed.find((item) => item.previous).canDelete, false);
+  assert.equal((await remove(previous.id)).status, 409);
+  assert.equal((await remove(linked.id, active.id)).status, 409);
+  assert.equal((await remove(previous.id, active.id)).status, 409);
+  assert.equal(await fs.readFile(path.join(draft, 'resume.tex'), 'utf8'), 'linked draft');
+  await fs.unlink(path.join(draft, 'resume.tex'));
+  const reviews = path.join(dataDir, 'review-candidates');
+  await fs.mkdir(reviews, { recursive: true });
+  const pending = path.join(reviews, linked.id + '.json');
+  await fs.writeFile(pending, JSON.stringify({ resumeId: linked.id, id: 'pending' }));
+  assert.equal((await remove(previous.id, active.id)).status, 409);
+  await fs.unlink(pending);
+  await fs.writeFile(path.join(old, 'original.pdf'), 'unrelated file');
+  assert.equal((await remove(previous.id, active.id)).status, 409);
+  await fs.unlink(path.join(old, 'original.pdf'));
+  assert.equal((await remove(previous.id, active.id)).status, 200);
+  await assert.rejects(fs.access(path.join(old, 'resume.tex')), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(original, 'cv.tex'), 'utf8'), 'sample source');
+  assert.equal(await fs.readFile(path.join(current, 'resume.tex'), 'utf8'), 'sample source');
+  assert.equal((await list()).find((item) => item.active).id, active.id);
 });
 
 test('read-only archive loads use only scoped files and preserve editable TeX-only drafts', async (t) => {

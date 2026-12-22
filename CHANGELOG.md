@@ -9,6 +9,8 @@ Move the relevant entries under a dated version heading when a release is tagged
 
 ## Unreleased
 
+- **2026-12-19 · Joel H (@GearlessJoeL), with Codex** — Recover pending previews after reconnecting, switch to an updated master while keeping saved drafts, and show completed review and export actions in the conversation. Quick deletion is available for unused previous imports. [PR #29](https://github.com/GearlessJoeL/paint-it-black/pull/29)
+
 - **2026-12-19 · Joel H (@GearlessJoeL), with Codex** — Check the employer and position against the posting before naming a resume. Keep manual corrections, reject job IDs as employers, and recover missing qualifications from matching page text. [PR #28](https://github.com/GearlessJoeL/paint-it-black/pull/28)
 
 - **2026-12-10 · Joel H (@GearlessJoeL), with Codex** — Keep first-generation export fast while making edits recoverable. Add explicit page targets, authenticated previews, and opt-in job capture and on-device inference. [Implementation commit](https://github.com/GearlessJoeL/paint-it-black/commit/db630cb4e87b3a740a123790d2dc9840de8a6d27)
