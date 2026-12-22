@@ -270,8 +270,7 @@ test('toolbar template gallery switches and previews styles directly in PDF view
   await setImmediate();
   assert.equal(editor.isOpen(), false);
   assert.equal(element('btn-template-picker').hidden, false);
-  assert.equal(element('btn-template-picker').disabled, false);
-  assert.equal(element('template-picker-label').textContent, 'Original');
+  assert.equal(element('template-picker-label').textContent, 'Templates');
   const gridCards = element('template-picker-grid').children;
   assert.equal(gridCards.length, RESUME_TEMPLATES.length);
   const classicIndex = RESUME_TEMPLATES.findIndex(({ id }) => id === 'classic');

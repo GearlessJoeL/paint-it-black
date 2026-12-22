@@ -527,11 +527,18 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       'Use the original LaTeX formatting with your current edits.';
     if (templateButton) {
       templateButton.hidden = !canShowTemplate;
-      templateButton.disabled = template.disabled;
-      templateButton.title = currentTemplate ? `Template: ${currentTemplate.name}` : 'Switch resume template';
+      if (template.disabled) templateButton.setAttribute('aria-disabled', 'true');
+      else templateButton.removeAttribute('aria-disabled');
+      templateButton.toggleAttribute('data-styled', Boolean(currentTemplate));
+      templateButton.title = currentTemplate
+        ? `Resume template: ${currentTemplate.name}`
+        : 'Switch resume template';
+      templateButton.setAttribute('aria-label', currentTemplate
+        ? `Resume template: ${currentTemplate.name}`
+        : 'Switch resume template');
     }
     if (templateLabel) {
-      templateLabel.textContent = renderRequest ? 'Rendering…' : (currentTemplate?.name || 'Original');
+      templateLabel.textContent = renderRequest ? 'Rendering…' : (currentTemplate?.name || 'Templates');
     }
     for (const entry of templateCards) {
       entry.el.disabled = template.disabled;
@@ -954,8 +961,31 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     }
   };
   if (templatePopover && templateButton) {
+    templateButton.addEventListener('click', (event) => {
+      if (templateButton.getAttribute?.('aria-disabled') === 'true') {
+        event.preventDefault();
+        closeTemplatePopover();
+      }
+    });
+    templatePopover.addEventListener('beforetoggle', (event) => {
+      if (event.newState === 'open' && templateButton.getAttribute?.('aria-disabled') === 'true') {
+        event.preventDefault();
+      }
+    });
     templatePopover.addEventListener('toggle', (event) => {
-      templateButton.setAttribute('aria-expanded', String(event.newState === 'open'));
+      const isOpen = event.newState === 'open';
+      templateButton.setAttribute('aria-expanded', String(isOpen));
+      if (!isOpen) return;
+      if (typeof CSS !== 'undefined' && !CSS.supports?.('position-area', 'block-end') &&
+          templateButton.getBoundingClientRect && templatePopover.getBoundingClientRect) {
+        const triggerRect = templateButton.getBoundingClientRect();
+        const menuRect = templatePopover.getBoundingClientRect();
+        const below = triggerRect.bottom + 6 + menuRect.height <= window.innerHeight;
+        templatePopover.style.top = `${Math.max(8, below ? triggerRect.bottom + 6 : triggerRect.top - menuRect.height - 6)}px`;
+        templatePopover.style.left = `${Math.max(8, Math.min(triggerRect.right - menuRect.width, window.innerWidth - menuRect.width - 8))}px`;
+      }
+      const activeCard = templateCards.find((entry) => entry.id === template.value)?.el;
+      activeCard?.focus?.({ preventScroll: true });
     });
   }
   for (const entry of templateCards) {
