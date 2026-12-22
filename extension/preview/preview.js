@@ -27,6 +27,8 @@ const els = {
   pageBadge: document.getElementById('preview-page-badge'),
   toolbar: document.getElementById('preview-toolbar'),
   btnSaveAs: document.getElementById('btn-save-as'),
+  btnMoreActions: document.getElementById('btn-more-actions'),
+  moreMenu: document.getElementById('preview-more-menu'),
   btnOpenTab: document.getElementById('btn-open-tab'),
   btnOpenJobPost: document.getElementById('btn-open-job-post'),
   btnCopyPath: document.getElementById('btn-copy-path'),
@@ -37,7 +39,6 @@ const els = {
   regenBanner: document.getElementById('regen-banner'),
   regenProgress: document.getElementById('regen-progress'),
   regenMessage: document.getElementById('regen-message'),
-  sidebarHint: document.getElementById('sidebar-hint'),
   pending: document.getElementById('viewer-pending'),
   btnPending: document.getElementById('btn-view-pending-job'),
   previewStage: document.getElementById('preview-stage'),
@@ -57,13 +58,14 @@ const els = {
 
 const tex = createTexEditor({
   onViewChange({ redraw = true } = {}) {
+    updateToolbarEnabled();
     updatePageBadge();
     if (redraw) renderPdf();
   },
   onLayoutChange: syncWindowWidthForTexLayout,
   onCommit: (session, result) => publishSavedRevision(session, result, 'saveTex'),
-  onRefresh: refreshArchive,
   onDiscard: discardCandidate,
+  onRefresh: refreshArchive,
   pageTargetForSave: () => Number(els.candidateTarget.value) || currentPageTarget(),
   announce,
 });
@@ -163,7 +165,6 @@ function updateToolbarEnabled() {
 }
 
 function updatePageBadge() {
-  updateToolbarEnabled();
   const local = tex.currentPdf();
   const candidate = local || remoteCandidate();
   els.candidateStatus.hidden = !candidate;
@@ -258,7 +259,11 @@ function renderRevisions() {
     return;
   }
 
-  els.revisionBar.hidden = false;
+  if (revisions.length <= 1) {
+    els.revisionBar.hidden = revisions.length === 0;
+  } else {
+    els.revisionBar.hidden = false;
+  }
   for (const rev of revisions) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -425,6 +430,7 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
 
   state.session = nextSession || null;
   tex.syncSession(state.session);
+  updateToolbarEnabled();
   updatePageBadge();
 
   const result = state.session?.result;
@@ -437,7 +443,6 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
     }
     els.regenMessage.textContent = state.session.statusMessage || 'Regenerating PDF…';
   }
-  els.sidebarHint.hidden = isRegenerating;
 
   if (!result) {
     clearPdf();
@@ -490,7 +495,7 @@ async function applySession(nextSession, { forceReload = false, follow = false, 
 
 function installToolbarRovingFallback() {
   if ('focusGroup' in HTMLElement.prototype) return;
-  const items = [...els.toolbar.querySelectorAll('button')];
+  const items = [...els.toolbar.querySelectorAll(':scope > button, :scope > [role="group"] > button')];
   if (items.length === 0) return;
 
   items.forEach((btn, idx) => {
@@ -529,6 +534,7 @@ async function applyCandidate() {
   const local = tex.currentPdf();
   const pending = remoteCandidate();
   state.savingCandidate = true;
+  updateToolbarEnabled();
   updatePageBadge();
   try {
     if (local) return await tex.saveBuffer();
@@ -541,6 +547,7 @@ async function applyCandidate() {
     return result;
   } finally {
     state.savingCandidate = false;
+    updateToolbarEnabled();
     updatePageBadge();
   }
 }
@@ -551,6 +558,7 @@ async function discardCandidate() {
   const local = tex.currentPdf();
   if (state.savingCandidate || tex.isMutationPending() || (!pending && !local)) return;
   state.savingCandidate = true;
+  updateToolbarEnabled();
   updatePageBadge();
   try {
     if (local) {
@@ -573,6 +581,7 @@ async function discardCandidate() {
     announce(error.message);
   } finally {
     state.savingCandidate = false;
+    updateToolbarEnabled();
     updatePageBadge();
   }
 }
@@ -610,8 +619,48 @@ function wireEvents() {
     }
   });
 
+  const closeMoreMenu = () => {
+    try {
+      if (els.moreMenu?.matches(':popover-open')) els.moreMenu.hidePopover();
+    } catch {
+      // ignore on older runtimes
+    }
+  };
+
+  if (els.moreMenu && els.btnMoreActions) {
+    const menuItems = [...els.moreMenu.querySelectorAll('.menu-item')];
+    if (!('focusGroup' in HTMLElement.prototype)) {
+      els.moreMenu.setAttribute('role', 'menu');
+      menuItems.forEach((item) => {
+        item.setAttribute('role', 'menuitem');
+        item.tabIndex = -1;
+      });
+      els.moreMenu.addEventListener('keydown', (event) => {
+        const idx = menuItems.indexOf(document.activeElement);
+        if (event.key === 'Tab') {
+          closeMoreMenu();
+          return;
+        }
+        let nextIdx = -1;
+        if (event.key === 'ArrowDown') nextIdx = (idx + 1) % menuItems.length;
+        else if (event.key === 'ArrowUp') nextIdx = (idx - 1 + menuItems.length) % menuItems.length;
+        else if (event.key === 'Home') nextIdx = 0;
+        else if (event.key === 'End') nextIdx = menuItems.length - 1;
+        else return;
+        event.preventDefault();
+        menuItems[nextIdx]?.focus();
+      });
+    }
+    els.moreMenu.addEventListener('toggle', (event) => {
+      const open = event.newState === 'open';
+      els.btnMoreActions.setAttribute('aria-expanded', String(open));
+      if (open) menuItems[0]?.focus();
+    });
+  }
+
   els.btnOpenTab.addEventListener('click', async () => {
     if (!guardEnabled(els.btnOpenTab) || !state.session?.result) return;
+    closeMoreMenu();
     try {
       await chrome.tabs.create({ url: pdfTabUrl({ serverUrl: getBaseUrl(), resource: getSavedPdfUrl(),
         filename: state.session.result.pdfFilename }) });
@@ -634,6 +683,7 @@ function wireEvents() {
 
   els.btnCopyPath.addEventListener('click', async () => {
     if (!guardEnabled(els.btnCopyPath) || !state.session?.result?.pdfPath) return;
+    closeMoreMenu();
     try {
       await navigator.clipboard.writeText(state.session.result.pdfPath);
       announce('Copied local PDF path');

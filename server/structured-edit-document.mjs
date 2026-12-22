@@ -24,7 +24,7 @@ function digest(parts) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-function plainLatexText(value) {
+export function plainLatexText(value) {
   return String(value ?? '')
     .replace(/\\href\s*\{(?:\\.|[^}\\])*\}\s*\{/g, '{')
     .replace(/\\url\s*\{(?:\\.|[^}\\])*\}/g, '')
@@ -412,7 +412,7 @@ function checkedText(value) {
   return value.trim().normalize('NFC');
 }
 
-function escapeText(value) {
+export function escapeText(value) {
   return value.replace(/[\\{}$&%#_~^<>|]/g, (char) => ESCAPED_TEXT[char]);
 }
 

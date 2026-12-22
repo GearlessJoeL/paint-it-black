@@ -143,8 +143,11 @@ run `node scripts/import-rendercv-themes.mjs /path/to/rendercv`.
 Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
 The first result is saved locally. Click **Save PDF** or set a Direct save folder
 to export it automatically. Allow automatic capture for common job boards or a
-specific careers site in Settings. On other tabs, invoke the toolbar, shortcut,
-or context menu again, or paste the job description.
+specific careers site in Settings. On other HTTPS careers sites, the panel offers
+**Allow this site** for future visits, **Load once** for the current posting, or
+**Paste manually**; until you allow the site, the panel's **Refresh** button
+reopens these choices. On other tabs, invoke the toolbar, shortcut, or context
+menu again, or paste the job description.
 
 Before naming a new resume, the model checks the captured company and position
 against the job description and browser title. Use **Edit job details** to correct

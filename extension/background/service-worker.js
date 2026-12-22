@@ -153,7 +153,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }).catch(() => ({ ok: false, code: 'COMPANION_PAIRING_REQUIRED' })).finally(() => nativePairings.delete(key));
       nativePairings.set(key, request);
     }
-    nativePairings.get(key).then(sendResponse);
+    (async () => {
+      sendResponse(await nativePairings.get(key));
+    })();
     return true;
   }
 

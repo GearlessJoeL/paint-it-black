@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { ExperienceLibrary, experienceTargets } from '../experience-library.mjs';
 import { applyLatexSlots, extractLatexSlots, resumeSections, visibleResumeBulletStarts } from '../latex-slots.mjs';
+import { describeResumeSections } from '../resume-sections.mjs';
 import { createResumePrivacy } from '../resume-privacy.mjs';
 import { applyStructuredEdits, describeStructuredEditDocument } from '../structured-edit-document.mjs';
 import { prepareStructuredEdit } from '../structured-edit-plan.mjs';
@@ -96,9 +97,10 @@ for (const [layout, source] of [['custom heading and tabular roles', SINGLE], ['
   });
 }
 
-test('a custom section stops at its column boundary', () => {
+test('a custom section inside a column cannot be removed across its environment boundary', () => {
   const work = resumeSections(COLUMNS).find(({ title }) => title === 'Publishing work');
   assert.equal(COLUMNS.slice(work.bodyEnd, work.bodyEnd + 14), '\\end{minipage}');
+  assert.equal(describeResumeSections(COLUMNS, 'version').editable, false);
   assert.equal(visibleResumeBulletStarts(COLUMNS).length, 5);
   assert.equal(describeStructuredEditDocument(COLUMNS).targets.some(({ operation }) => operation === 'append_bullet'), false);
 });

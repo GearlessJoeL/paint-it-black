@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   experienceProvenance, matchesSavedExperience, overlayExperience, rebaseExperiencePreamble, unwrapExperience,
 } from './experience-overlay.mjs';
+import { applyResumeSectionChange, describeResumeSections } from './resume-sections.mjs';
 import { describeStructuredEditDocument } from './structured-edit-document.mjs';
 import { applyResumeTemplate, resumeTemplateId } from '../extension/shared/resume-templates.js';
 
@@ -64,7 +65,7 @@ function restylePublishedExperience(base, submitted) {
 }
 
 export function createResumeEditor({ compiler, library, experienceLibrary, readSource, readExperienceMaster,
-  readJobDescription = async () => '', publish, stageCandidate }) {
+  readJobDescription = async () => '', publish, stageCandidate, checkSectionReview, stageSectionCandidate }) {
   const receipts = new Map();
   let active;
   let pending;
@@ -254,6 +255,53 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     });
   }
 
+  async function sections(resumeId, { action, version, fingerprint, change }, signal) {
+    if (!['list', 'preview'].includes(action) || !Number.isSafeInteger(version) || version < 1) {
+      fail(400, 'Choose a section action and draft version.');
+    }
+    if (action === 'list') {
+      const item = await library.lookup(resumeId);
+      if (!item) fail(404, 'This resume is no longer available.');
+      const latest = activeVersion(item);
+      const unavailable = (reason) => ({ version: latest, editable: false, reason, sections: [] });
+      if (item.kind !== 'draft' || !item.canLoad || !item.files.tex) return unavailable('Open an editable draft to change sections.');
+      const base = await getBase(resumeId);
+      if (base.version !== version) conflict();
+      if (!base.writable) return unavailable('This source exceeds the 512 KiB editor limit.');
+      const status = await compiler.status();
+      if (!status.ready) return unavailable(status.reason || 'Isolated TeX compilation is unavailable.');
+      return { version: base.version, fingerprint: base.fingerprint,
+        ...describeResumeSections(base.unwrapped.latex, base.fingerprint, base.unwrapped.usage) };
+    }
+
+    if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) fail(400, 'Load the draft sections before previewing.');
+    if (!change || typeof change !== 'object' || Array.isArray(change)) fail(400, 'Provide a section change to preview.');
+    const status = await compiler.status();
+    if (!status.ready) fail(503, status.reason || 'Isolated TeX compilation is unavailable.');
+    return schedule(JSON.stringify(['sections', resumeId]), signal, async (renderSignal, deadline) => {
+      const base = await getBase(resumeId);
+      if (!base.writable || base.version !== version || base.fingerprint !== fingerprint) conflict();
+      const pageTarget = await checkSectionReview(base.item);
+      const { latex, changeSummary, removesExperience } = applyResumeSectionChange(base.unwrapped.latex, fingerprint, base.unwrapped.usage, change);
+      if (Buffer.byteLength(latex) > MAX_SOURCE_BYTES) fail(400, 'This change exceeds the 512 KiB editor limit.');
+      const { rendered, applied, experienceStatus } = await compileDraft(resumeId, base, latex, {
+        pageTarget, disableExperience: removesExperience, signal: renderSignal, deadline,
+      });
+      if (base.unwrapped.usage && !removesExperience && experienceStatus !== 'applied') {
+        const message = experienceStatus === 'overflow'
+          ? 'The applied experience no longer fits the page target with this section change. Shorten the section or increase the draft page target.'
+          : 'The applied experience in another section could not be preserved in this preview.';
+        fail(422, message, 'EXPERIENCE_REPLAY_FAILED');
+      }
+      renderSignal.throwIfAborted();
+      const candidate = await stageSectionCandidate(resumeId, {
+        baseVersion: version, baseFingerprint: fingerprint, rendered, pageTarget,
+        basePageTarget: pageTarget, mode: 'manual', applied, changeSummary,
+      }, renderSignal);
+      return { candidate };
+    });
+  }
+
   async function save(resumeId, { renderId, editorId, pageTarget }) {
     if (pageTarget !== undefined && (!Number.isSafeInteger(pageTarget) || pageTarget < 1)) {
       fail(400, 'Choose a valid page target.');
@@ -303,5 +351,5 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     pending?.reject(Object.assign(new Error('The companion stopped.'), { statusCode: 503 }));
     pending = null;
   }
-  return { read, render, save, dispose, probe: () => compiler.status() };
+  return { read, render, save, sections, dispose, probe: () => compiler.status() };
 }
