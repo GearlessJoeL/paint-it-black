@@ -27,7 +27,7 @@ const ids = [
   'api-model-back', 'api-model-hint', 'api-key', 'api-key-hint', 'api-base-url',
   'api-base-url-label', 'api-base-url-hint', 'refresh-local-models', 'effort',
   'test-agent-connection', 'agent-connection-status', 'resume-file', 'sharing-notice',
-  'resume-templates', 'template-name', 'template-locked',
+  'template-picker', 'resume-templates', 'template-name', 'template-locked',
   'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder',
   'success-title', 'import-capabilities', 'activate-import', 'discard-import', 'resume-folder-hint',
   'done', 'setup-form', 'auto-save-as', 'setting-fast-mode', 'save-settings', 'save-status',
@@ -1023,6 +1023,9 @@ for (const id of ['resume-file', 'resume-templates']) {
     if (!state.pendingImport) {
       els.success.hidden = true;
       originalPdf.clear();
+    }
+    if (id === 'resume-file' && els['resume-file'].files[0] && resumeUploadFormat(els['resume-file'].files[0]) && els['template-picker']) {
+      els['template-picker'].open = true;
     }
     updateNotice();
   });

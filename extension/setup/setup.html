@@ -149,8 +149,12 @@
           <label class="file-label" for="resume-file">Resume file (.pdf or .tex, max 8 MB)</label>
           <input id="resume-file" type="file" accept=".pdf,.tex,application/pdf,text/x-tex">
         </div>
-        <details class="template-picker">
+        <details id="template-picker" class="template-picker">
           <summary id="template-summary">
+            <svg class="template-summary-icon" aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3.5" width="14" height="13" rx="1.5"/>
+              <path d="M3 8h14M8 8v8.5"/>
+            </svg>
             <span>Template <strong id="template-name">Original TeX or standard PDF</strong></span>
             <span id="template-count">RenderCV designs</span>
           </summary>
