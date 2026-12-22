@@ -82,10 +82,33 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   const templateField = byId('tex-template-field');
   const template = byId('tex-template');
   const styles = byId('tex-rendercv-templates');
+  const templateButton = byId('btn-template-picker');
+  const templateLabel = byId('template-picker-label');
+  const templatePopover = byId('template-picker-popover');
+  const templateGrid = byId('template-picker-grid');
+  const templateCards = [];
+  const originalCard = templatePopover?.querySelector?.('[data-template-id="original"]');
+  if (originalCard) templateCards.push({ id: 'original', el: originalCard });
   for (const { id, name, description } of RESUME_TEMPLATES) {
     const option = new Option(name, id);
     option.title = description;
     styles.append(option);
+    if (templateGrid) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'template-option';
+      card.title = description;
+      card.setAttribute('data-template-id', id);
+      card.setAttribute('aria-pressed', 'false');
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = `../shared/template-previews/${id}.png`;
+      const caption = document.createElement('span');
+      caption.textContent = name;
+      card.append(img, caption);
+      templateGrid.append(card);
+      templateCards.push({ id, el: card });
+    }
   }
   const row = byId('tex-input-row');
   const gutter = byId('tex-gutter');
@@ -115,6 +138,8 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   let candidate = null;
   let open = false;
   let paneOpen = false;
+  let statusText = '';
+  let statusError = false;
   let layoutToken = 0;
   let splitPercent = 48;
   let activePointerId = null;
@@ -138,6 +163,8 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   }
 
   function setStatus(message = '', error = false) {
+    statusText = message;
+    statusError = Boolean(message && error);
     status.textContent = message;
     status.toggleAttribute('data-error', error);
   }
@@ -440,7 +467,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       paint();
       onViewChange();
       if (source || activeBuffer()) input.focus();
-      if (!source) void load({ focus: true });
+      if (!source && !sourceRequest) void load({ focus: true });
       return;
     }
 
@@ -490,11 +517,26 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     reload.hidden = !context?.hasTex || (!isStale() && (source || sourceRequest));
     reload.disabled = saving || reloading || restoring || Boolean(sourceRequest);
     const blocked = input.readOnly || Boolean(sourceRequest) || context.session.status === 'regenerating';
+    const currentTemplateId = resumeTemplateId(value);
+    const currentTemplate = RESUME_TEMPLATES.find(({ id }) => id === currentTemplateId);
+    const canShowTemplate = Boolean(context?.hasTex && (!source || source.editable || isStale()));
     templateField.hidden = row.hidden;
     template.disabled = blocked || Boolean(renderRequest);
-    template.value = resumeTemplateId(value);
-    template.title = RESUME_TEMPLATES.find(({ id }) => id === template.value)?.description ||
+    template.value = currentTemplateId;
+    template.title = currentTemplate?.description ||
       'Use the original LaTeX formatting with your current edits.';
+    if (templateButton) {
+      templateButton.hidden = !canShowTemplate;
+      templateButton.disabled = template.disabled;
+      templateButton.title = currentTemplate ? `Template: ${currentTemplate.name}` : 'Switch resume template';
+    }
+    if (templateLabel) {
+      templateLabel.textContent = renderRequest ? 'Rendering…' : (currentTemplate?.name || 'Original');
+    }
+    for (const entry of templateCards) {
+      entry.el.disabled = template.disabled;
+      entry.el.setAttribute('aria-pressed', String(entry.id === currentTemplateId));
+    }
     const showActions = context?.hasTex && (!source || source.editable || isStale());
     render.hidden = !showActions;
     save.hidden = !showActions;
@@ -517,9 +559,9 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   }
 
   async function load({ focus = false } = {}) {
-    if (!open || !context) return;
+    if (!context) return;
     if (!context.hasTex) {
-      setStatus('TeX source is unavailable for this revision.');
+      if (open) setStatus('TeX source is unavailable for this revision.');
       return;
     }
     sourceRequest?.abort();
@@ -588,8 +630,10 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     } else {
       paint();
     }
-    if (next) void hydrate(next.bufferKey).then(() => { if (context?.key === next.key) paint(); });
-    if (open && paneOpen) void load();
+    if (next) {
+      void hydrate(next.bufferKey).then(() => { if (context?.key === next.key) paint(); });
+      if (next.hasTex) void load();
+    }
   }
 
   function updateBuffer({ templateChange = false, experienceChange = false } = {}) {
@@ -674,6 +718,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       if (typeof result.pdfBase64 !== 'string' || !result.pdfBase64) throw new Error('The companion did not return a PDF.');
       setCandidate({ url: pdfObjectUrl(result.pdfBase64), renderId: result.renderId, pageCount: result.pageCount,
         candidate: result.candidate, pageTarget: result.pageTarget, templateId,
+        templateName: RESUME_TEMPLATES.find(({ id }) => id === templateId)?.name || (templateId === 'original' ? 'Original layout' : ''),
         canSave: result.canSave === true && typeof result.renderId === 'string', buffer });
       setDiagnostics(result.diagnostics);
       const layoutWarning = result.aiTargetsLost ? 'This layout has fewer sections available for AI editing.' : '';
@@ -901,6 +946,27 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   });
   reload.addEventListener('click', reloadSource);
   template.addEventListener('change', () => renderBuffer(template.value));
+  const closeTemplatePopover = () => {
+    try {
+      if (templatePopover?.matches?.(':popover-open')) templatePopover.hidePopover();
+    } catch {
+      // ignore on older runtimes
+    }
+  };
+  if (templatePopover && templateButton) {
+    templatePopover.addEventListener('toggle', (event) => {
+      templateButton.setAttribute('aria-expanded', String(event.newState === 'open'));
+    });
+  }
+  for (const entry of templateCards) {
+    entry.el.addEventListener('click', () => {
+      if (template.disabled) return;
+      closeTemplatePopover();
+      if (template.value === entry.id) return;
+      template.value = entry.id;
+      void renderBuffer(entry.id);
+    });
+  }
   render.addEventListener('click', () => renderBuffer());
   save.addEventListener('click', saveBuffer);
   pane.addEventListener('keydown', (event) => {
@@ -927,6 +993,9 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     discardCandidate,
     hasDirtyBuffer: () => Boolean(context && buffers.has(context.bufferKey)),
     currentPdf: () => candidate && { ...candidate, stale: isStale() || !sameInput(candidate.buffer, renderInput()) },
+    isOpen: () => paneOpen,
+    isRendering: () => Boolean(renderRequest),
+    statusInfo: () => ({ text: statusText, error: statusError }),
     isMutationPending: () => saving || Boolean(renderRequest) || restoring,
   };
 }
