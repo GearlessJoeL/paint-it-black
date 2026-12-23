@@ -6,7 +6,7 @@
 
 **Tailor your LaTeX resume to any job posting right inside Chrome — using your own AI, with your files staying local.**
 
-Open a job tab, click **Generate**, refine in chat, switch templates in one click, and ship a crisp one-page PDF.
+Open a job posting, click **Generate Resume**, review edits in chat, choose a template, and save a one-page PDF.
 
 <p>
   <img alt="Chrome Extension" src="https://img.shields.io/badge/Chrome-Extension-111111?style=flat-square&logo=googlechrome&logoColor=white" />
@@ -21,14 +21,16 @@ Open a job tab, click **Generate**, refine in chat, switch templates in one clic
 
 ---
 
-![Paint It Black workflow: open a job posting, generate, edit, and save a resume](docs/screenshots/sidepanel-workflow.gif)
+![Jane Doe uses Paint It Black in Chrome to tailor her resume for Northline’s Backend Engineer role, approve an edit, and save a PDF.](docs/screenshots/sidepanel-workflow.gif)
 
-*Demo with a fictional resume and job posting. AI wait times are shortened.*
+Jane’s draft shows she cut API latency from **240 ms to 90 ms**. Northline also asks how she found the bottleneck. Jane adds what her traces revealed and reviews the edit before applying it.
+
+*The applicant and job are fictional. AI and Companion responses are simulated.*
 
 <details>
-<summary><strong>See the full one-page PDF output</strong></summary>
+<summary><strong>See Jane’s one-page resume for Northline</strong></summary>
 
-![One-page PDF from the fictional resume demo](docs/screenshots/resume-preview.png)
+![Jane Doe’s resume in the Harvard template. The first bullet explains how she traced repeated PostgreSQL reads and cached shipment lookups in Redis.](docs/screenshots/resume-preview.png)
 
 </details>
 
