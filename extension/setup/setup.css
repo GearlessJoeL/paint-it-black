@@ -422,7 +422,7 @@
     > summary {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
       padding: 10px 14px;
       cursor: pointer;
       font-size: 13px;
@@ -443,6 +443,11 @@
         border-block-end: 1.5px solid currentColor;
         rotate: 45deg;
       }
+    }
+
+    .template-summary-icon {
+      flex: none;
+      color: var(--text-secondary);
     }
 
     &[open] > summary::after {

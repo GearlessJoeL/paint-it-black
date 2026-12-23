@@ -223,3 +223,68 @@ test('switching styles protects handwritten changes to an existing template', as
   assert.match(element('tex-status').textContent, /template block has been edited/i);
   assert.deepEqual(requests, []);
 });
+
+test('toolbar template gallery switches and previews styles directly in PDF view without opening TeX mode', async (t) => {
+  const origin = 'http://127.0.0.1:8787';
+  const session = { serverUrl: origin, result: { resumeId: 'workshop', activeVersion: 2, pageTarget: 2 } };
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const records = { ['companionPairing:' + origin]: {
+    origin, protocolVersion: 1, apiMajor: 1, expiresAt: Date.now() + 60_000,
+    token: Date.now() + '.' + 'a'.repeat(24) + '.' + 'b'.repeat(43),
+  } };
+  const globals = {
+    document: { getElementById: element, createElement: () => new Element() },
+    window: { addEventListener() {}, confirm: () => false },
+    Option: class { constructor(label, value) { this.value = value; this.label = label; } },
+    chrome: { storage: { session: {
+      get: async () => records, set: async (value) => Object.assign(records, value),
+      remove: async (key) => delete records[key],
+    } } },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = globalThis[key];
+    globalThis[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete globalThis[key];
+      else globalThis[key] = previous;
+    });
+  }
+  const requests = [];
+  const reply = (data) => Response.json(data, { headers: { 'x-paint-it-black-api': '1' } });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/pair/session')) return reply({});
+    const body = JSON.parse(options.body);
+    if (url.endsWith('/editor')) return reply({ latex: source, version: 2, fingerprint: 'base', hasExperience: false, editable: true });
+    requests.push({ path: new URL(url).pathname, body });
+    if (url.endsWith('/editor/render')) {
+      return reply({ pdfBase64: btoa('%PDF-'), candidate: { id: 'style-1' }, renderId: 'style-1', canSave: true, pageCount: 1 });
+    }
+    return reply({ draft: { resumeId: 'workshop', activeVersion: 3 } });
+  });
+  const editor = createTexEditor({ onViewChange() {}, onCommit() {}, announce: assert.fail });
+  editor.syncSession(session);
+  await setImmediate();
+  assert.equal(editor.isOpen(), false);
+  assert.equal(element('btn-template-picker').hidden, false);
+  assert.equal(element('template-picker-label').textContent, 'Templates');
+  const gridCards = element('template-picker-grid').children;
+  assert.equal(gridCards.length, RESUME_TEMPLATES.length);
+  const classicIndex = RESUME_TEMPLATES.findIndex(({ id }) => id === 'classic');
+  gridCards[classicIndex].click();
+  await setImmediate();
+  assert.equal(editor.isOpen(), false);
+  assert.equal(element('tex-template').value, 'classic');
+  assert.equal(element('template-picker-label').textContent, 'Classic');
+  assert.equal(editor.currentPdf().templateId, 'classic');
+  assert.equal(editor.currentPdf().templateName, 'Classic');
+  assert.equal(requests[0].path, '/api/resumes/workshop/editor/render');
+  await editor.saveBuffer();
+  assert.deepEqual(requests[1], {
+    path: '/api/resumes/workshop/candidate',
+    body: { action: 'apply', candidateId: 'style-1', pageTarget: 2 },
+  });
+});

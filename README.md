@@ -1,222 +1,184 @@
+<div align="center">
+
+<img src="extension/icons/icon-128.png" alt="Paint It Black icon" width="68" height="68" />
+
 # Paint It Black
 
-Tailor your resume to the job posting open in Chrome. Generate a draft in the
-side panel, refine it in chat, and save a one-page PDF.
+**Tailor your LaTeX resume to any job posting right inside Chrome — using your own AI, with your files staying local.**
 
-## Why "Paint It Black"?
+Open a job tab, click **Generate**, refine in chat, switch templates in one click, and ship a crisp one-page PDF.
 
-> *"I see a red door and I want it painted black / No colors anymore, I want them to turn black."* — The Rolling Stones
+<p>
+  <img alt="Chrome Extension" src="https://img.shields.io/badge/Chrome-Extension-111111?style=flat-square&logo=googlechrome&logoColor=white" />
+  <img alt="Platforms" src="https://img.shields.io/badge/OS-macOS%20%7C%20Linux%20%7C%20WSL2-333333?style=flat-square" />
+  <img alt="Bring Your Own AI" src="https://img.shields.io/badge/AI-CLI%20%7C%20API%20%7C%20Ollama-111111?style=flat-square" />
+  <img alt="Local LaTeX" src="https://img.shields.io/badge/PDF-Local%20pdfLaTeX-333333?style=flat-square" />
+</p>
 
-Every job posting felt like another round of rewriting the same LaTeX bullets to
-get past ATS filters and stand out. I already had AI agents and API keys, so I
-dropped Simplify and built Paint It Black to use them right in Chrome.
+[Highlights](#highlights) · [Templates](#9-instant-resume-templates) · [Quick Start](#quick-start) · [Daily Workflow](#daily-workflow) · [Privacy](#privacy-by-design) · [Architecture](#architecture)
 
-*No more Simplify subscription. Open a job tab, click Generate, and ship.*
+</div>
+
+---
 
 ![Paint It Black workflow: open a job posting, generate, edit, and save a resume](docs/screenshots/sidepanel-workflow.gif)
 
 *Demo with a fictional resume and job posting. AI wait times are shortened.*
 
 <details>
-<summary>See the full PDF preview</summary>
+<summary><strong>See the full one-page PDF output</strong></summary>
 
 ![One-page PDF from the fictional resume demo](docs/screenshots/resume-preview.png)
 
 </details>
 
-## Get started
+## Why "Paint It Black"?
 
-You'll need Chrome, your own resume, and one AI backend. Setup runs on macOS,
-Linux, and Windows with WSL2.
+> *"I see a red door and I want it painted black / No colors anymore, I want them to turn black."* — The Rolling Stones
+
+Every job posting felt like another round of rewriting the same LaTeX bullets to get past ATS filters and stand out. I already had AI agents and API keys, so I dropped Simplify and built Paint It Black to use them right in Chrome.
+
+**No extra SaaS subscription. Open a job tab, click Generate, and ship.**
+
+---
+
+## Highlights
+
+| | |
+| :--- | :--- |
+| **Bring Your Own AI** | Works with **Codex CLI**, **Claude Code CLI**, **Antigravity CLI**, direct API keys (**OpenAI, Anthropic, Gemini, OpenRouter**), or verified **on-device Ollama**. |
+| **Truth-First Chat Edits** | Rewrite summaries or bullets, add/delete/reorder bullets, update skills, or apply `**bold**` formatting — with inline review cards before anything touches your saved draft. |
+| **9 Reversible Templates** | Switch between 9 RenderCV designs right from the **Resume Preview → Templates** gallery (or during import), and switch back to **Original layout** anytime without losing edits. |
+| **Local-First Privacy** | Resumes, revisions, and pdfLaTeX builds stay on your machine. Contact headers stay local, recognized contact details are masked before AI calls, and site capture is opt-in. |
+| **Built-In PDF & TeX Studio** | Native PDF preview with explicit page targets, ATS-safe word boundaries, side-by-side LaTeX editor with linting/autocomplete, and recoverable version history. |
+| **Smart Archive & Experience Library** | Browse tailored resumes by company & role, jump back to the original **Job Post**, manage reusable facts & draft sections, and upgrade your master resume without losing past drafts. |
+
+---
+
+## 9 Instant Resume Templates
+
+Click **Templates** in the Resume Preview toolbar (or pick one when importing a resume in Setup) to preview any style locally with your current edits — **no AI call or RenderCV account required**.
+
+| | | |
+| :---: | :---: | :---: |
+| ![Classic](extension/shared/template-previews/classic.png)<br>**Classic**<br><sub>Blue headings with fine rules</sub> | ![Engineering Classic](extension/shared/template-previews/engineeringclassic.png)<br>**Engineering Classic**<br><sub>Left-aligned name & blue rules</sub> | ![Engineering Résumés](extension/shared/template-previews/engineeringresumes.png)<br>**Engineering Résumés**<br><sub>Compact serif & crisp black rules</sub> |
+| ![Harvard](extension/shared/template-previews/harvard.png)<br>**Harvard**<br><sub>Centered headings between rules</sub> | ![ModernCV](extension/shared/template-previews/moderncv.png)<br>**ModernCV**<br><sub>Accent bars & left-aligned name</sub> | ![Sb2nov](extension/shared/template-previews/sb2nov.png)<br>**Sb2nov**<br><sub>Traditional serif & open bullets</sub> |
+| ![Ink](extension/shared/template-previews/ink.png)<br>**Ink**<br><sub>Plum small caps & left name</sub> | ![Opal](extension/shared/template-previews/opal.png)<br>**Opal**<br><sub>Centered teal headings</sub> | ![Ember](extension/shared/template-previews/ember.png)<br>**Ember**<br><sub>Brick red headings & diamonds</sub> |
+
+- Pick any thumbnail to render a live preview immediately; click **Apply** to save a new revision or **Discard** to revert.
+- Choose **Original layout** at any time to restore your draft's own LaTeX formatting while keeping all your wording edits.
+
+<details>
+<summary><strong>Template & PDF rendering details</strong></summary>
+
+- The nine designs adapt [RenderCV](https://github.com/rendercv/rendercv)'s Classic, Engineering Classic, Engineering Résumés, Harvard, ModernCV, Sb2nov, Ink, Opal, and Ember themes for local `pdfLaTeX`. They style standard section titles, bullets, and centered name blocks while keeping your document body, margins, and entry commands intact.
+- A template-only switch preserves any already-published Experience Library bullet in that revision, and the TeX editor protects handwritten edits inside the generated template block.
+- Newly rendered PDFs write explicit word spaces, disable basic Latin letter-pair kerning/ligatures, and keep hyphenated keywords together so ATS and PDF readers extract clean word boundaries. Check the preview before applying if line breaks shift; compiling `.tex` outside the Companion uses your own compiler settings.
+- The [design settings](extension/shared/rendercv-designs.js) are bundled under the [RenderCV MIT license](extension/shared/RenderCV-LICENSE.txt). To refresh them from the [pinned upstream commit](https://github.com/rendercv/rendercv/tree/d7414127c931a3b6095017bcf95e44d0e61798bd), run `node scripts/import-rendercv-themes.mjs /path/to/rendercv`.
+- To run the optional PDF extraction regression with both PDF.js and `pypdf`, set `PAINT_PYPDF_PYTHON` to a Python binary with `pypdf` installed and run:
+  ```bash
+  PAINT_REQUIRE_NATIVE_TEX=1 node --test server/tests/resume-templates.test.mjs
+  ```
+  *(Python is optional for testing only and is never used to render PDFs.)*
+
+</details>
+
+---
+
+## Quick Start
+
+You need **Chrome**, your own **`.pdf` or `.tex` resume**, and **one AI backend**. Runs on **macOS**, **Linux**, and **Windows (WSL2)**.
 
 ### 1. Install the local companion
 
-Use **Code → Download ZIP** and extract the project, or clone it and open the folder:
+Clone the repo (or use **Code → Download ZIP** and extract it):
 
 ```bash
 git clone https://github.com/GearlessJoeL/paint-it-black.git
 cd paint-it-black
-```
-
-Run the installer from the project folder. On Windows, run it inside WSL2. On
-macOS, you can also open `Setup.command`.
-
-```bash
 bash scripts/setup.sh
 ```
 
-The installer prepares Node.js and LaTeX and sets up the companion to start
-automatically.
+- **macOS:** You can also double-click `Setup.command`.
+- **Windows:** Run `bash scripts/setup.sh` inside **WSL2**.
 
-### 2. Load Paint It Black in Chrome
+The installer automatically prepares Node.js, LaTeX, and background autostart — no manual environment setup required.
 
-Open `chrome://extensions`, turn on **Developer mode**, and click **Load unpacked**.
-Select the `extension` folder printed by the installer. On Windows, replace the
-example path below with the printed path, run the command inside WSL2, and paste
-the result into Chrome's folder picker.
+### 2. Load the extension in Chrome
 
-```bash
-wslpath -w '/path/printed/by/setup/extension'
-```
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select the `extension` folder printed by the installer.
+   - **Windows (WSL2):** Convert the printed path inside WSL2 and paste it into Chrome's folder picker:
+     ```bash
+     wslpath -w '/path/printed/by/setup/extension'
+     ```
+3. Pin **Paint It Black** to Chrome's toolbar.
 
-Pin Paint It Black to your toolbar for easy access.
+### 3. Pick your AI backend & import your resume
 
-### 3. Choose your backend and import your resume
+Open the **Setup & Settings** tab (it opens automatically on first run):
 
-In the extension's **Setup & Settings** page, choose how to run the AI:
+| Backend Option | How to Set Up |
+| :--- | :--- |
+| **CLI Subscription** | Sign in to **Codex**, **Claude Code**, or **Antigravity** on the Companion machine. Models and reasoning efforts are discovered automatically. |
+| **Direct API Key** | Choose **API key / local endpoint** → select **OpenAI, OpenRouter, Anthropic, or Gemini** → paste your key (stored only in your Chrome profile). |
+| **On-Device / Local Server** | Choose **Local endpoint** and enter your OpenAI-compatible server URL. For verified **On this device** Ollama inference, set `PAINT_IT_BLACK_OLLAMA_ORIGIN=http://127.0.0.1:11434` on the Companion and disable Ollama cloud features. |
 
-- **CLI subscription:** Install and sign in to Codex, Claude Code, or Antigravity on the system running the Companion. These CLIs can use hosted inference.
-- **API key:** Choose **API key / local endpoint**, select OpenAI, OpenRouter, Anthropic, or Gemini, and paste your key. The **Model** field can use the provider default or a model ID you enter.
-- **Local endpoint:** Enter the address of your OpenAI-compatible model server. For **On this device**, configure `PAINT_IT_BLACK_OLLAMA_ORIGIN=http://127.0.0.1:11434` for the Companion, disable Ollama cloud features, and select an installed model. Settings distinguish verified on-device inference from other endpoints.
+Click **Test connection**, then import your resume:
 
-Optionally choose a **Reasoning effort** level and click **Test connection** to verify your backend. Under **Your resume**, you can set a custom **Resume archive folder** with **Browse…** (or by entering a local path) before importing.
+1. Select a text-based **`.pdf`** (run OCR first on scanned pages) or a self-contained **`.tex`** file (up to 8 MB).
+   - Choosing a file automatically expands the **Template** gallery if you want to try a RenderCV design.
+   - `.tex` files compile locally with zero AI calls and keep their own layout by default.
+   - `.pdf` files are formatted locally when possible, or converted with masked contact details via your selected AI backend — and verified against lost text before activation.
+2. Open the imported PDF preview (and compare against **View original PDF** if importing a PDF), then click **Use this resume**.
+   - Need a custom storage path? Expand **Archive folder location** and click **Browse…** to pick any local folder.
 
-Choose a text-based PDF or self-contained `.tex` file. To try a different design,
-expand **Resume template** and select a preview before clicking **Import my resume**.
-Run OCR first if any part of a PDF is a scan. A large image with too little
-selectable text can block the import to prevent silent omissions.
-
-With a local endpoint selected, the Companion can format some PDFs directly
-when it recognizes headings, dated jobs and bullet lists. Otherwise, it masks
-recognized contact details and sends the extracted text to the selected backend
-for conversion. The Companion checks the compiled page for lost text and
-contact details. A `.tex` file compiles locally and keeps its own layout by default.
-
-Setup shows how many editable bullets it found and warns when a template has
-no fields for automatic tailoring. Open the PDF preview and compare
-names, jobs, dates and numbers with the original before clicking **Use this resume**.
-Discard the review to try another template.
-
-If the setup page opened before the installer finished, click **Reconnect**.
-For a manual start without Native Messaging, run `npm start -- --pair` and enter
-the one-time terminal code in Setup.
+> **Tip:** If the setup page opened before the installer finished, click **Reconnect** (or click the retry indicator on the side panel's status chip). For manual starts without Native Messaging, run `npm start -- --pair` and paste the one-time terminal code in Setup.
 
 <details>
-<summary>See the setup screenshot</summary>
+<summary><strong>See the Setup & Settings screenshot</strong></summary>
 
 ![First-run setup in an earlier demo profile](docs/screenshots/onboarding.png)
 
 </details>
 
-## Change a resume template
+---
 
-For an existing editable draft, open **Resume Preview → TeX → Template**.
-Selecting a style renders a local preview with your current edits. Check the
-page count, line breaks and **Apply saved experience** setting, then click
-**Apply** to save a revision. **Original layout** restores the draft's own
-TeX layout while keeping your wording. A template change alone retains any
-already-published experience in that revision. To customize the generated style block by hand, switch
-templates first. The editor protects handwritten changes inside that block.
+## Daily Workflow
 
-The nine designs adapt [RenderCV](https://github.com/rendercv/rendercv)'s
-Classic, Engineering Classic, Engineering Résumés, Harvard, ModernCV, Sb2nov,
-Ink, Opal and Ember themes for pdfLaTeX. They style standard section titles,
-bullets and centered name blocks. They keep your document body, margins and
-entry commands. Local fonts and custom TeX commands can change the appearance
-from the examples. TeX sources with reduced line spacing use smaller headings
-to keep compact layouts. Switching styles needs no model or RenderCV account.
+### Tailor & refine in chat
+- **Capture a job posting:** Open a job tab and click the Paint It Black toolbar icon. Enable automatic capture for common job boards (Greenhouse, Lever, Ashby, Workday, LinkedIn) in Settings, or on any HTTPS careers site choose **Allow this site**, **Load once**, or **Paste manually**.
+- **Verified naming:** Before naming a resume, Paint It Black checks the company and position against the posting and browser title. Manual edits via **Edit job details** always take priority.
+- **Generate & iterate:** Click **Generate Resume** for a tailored draft, then chat naturally to rewrite summaries or bullets, add/delete/reorder bullets, rewrite skills, or apply `**bold**` formatting.
+- **Review before saving:** Every edit appears as a reviewable diff where you can tweak wording inline, pick specific changes, shorten bullets to fit the page target, **Apply**, or **Discard** — and pending previews survive closing the side panel.
+- **One-click export:** Click **Save PDF** (or **Save & Download PDF** on a pending preview), or choose a **Direct save folder** in Settings to export automatically.
 
-In Setup, **Keep original template and layout** is the default for TeX.
-For a PDF, use **View original PDF** or **Save original PDF** during import
-review for an exact copy. The editable conversion rebuilds the layout.
-Use the original TeX file to retain custom formatting while editing.
+### Live PDF Preview, Templates & TeX Split-Pane
+- Click **Preview** to inspect the rendered PDF in a dedicated viewer window.
+- Click **Templates** in the top toolbar to try any of the 9 RenderCV designs live without touching LaTeX code.
+- Toggle **TeX** to open the split-pane LaTeX editor with syntax highlighting, diagnostics, autocomplete, and isolated local rendering.
+- Adjust the **Page target** for assisted edits (while still being able to save longer manual renders), or restore any earlier revision with **Restore as Latest**.
 
-The local Companion writes explicit word spaces to newly rendered PDFs and
-disables letter-pair kerning and ligatures for basic Latin letters. It also
-keeps hyphenated keywords together by default. These settings help PDF
-readers recognize word boundaries. They can shift line breaks,
-so check the preview before applying. Saved TeX and earlier PDFs stay unchanged.
-Compiling the TeX outside the Companion uses your own compiler settings.
+### Experience Library & Draft Sections
+- Open **Experience library** to review bullets from your master resume (including commented-out bullets) or save casual notes (also available via **Save as experience** right in the chat box).
+- Click **Format for resume** to polish a note into a resume bullet with factual/ownership review checks, **Use my exact wording** to save without AI, or **Refine in chat** to collaborate on the wording.
+- On an active editable draft, you can also **add, replace, or remove entire resume sections** with a full PDF preview before applying.
+- Saved experiences are stored locally per master resume and are only reused when you explicitly ask.
 
-To run the PDF extraction regression with both PDF.js and pypdf, set
-`PAINT_PYPDF_PYTHON` to a Python executable with pypdf installed and run
-`PAINT_REQUIRE_NATIVE_TEX=1 node --test server/tests/resume-templates.test.mjs`.
-Python is optional for testing and is not used to render PDFs.
+### Resumes Archive & Updating Your Master Resume
+- Open **Resumes** to search and browse tailored resumes grouped by company and role, jump back to the original listing via **Job Post**, restore earlier versions, or permanently delete old archives.
+- **Updating your master:** Import your new master in **Setup & Settings → Use this resume**. New jobs immediately use the updated master while existing drafts stay intact in **Resumes** — when you reopen an older job, choose **Use updated master** or **Keep current draft** (and optionally delete unused previous imports).
 
-The [design settings](extension/shared/rendercv-designs.js) are bundled with
-the [RenderCV MIT license](extension/shared/RenderCV-LICENSE.txt). To refresh
-them from the [pinned source](https://github.com/rendercv/rendercv/tree/d7414127c931a3b6095017bcf95e44d0e61798bd),
-run `node scripts/import-rendercv-themes.mjs /path/to/rendercv`.
+---
 
-## Tailor a resume
+## Privacy by Design
 
-Open a job posting, click the Paint It Black toolbar icon, and select **Generate Resume**.
-The first result is saved locally. Click **Save PDF** or set a Direct save folder
-to export it automatically. Allow automatic capture for common job boards or a
-specific careers site in Settings. On other HTTPS careers sites, the panel offers
-**Allow this site** for future visits, **Load once** for the current posting, or
-**Paste manually**; until you allow the site, the panel's **Refresh** button
-reopens these choices. On other tabs, invoke the toolbar, shortcut, or context
-menu again, or paste the job description.
+- **Local files & builds:** Master resumes, tailored drafts, revision history, and `pdfLaTeX` compilation stay on your machine.
+- **Contact masking:** Contact headers stay local and recognized contact details are masked before tailoring or PDF-conversion requests are sent to your chosen AI backend.
+- **Authenticated loopback companion:** Chrome pairs with the local companion (`127.0.0.1:8787`) via Native Messaging or a one-time pairing code — API keys stay exclusively in your Chrome profile.
+- **Opt-in page access:** Job capture permissions are off by default; you decide whether to allow job boards, trust a specific careers site, load a single posting once, or paste manually.
 
-Before naming a new resume, the model checks the captured company and position
-against the job description and browser title. Use **Edit job details** to correct
-either field. Your edits take priority. If a field is still missing after analysis,
-the panel opens the editor so you can fill it in before saving.
-
-In chat, ask to rewrite a summary or bullet, add, delete, or reorder bullets, rewrite
-skills, or apply `**bold**` formatting. Before saving, the sidebar shows a
-review where you can edit wording inline, select changes, shorten bullets to fit,
-apply, or discard the preview. Pending previews stay available after closing the
-panel. Use **Save experience** when offered to save a verified fact for explicit
-reuse later.
-
-Open **Preview** to inspect the PDF or toggle **TeX** to edit the LaTeX source and
-render it locally. The **Page target** sets the limit for assisted edits. You can
-keep that target and save a longer manual render. Use **Save & Download PDF** to
-apply and export the preview in one action.
-
-The conversation records completed actions such as applying edits, discarding a
-preview, restoring a version and saving a PDF. These entries stay in the browser
-session and are excluded from the conversation sent to the model.
-
-Open **Resumes** in the side panel to browse tailored resumes by company and role.
-**View** opens the selected resume in the editor or the PDF viewer for read-only
-archives. **Job Post** opens the original listing when its link is available.
-**Restore as Latest** adds an older version to the same history. **Delete** permanently
-removes the selected archive and its versions after confirmation. Open **Settings →
-Set up & Advanced settings** to switch master resumes, change the **Resume archive
-folder**, or toggle **Resume preferences** (**Open Save As when a new PDF is generated**
-and **Fast mode**).
-
-To connect a local model server, choose **Local URL** in side panel **Settings**.
-Enter the server URL, click **Load models**, choose a model, and use **Test connection**
-before saving.
-
-Drafts are archived on your computer. AI requests send the relevant resume content,
-job description, company, position and available page title to the backend you choose.
-
-Open **Experience library** to review bullets from your master resume, including
-commented-out bullets, or add a casual note. You can also use **Save as experience**
-in the chat box before sending your message. Choose the resume target, then select
-**Format for resume** to turn the note into one editable bullet. This sends the
-note, target context, and a sample bullet to your selected AI backend.
-
-Review and edit the suggestion, then select **Confirm and save**. If a wording
-check flags a changed fact or contribution, revise the bullet or clarify the note
-before formatting again. Choose **Use my exact wording** to save without AI, or
-**Refine in chat** to work on the note with your chosen AI.
-
-The library stores the original note and approved wording locally under the
-selected master resume. Use or reference a saved experience explicitly when you
-want to reuse it. Removing an experience stops future reuse. Older PDF revisions
-preserve the content you saw at the time.
-
-### Update your master resume
-
-When upgrading Paint It Black, update the local companion and reload the Chrome
-extension together so the panel can identify each draft’s master.
-
-In Setup, choose the new file, click **Import my resume**, check the preview and
-click **Use this resume**. New jobs use this master immediately. Setup shows both
-import dates and offers **Delete previous master** for an unused managed import.
-You can keep the previous import even when deletion is available.
-
-When you open a job linked to an earlier master, choose **Use updated master**,
-then **Generate Resume**. The job details stay in the panel. The earlier draft,
-versions and pending preview remain available in **Resumes**. To continue editing
-the earlier draft, choose **Keep current draft**. You can choose **Switch master**
-later from the job header.
+---
 
 ## Architecture
 
@@ -224,22 +186,24 @@ later from the job header.
 flowchart TD
     Posting["Job posting in Chrome"] --> Panel["Side panel"]
     Panel <-->|"Authenticated local HTTP"| Companion["Local companion · port 8787"]
-    Panel -. Pair and wake .-> Wake["Chrome Native Messaging"]
+    Panel -. "Pair and wake" .-> Wake["Chrome Native Messaging"]
     Wake -.-> Companion
-    Master["Master resume and tailoring rules"] --> Companion
-    Companion <-->|"Prompt and edits"| AI["Selected AI agent or API"]
-    Companion <-->|"Review and explicit reuse"| Memory["Local experience library"]
-    Companion --> Apply["Validate edits and fit to the page target"]
-    Apply --> Compile["Compile with LaTeX"]
-    Compile --> Archive["Verified PDF and local revision history"]
-    Archive -->|"PDF via companion"| Preview["Chrome preview and Save PDF"]
+    Master["Master resume & tailoring rules"] --> Companion
+    Companion <-->|"Masked prompt & edits"| AI["Selected AI CLI, API, or Ollama"]
+    Companion <-->|"Review & explicit reuse"| Memory["Local experience library"]
+    Companion --> Apply["Validate edits & fit page target"]
+    Apply --> Compile["Compile locally with pdfLaTeX"]
+    Compile --> Archive["Verified PDF & revision history"]
+    Archive -->|"Live preview & Templates"| Preview["Chrome Preview, TeX Editor & Save PDF"]
 ```
 
-## Resources
+---
 
-- [Changelog](CHANGELOG.md)
-- [Setup skill for AI agents](.agents/skills/paint-it-black-setup/SKILL.md)
-- [Fictional computer science resume sample](resume-sample/)
+## Resources & Credits
 
-Inspired by [Resume Matcher](https://github.com/srbhr/Resume-Matcher) and
-[Reactive Resume](https://github.com/reactive-resume/reactive-resume).
+- [Changelog](CHANGELOG.md) — Full release and PR history
+- [Setup skill for AI agents](.agents/skills/paint-it-black-setup/SKILL.md) — Automated install & troubleshooting guide for coding agents
+- [Fictional resume sample](resume-sample/) — Sample LaTeX resume used in demos and tests
+- [RenderCV themes](extension/shared/RenderCV-LICENSE.txt) — Bundled under the MIT license
+
+Inspired by [Resume Matcher](https://github.com/srbhr/Resume-Matcher) and [Reactive Resume](https://github.com/reactive-resume/reactive-resume).

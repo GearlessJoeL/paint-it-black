@@ -167,11 +167,20 @@ function updateToolbarEnabled() {
 function updatePageBadge() {
   const local = tex.currentPdf();
   const candidate = local || remoteCandidate();
-  els.candidateStatus.hidden = !candidate;
-  els.candidateLabel.textContent = candidate?.conflict ? 'The saved draft changed. Review a fresh preview before applying.'
-    : candidate?.stale ? 'Earlier render · unsaved' : 'Unsaved PDF preview';
-  els.btnApplyCandidate.hidden = !candidate || Boolean(local);
+  const rendering = !tex.isOpen() && tex.isRendering();
+  const statusInfo = !tex.isOpen() ? tex.statusInfo() : { text: '', error: false };
+  const inlineError = !candidate && !rendering && statusInfo.error ? statusInfo.text : '';
+  els.candidateStatus.hidden = !candidate && !rendering && !inlineError;
+  els.candidateStatus.toggleAttribute('data-error', Boolean(inlineError));
+  els.candidateLabel.textContent = rendering ? 'Rendering template preview…'
+    : inlineError ? inlineError
+      : candidate?.conflict ? 'The saved draft changed. Review a fresh preview before applying.'
+        : candidate?.stale ? 'Earlier render · unsaved'
+          : local?.templateName ? `${local.templateName} · unsaved preview`
+            : 'Unsaved PDF preview';
+  els.btnApplyCandidate.hidden = !candidate || rendering || (Boolean(local) && tex.isOpen());
   els.btnApplyCandidate.disabled = !canApplyCandidate();
+  els.btnDiscardCandidate.hidden = !candidate || rendering;
   els.btnDiscardCandidate.disabled = state.savingCandidate || tex.isMutationPending();
   const pageTarget = currentPageTarget();
   els.candidateTarget.hidden = !candidate || candidate.pageCount <= pageTarget;
