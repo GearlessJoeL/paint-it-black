@@ -9,17 +9,28 @@
 Open a job posting, click **Generate Resume**, review edits in chat, choose a template, and save a one-page PDF.
 
 <p>
+  <a href="https://www.youtube.com/watch?v=KjYwS-nflNw"><img alt="Watch Demo on YouTube" src="https://img.shields.io/badge/YouTube-Watch%20Demo-FF0000?style=flat-square&logo=youtube&logoColor=white" /></a>
   <img alt="Chrome Extension" src="https://img.shields.io/badge/Chrome-Extension-111111?style=flat-square&logo=googlechrome&logoColor=white" />
   <img alt="Platforms" src="https://img.shields.io/badge/OS-macOS%20%7C%20Linux%20%7C%20WSL2-333333?style=flat-square" />
   <img alt="Bring Your Own AI" src="https://img.shields.io/badge/AI-CLI%20%7C%20API%20%7C%20Ollama-111111?style=flat-square" />
   <img alt="Local LaTeX" src="https://img.shields.io/badge/PDF-Local%20pdfLaTeX-333333?style=flat-square" />
 </p>
 
-[Highlights](#highlights) · [Templates](#9-instant-resume-templates) · [Quick Start](#quick-start) · [Daily Workflow](#daily-workflow) · [Privacy](#privacy-by-design) · [Architecture](#architecture)
+[Demo](#demo) · [Highlights](#highlights) · [Templates](#9-instant-resume-templates) · [Quick Start](#quick-start) · [Daily Workflow](#daily-workflow) · [Privacy](#privacy-by-design) · [Architecture](#architecture)
 
 </div>
 
 ---
+
+## Demo
+
+[![Watch the Paint It Black demo on YouTube](https://img.youtube.com/vi/KjYwS-nflNw/maxresdefault.jpg)](https://www.youtube.com/watch?v=KjYwS-nflNw)
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=KjYwS-nflNw"><strong>▶ Watch the full demo on YouTube</strong></a>
+</p>
+
+### Quick workflow preview
 
 ![Jane Doe uses Paint It Black in Chrome to tailor her resume for Northline’s Backend Engineer role, approve an edit, and save a PDF.](docs/screenshots/sidepanel-workflow.gif)
 
