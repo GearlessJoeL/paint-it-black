@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import { parseLatexLog, pdfLatexInput } from './latex.mjs';
 import { hasBalancedLatexBraces } from './latex-slots.mjs';
+import { stripLatexComments } from './latex-comments.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_SOURCE = 512 * 1024;
@@ -19,8 +20,9 @@ const STATUS_MS = 60_000;
 const SOURCE = 'resume.tex';
 const OUTPUTS = ['resume.pdf', 'resume.log', 'resume.aux', 'resume.out', 'resume.toc', 'resume.lof', 'resume.lot'];
 const EXEC_LIMITS = 'ulimit -t 16 && ulimit -f 16384 && ulimit -n 64 && ulimit -c 0 && exec "$@"';
-const TEX_ARGS = ['-progname=pdflatex', '-fmt=pdflatex', '-no-shell-escape', '-no-mktex=tex',
-  '-no-mktex=tfm', '-no-mktex=pk', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error', ...pdfLatexInput(SOURCE)];
+const COMMON_ARGS = ['-no-shell-escape', '-no-mktex=tex', '-no-mktex=tfm', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error'];
+const TEX_ARGS = ['-progname=pdflatex', '-fmt=pdflatex', '-no-mktex=pk', ...COMMON_ARGS, ...pdfLatexInput(SOURCE)];
+const XE_ARGS = ['-progname=xelatex', '-fmt=xelatex', '-no-parse-first-line', '-no-pdf', ...COMMON_ARGS, SOURCE];
 const RERUN = '^(LaTeX Warning: .*|\\(rerunfilecheck\\) +)Rerun to get (cross-references|outlines|annotations) right';
 const RERUN_WARNING = new RegExp(RERUN, 'im');
 const SAMPLE = '\\documentclass{article}\n\\begin{document}\nNative compiler preflight.\n\\end{document}\n';
@@ -140,6 +142,7 @@ function readAncestors(paths) {
 
 function seatbelt(runtime, work, program, args) {
   const output = OUTPUTS.map((filename) => path.join(work, filename));
+  if (path.basename(program) === 'xetex') output.push(path.join(work, 'resume.xdv'));
   const system = ['/System/Library', '/usr/lib', '/System/Volumes/Preboot/Cryptexes/OS', '/System/Cryptexes/OS',
     '/System/Volumes/Preboot/Cryptexes/Incoming/OS', '/System/Volumes/Preboot/Cryptexes/Rosetta'];
   const specials = ['/dev/null', '/dev/random', '/dev/urandom'];
@@ -358,12 +361,28 @@ function diagnostics(summary, exitCode, log) {
   return items;
 }
 
+// XeTeX would normally launch a shell to convert XDV. Run the two fixed
+// executables separately under the same file restrictions and deadline.
+async function xePrograms(runtime) {
+  if (process.platform !== 'darwin') return null;
+  const bin = path.dirname(runtime.compiler);
+  const programs = ['xetex', 'xdvipdfmx'].map((name) => path.join(bin, name));
+  const resolved = await Promise.all(programs.map(executable));
+  return programs.every((program, i) => program === resolved[i]) ? programs : null;
+}
+
 async function compileInScratch(runtime, latex, { signal, deadline }) {
+  const preamble = stripLatexComments(latex).split(/\\begin\s*\{document\}/, 1)[0];
+  const useXe = /^\s*%[ \t]*!TEX[ \t]+program[ \t]*=[ \t]*xelatex[ \t]*(?:\r?\n|$)/i.test(latex) ||
+    (!/\\if(?:PDFTeX|pdftex|XeTeX|xetex|LuaTeX|luatex)\b/.test(preamble) &&
+      /\\(?:usepackage|RequirePackage)(?:\s*\[[^\]]*\])?\s*\{[^}]*\b(?:fontspec|xeCJK)\b/.test(preamble));
+  const xe = useXe && await xePrograms(runtime);
+  if (useXe && !xe) return failure('This source needs an isolated macOS TeX Live installation with XeLaTeX and xdvipdfmx.');
   return scratch(os.tmpdir(), async (work) => {
     await fs.writeFile(path.join(work, SOURCE), latex, { flag: 'wx', mode: 0o600 });
     const linux = process.platform === 'linux';
     const details = linux ? runtime.command(runtime, work, runtime.sh, ['-c', LINUX_COMPILE, 'manual-tex', runtime.compiler, ...TEX_ARGS]) :
-      runtime.command(runtime, work, runtime.compiler, TEX_ARGS);
+      runtime.command(runtime, work, xe ? xe[0] : runtime.compiler, xe ? XE_ARGS : TEX_ARGS);
     const run = async () => {
       const result = await runSandbox(runtime, details, { signal, deadline });
       const log = linux ? result.stderr : await boundedFile(path.join(work, 'resume.log'), MAX_LOG);
@@ -384,6 +403,11 @@ async function compileInScratch(runtime, latex, { signal, deadline }) {
     const notices = diagnostics(summary, result.exitCode, logText);
     if (result.exitCode !== 0 || notices.some(({ severity }) => severity === 'error')) return { ok: false, diagnostics: notices };
     if (!log?.length) return failure('The compiler did not return bounded diagnostics.');
+    if (xe) {
+      const convert = runtime.command(runtime, work, xe[1], ['-q', '-o', 'resume.pdf', 'resume.xdv']);
+      const converted = await runSandbox(runtime, convert, { signal, deadline });
+      if (converted.stopped || converted.exitCode !== 0) return failure(converted.stopped || 'XeLaTeX could not convert the preview to PDF.');
+    }
     const pdfPath = path.join(work, 'resume.pdf');
     if (!linux && (await fs.lstat(pdfPath).catch(() => null))?.size > runtime.maxPdfBytes) {
       return failure(pdfSizeError(runtime.maxPdfBytes));

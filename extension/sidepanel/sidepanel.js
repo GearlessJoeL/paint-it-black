@@ -7,13 +7,14 @@ import {
   writePdfToFolder,
 } from './folder-store.js';
 import { wireExperienceLibrary } from './experience-library.js';
+import { jobGapConfirmation, wireJobGaps } from './job-gaps.js';
 import { getCliEffortOptions, getCliModelHint, getSavedApiModel } from './model-options.js';
 import { discoverLocalModels } from '../local-models.js';
 import { createApiModelPicker } from '../model-picker.js';
 import { testAgentConnection } from '../agent-connection.js';
 import { companionFetch } from '../companion-client.js';
 import { fetchPdf, savePdfAs } from '../pdf-files.js';
-import { candidateAction } from '../resume-candidates.js';
+import { candidateAction, GAP_PREVIEW_KEY } from '../resume-candidates.js';
 import {
   REVIEW_ACTIVITY_KEY, acknowledgeReviewActivity, onPdfSaved, pendingReviewActivities,
   reviewActivityForSession, reviewActivityText,
@@ -72,6 +73,7 @@ const TRACKING_QUERY_PARAMS = new Set([
   'lipi',
 ]);
 
+let jobGaps;
 const state = {
   settings: { ...DEFAULT_SETTINGS },
   health: null,
@@ -94,6 +96,7 @@ const state = {
   activeAbortController: null,
   activeRun: null,
   mutatingCandidate: false,
+  displayedGapPreview: null,
   browsingResumes: false,
   resumeId: '',
   resumeServerUrl: '',
@@ -1382,7 +1385,8 @@ function candidateNeedsPageTarget(draft) {
 }
 
 function canSaveCandidatePdf(draft, version) {
-  return Boolean(draft?.candidate && !draft.candidate.conflict && !candidateNeedsPageTarget(draft) &&
+  return Boolean(draft?.candidate && draft.candidate.review?.kind !== 'job-gaps' &&
+    !draft.candidate.conflict && !candidateNeedsPageTarget(draft) &&
     version === activeDraftVersion(draft));
 }
 
@@ -1390,9 +1394,17 @@ function renderActiveDraftStrip() {
   const result = state.lastResult;
   const candidate = result?.candidate;
   const needsPageTarget = candidateNeedsPageTarget(result);
+  const gaps = candidate?.review?.kind === 'job-gaps';
+  const zh = gaps && candidate.review.zh;
   els.candidateStrip.hidden = !candidate;
-  els.candidateLabel.textContent = 'Changes ready for review';
-  if (candidate?.conflict) els.candidateLabel.textContent = 'Draft changed. Review before applying.';
+  els.btnPreviewCandidate.textContent = zh ? '预览' : 'Preview';
+  els.btnApplyCandidate.textContent = zh ? '确认应用' : gaps ? 'Confirm changes' : 'Apply';
+  els.btnDiscardCandidate.textContent = zh ? '放弃' : 'Discard';
+  els.candidateLabel.textContent = zh ? '扬长避短 · 待确认' : gaps ? 'Job gaps · Review PDF' : 'Changes ready for review';
+  if (gaps && state.displayedGapPreview?.candidateId !== candidate.id) {
+    els.candidateLabel.textContent = zh ? '请先打开 PDF 预览' : 'Open the PDF to confirm';
+  }
+  if (candidate?.conflict) els.candidateLabel.textContent = zh ? '预览已失效，请放弃后重试' : 'Draft changed. Review before applying.';
   else if (needsPageTarget) els.candidateLabel.textContent = 'Choose a page target in Preview.';
   els.btnApplyCandidate.hidden = needsPageTarget;
   if (!result) {
@@ -1492,7 +1504,7 @@ async function changePageTarget() {
     const updated = await response.json();
     if (!response.ok) throw new Error(updated.error || 'Could not set the page target.');
     if (state.lastResult === draft && currentResumeServerUrl() === serverUrl) {
-      const candidate = draft.candidate && draft.candidate.mode !== 'manual' && updated.pageTarget !== draft.pageTarget
+      const candidate = draft.candidate && (draft.candidate.mode !== 'manual' || draft.candidate.review?.kind === 'job-gaps') && updated.pageTarget !== draft.pageTarget
         ? { ...draft.candidate, conflict: true } : draft.candidate;
       state.lastResult = { ...draft, pageTarget: updated.pageTarget, candidate };
       addCommand(`Set page target · ${updated.pageTarget} ${updated.pageTarget === 1 ? 'page' : 'pages'}`);
@@ -1519,7 +1531,15 @@ async function changeCandidate(action, { download = false } = {}) {
   state.mutatingCandidate = true;
   renderActiveDraftStrip();
   try {
-    const result = await candidateAction(serverUrl, draft.resumeId, action, { candidateId: candidate.id });
+    const fields = { candidateId: candidate.id };
+    if (action === 'apply' && candidate.review?.kind === 'job-gaps') {
+      if (download || !await validateActiveJobCapture()) return;
+      const jd = els.jdTextarea.value;
+      Object.assign(fields, await jobGapConfirmation(candidate, jd, state.displayedGapPreview));
+      if (!isCurrentDraft() || state.lastResult?.candidate?.id !== candidate.id ||
+          state.viewingVersion !== candidate.baseVersion || els.jdTextarea.value !== jd) return;
+    }
+    const result = await candidateAction(serverUrl, draft.resumeId, action, fields);
     if (action === 'discard') {
       if (!isCurrentDraft()) return;
       state.lastResult = { ...state.lastResult, candidate: null };
@@ -2761,7 +2781,10 @@ function setBusy(busy) {
   els.btnStop.disabled = state.activeRun?.state === 'cancelling';
   els.btnRestoreRevision.disabled = busy;
   els.btnSavePdf.disabled = state.mutatingCandidate || (busy && canSaveCandidatePdf(state.lastResult, state.viewingVersion));
-  els.btnApplyCandidate.disabled = Boolean(busy || state.mutatingCandidate || state.lastResult?.candidate?.conflict);
+  const candidate = state.lastResult?.candidate;
+  els.btnApplyCandidate.disabled = Boolean(busy || state.mutatingCandidate || candidate?.conflict ||
+    (candidate?.review?.kind === 'job-gaps' && (state.viewingVersion !== candidate.baseVersion || !canChatForCapture() ||
+      state.displayedGapPreview?.candidateId !== candidate.id)));
   els.btnDiscardCandidate.disabled = Boolean(busy || state.mutatingCandidate);
   els.draftPageBadge.disabled = busy || state.viewingVersion !== activeDraftVersion(state.lastResult);
   els.btnClearChat.disabled = busy;
@@ -2772,6 +2795,7 @@ function setBusy(busy) {
   }
   els.editorContextNote.textContent = restriction;
   els.editorContextNote.hidden = !restriction;
+  jobGaps?.sync();
 }
 
 async function triggerSaveAsDialog(url, filename, {
@@ -4065,11 +4089,15 @@ async function refreshExperienceScope(scope) {
 async function showSectionCandidate(candidate, scope) {
   if (!els.experiencesDialog.open || !isCurrentExperienceScope(scope) || candidate.resumeId !== scope.resumeId ||
       candidate.baseVersion !== scope.draftVersion || experienceResumeScope().draftVersion !== scope.draftVersion) return false;
+  els.experiencesDialog.close('section-review');
+  await showEditorCandidate(candidate);
+  return true;
+}
+
+async function showEditorCandidate(candidate) {
   state.lastResult = { ...state.lastResult, candidate };
   renderActiveDraftStrip();
-  els.experiencesDialog.close('section-review');
   await Promise.all([openPreviewFromGesture({ bumpNonce: true }), persistActiveSession()]);
-  return true;
 }
 
 function wireEvents() {
@@ -4077,10 +4105,22 @@ function wireEvents() {
   els.draftPageBadge.addEventListener('change', changePageTarget);
   els.btnSwitchRun.addEventListener('click', () => { void switchToRun(); });
   els.btnStopRun.addEventListener('click', () => { void stopActiveRun(); });
-  els.btnPreviewCandidate.addEventListener('click', () => { void openPreviewFromGesture(); });
+  els.btnPreviewCandidate.addEventListener('click', () => { void openPreviewFromGesture({ bumpNonce: true }); });
   els.btnApplyCandidate.addEventListener('click', () => { void changeCandidate('apply'); });
   els.btnDiscardCandidate.addEventListener('click', () => { void changeCandidate('discard'); });
   installClosedByFallback();
+  jobGaps = wireJobGaps({
+    getScope() {
+      const scope = experienceResumeScope();
+      const jobDescription = els.jdTextarea.value.trim();
+      if (!scope.draftVersion || !jobDescription || !canChatForCapture() || state.lastResult.candidate ||
+          state.mutatingCandidate || state.activeAbortController || runInProgress()) return null;
+      return { ...scope, jobDescription, pageTarget: state.lastResult.pageTarget ?? 1 };
+    },
+    validateCapture: validateActiveJobCapture,
+    onStaged: showEditorCandidate,
+    refresh: refreshActiveResume,
+  });
   wireExperienceLibrary({
     getServerUrl: currentResumeServerUrl,
     getResumeScope: experienceResumeScope,
@@ -4568,6 +4608,10 @@ function wireEvents() {
     }
 
     if (areaName !== 'session') return;
+    if (changes[GAP_PREVIEW_KEY]) {
+      state.displayedGapPreview = changes[GAP_PREVIEW_KEY].newValue;
+      if (state.lastResult?.candidate?.review?.kind === 'job-gaps') renderActiveDraftStrip();
+    }
     if (changes[MASTER_CHANGED_KEY]?.newValue?.serverUrl === normalizeServerUrl(state.settings.serverUrl)) {
       state.masterPrompt?.abort();
       state.masterPrompt = null;
@@ -4730,6 +4774,7 @@ async function init() {
   const win = await chrome.windows.getCurrent().catch(() => null);
   const tab = await getActiveTab().catch(() => null);
   state.hostWindowId = win?.id ?? tab?.windowId ?? null;
+  state.displayedGapPreview = (await chrome.storage.session.get(GAP_PREVIEW_KEY))[GAP_PREVIEW_KEY];
   wireEvents();
 
   const healthPromise = checkServerHealth();
