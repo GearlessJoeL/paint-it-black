@@ -4,6 +4,8 @@
 
 # Paint It Black
 
+<p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
 **Tailor your LaTeX resume to any job posting right inside Chrome — using your own AI, with your files staying local.**
 
 Open a job posting, click **Generate Resume**, review edits in chat, choose a template, and save a one-page PDF.
