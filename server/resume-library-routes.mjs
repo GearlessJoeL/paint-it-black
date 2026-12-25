@@ -9,14 +9,15 @@ import { ResumeLibrary } from './resume-library.mjs';
 import { createResumeEditor, RESUME_EDITOR_ORIGIN } from './resume-editor.mjs';
 import { activateResumeMaster, MAX_RESUME_UPLOAD_BYTES } from './resume-setup.mjs';
 import { resumeItemId, resumeMasterId } from './resume-workspaces.mjs';
-import { discardPendingEdit, peekPendingEdit } from './structured-edit-confirm.mjs';
+import { discardPendingEdit, hasPendingDraftEdit, peekPendingEdit } from './structured-edit-confirm.mjs';
+import { gapReviewStale } from './job-gap-review.mjs';
 import { TailorService } from './tailor-service.mjs';
 import { createReviewStore, publicCandidate, reviewError, reviewFingerprint } from './review-store.mjs';
 import { matchesSavedExperience } from './experience-overlay.mjs';
 
 const ACTION_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/(load|delete|pdf|tex)$/;
 const DETAILS_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})$/;
-const EDITOR_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/editor(?:\/(render|save|sections))?$/;
+const EDITOR_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/editor(?:\/(render|save|sections|gaps))?$/;
 const CANDIDATE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/candidate(?:\/(pdf))?$/;
 const VERSION_RESTORE_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/revisions\/(\d+)\/restore$/;
 const PAGE_TARGET_ROUTE = /^\/api\/resumes\/([a-f0-9]{64})\/page-target$/;
@@ -175,14 +176,15 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
       await candidateBase(item, candidate);
       return reviewStore.stage(resumeId, { ...candidate, sourceUrl: item.sourceUrl || '' });
     },
-    async checkSectionReview(item) {
+    async checkSectionReview(item, gapReview) {
       const tailor = await scopedService(item.workspace);
       const details = await tailor.getTailoredDetails(item.folderSlug);
       if (!details || details.activeVersion !== (item.activeVersion ?? item.versions.at(-1)?.version ?? 1)) {
         throw reviewError('The active resume changed. Reload its sections.', 'RESUME_VERSION_CONFLICT');
       }
       if (await readCandidate(item, tailor, details)) throw sectionReviewExists();
-      return details.pageTarget;
+      if (gapReview && hasPendingDraftEdit(service.registry, item)) throw sectionReviewExists();
+      return details;
     },
     stageSectionCandidate(resumeId, candidate, signal) {
       return inWorkspace(resumeId, async (item, workspace) => {
@@ -197,6 +199,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
           throw reviewError('The draft or page target changed. Reload the sections before previewing.', 'RESUME_VERSION_CONFLICT');
         }
         if (pending && !publishedReview(details, pending.id)) throw sectionReviewExists();
+        checkGapReview(item, candidate, details);
         await candidateBase(item, candidate);
         signal.throwIfAborted();
         return reviewStore.stage(resumeId, { ...candidate, replacesId: pending?.id, sourceUrl: item.sourceUrl || '' });
@@ -223,13 +226,17 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
         await file.close();
       }
     },
-    publish(resumeId, save) {
+    publish(resumeId, candidateId, save) {
       return inWorkspace(resumeId, async (item, workspace) => {
         if (item?.kind !== 'draft' || !item.canLoad) fail(409, 'This draft is no longer editable.');
-        const result = await save(await scopedService(workspace), item);
-        const published = result.revisions?.find(({ version }) => version === result.activeVersion)?.candidateId;
-        if (published) await reviewStore.remove(resumeId, published).catch(() => {});
-        return presentDraft(result, workspace);
+        return reviewStore.use(resumeId, async (entry, remove) => {
+          if (!candidateId || entry?.id !== candidateId) {
+            throw reviewError('This preview was discarded or replaced. Open the latest preview.', 'RENDER_STALE');
+          }
+          const result = await save(await scopedService(workspace), item);
+          await remove().catch(() => {});
+          return presentDraft(result, workspace);
+        });
       });
     },
   });
@@ -357,7 +364,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     if (req.method === 'POST' && edit) {
       requireEditorRequest(req);
       const [ , resumeId, operation ] = edit;
-      const body = await readJsonBody(req, operation === 'render' ? 4 * 1024 * 1024 : 16 * 1024);
+      const body = await readJsonBody(req, operation === 'render' ? 4 * 1024 * 1024 : operation === 'gaps' ? 512 * 1024 : 16 * 1024);
       if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Invalid editor request.');
       const abort = new AbortController();
       res.once('close', () => { if (!res.writableEnded) abort.abort(); });
@@ -470,7 +477,15 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
   }
 
   function sectionReviewExists() {
-    return reviewError('Review or discard the current candidate before previewing another section change.', 'RESUME_REVIEW_EXISTS');
+    return reviewError('Review or discard the pending changes before starting another review.', 'RESUME_REVIEW_EXISTS');
+  }
+
+  function checkGapReview(item, entry, details) {
+    if (entry.review?.kind !== 'job-gaps') return;
+    if (hasPendingDraftEdit(service.registry, item)) throw sectionReviewExists();
+    if (gapReviewStale(entry.review, details) || entry.basePageTarget !== details.pageTarget) {
+      throw reviewError('The job, page target or preview changed or expired. Discard it and check again.', 'RESUME_VERSION_CONFLICT');
+    }
   }
 
   async function readCandidate(item, tailor, details) {
@@ -478,7 +493,8 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
     if (!entry) return null;
     const existing = details || await tailor.getTailoredDetails(item.folderSlug);
     if (publishedReview(existing, entry.id)) return null;
-    const conflict = (entry.basePageTarget !== undefined && entry.basePageTarget !== existing?.pageTarget) ||
+    const conflict = gapReviewStale(entry.review, existing) ||
+      (entry.basePageTarget !== undefined && entry.basePageTarget !== existing?.pageTarget) ||
       await candidateBase(item, entry).then(() => false, () => true);
     return { ...publicCandidate(entry), conflict };
   }
@@ -525,6 +541,12 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
             draft: presentDraft(existing, workspace), revision: { ...saved, ...archivedFiles(resumeId, { pdf: true, tex: true }, saved.version) } };
         }
         if (entry?.id !== candidateId) throw reviewError('This candidate is unavailable.', 'RESUME_REVIEW_NOT_FOUND', 404);
+        if (entry.review?.kind === 'job-gaps') {
+          checkGapReview(item, entry, existing);
+          if (body.confirmJobHash !== entry.review.jobHash || body.confirmPdfHash !== entry.pdfHash || body.pageTarget !== undefined) {
+            throw reviewError('Open the PDF and confirm in the side panel with the same job description.', 'RESUME_VERSION_CONFLICT');
+          }
+        }
         if (entry.basePageTarget !== undefined && entry.basePageTarget !== existing?.pageTarget) {
           throw reviewError('The page target changed. Review a new candidate before applying.', 'RESUME_VERSION_CONFLICT');
         }
@@ -532,6 +554,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
             body.pageTarget < 1)) fail(400, 'Choose a valid manual page target.');
         const base = await candidateBase(item, entry);
         async function checkExperience() {
+          if (entry.review?.kind === 'job-gaps') checkGapReview(item, entry, await tailor.getTailoredDetails(item.folderSlug));
           if (!entry.evidenceHash && !entry.applied) return;
           const master = await readExperienceMaster(resumeId, item.masterFilename);
           if (entry.evidenceHash && reviewFingerprint(0, master.masterTex) !== entry.evidenceHash) {

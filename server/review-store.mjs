@@ -32,8 +32,8 @@ export function reviewFingerprint(version, bytes) {
   return createHash('sha256').update(String(version) + '\0').update(bytes).digest('hex');
 }
 
-function pdfDigest(pdf) {
-  return createHash('sha256').update(pdf).digest('hex');
+function digest(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 export function publicCandidate(entry) {
@@ -81,7 +81,7 @@ export function createReviewStore(dataDir) {
       id: candidateId || randomUUID(), resumeId, baseVersion, baseFingerprint, pageTarget,
       pageCount: logSummary.pageCount, mode, changeSummary, warnings, createdAt: new Date().toISOString(),
       sourceUrl, evidenceHash, review, basePageTarget,
-      latex, pdf: pdf.toString('base64'), pdfHash: pdfDigest(pdf), logSummary, experience,
+      latex, latexHash: digest(latex), pdf: pdf.toString('base64'), pdfHash: digest(pdf), logSummary, experience,
     };
     if (applied) {
       const { id, targetKey, text, formattedText, wordingMode, masterFingerprint, masterFilename } = applied;
@@ -113,7 +113,12 @@ export function createReviewStore(dataDir) {
 
   function rendered(entry) {
     const pdf = Buffer.from(entry.pdf, 'base64');
-    if (pdf.length > MAX_PDF || pdfDigest(pdf) !== entry.pdfHash) {
+    if (entry.latexHash !== undefined || entry.review?.kind === 'job-gaps') {
+      if (typeof entry.latex !== 'string' || digest(entry.latex) !== entry.latexHash) {
+        throw reviewError('The saved source preview is damaged. Render your changes again.', 'RESUME_REVIEW_INVALID', 422);
+      }
+    }
+    if (pdf.length > MAX_PDF || digest(pdf) !== entry.pdfHash) {
       throw reviewError('The saved PDF preview is damaged. Render your changes again.', 'RESUME_REVIEW_INVALID', 422);
     }
     return { pdf, latex: entry.latex, logSummary: entry.logSummary, experience: entry.experience };

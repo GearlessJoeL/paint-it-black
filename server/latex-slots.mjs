@@ -234,6 +234,19 @@ function trimmedRange(text, start, end) {
   };
 }
 
+// A de-emphasized passage is still editable. Keep the formatting outside
+// the editable range without authorizing new commands in proposed updates.
+export const SOFTEN_OPEN = '\\begingroup\\footnotesize{}';
+export const SOFTEN_CLOSE = '\\endgroup';
+
+export function innerTextRange(source, start, end) {
+  if (source.startsWith(SOFTEN_OPEN, start) && source.endsWith(SOFTEN_CLOSE, end) &&
+      end - start > SOFTEN_OPEN.length + SOFTEN_CLOSE.length) {
+    return { start: start + SOFTEN_OPEN.length, end: end - SOFTEN_CLOSE.length, softened: true };
+  }
+  return { start, end };
+}
+
 function plainListItems(body, offset) {
   const items = [];
   const lists = [];
@@ -247,7 +260,8 @@ function plainListItems(body, offset) {
     const braced = groupEnd >= 0 && groupEnd < range.end && /^\s*}*\s*$/.test(body.slice(groupEnd + 1, range.end));
     const start = braced ? range.start + 1 : range.start;
     const contentEnd = braced ? groupEnd : range.end;
-    const content = body.slice(start, contentEnd).trim();
+    const inner = innerTextRange(body, start, contentEnd);
+    const content = body.slice(inner.start, inner.end).trim();
     // In custom templates the first item can be a role heading before a
     // nested list. Protect date-only and formatted heading lines while still
     // allowing narrative achievements that mention a year.
@@ -312,7 +326,7 @@ export function visibleResumeBulletStarts(tex) {
  * - `B1..Bn` for \resumeItem or uncomplicated \item bullets in editable sections.
  * - `SKILLS`, `SKILLS2`, ... for editable skills items or section bodies.
  */
-export function extractLatexSlots(tex) {
+export function extractLatexSlots(tex, { includeOtherBullets = false } = {}) {
   const source = String(tex || '');
   if (!source) return { slots: [], hasSlots: false };
 
@@ -334,7 +348,7 @@ export function extractLatexSlots(tex) {
     const summary = SUMMARY_SECTION_RE.test(title);
     // A field-specific work heading needs a dated entry before any of its
     // content can be treated as employment history.
-    const requiresDatedRole = !skills && !summary && !EDITABLE_BULLET_SECTIONS.some((pattern) => pattern.test(title));
+    const requiresDatedRole = !includeOtherBullets && !skills && !summary && !EDITABLE_BULLET_SECTIONS.some((pattern) => pattern.test(title));
     if (requiresDatedRole && (!FIELD_WORK_RE.test(title) || !sec.customRoles)) continue;
 
     const body = visible.slice(sec.bodyStart, sec.bodyEnd);
@@ -366,7 +380,8 @@ export function extractLatexSlots(tex) {
       itemRe.lastIndex = closeAbs - sec.bodyStart + 1;
     }
     if (!items.length && (skills || (summary && !slots.some(({ id }) => id === 'INTRO')))) {
-      const range = trimmedRange(visible, sec.bodyStart, sec.bodyEnd);
+      const trimmed = trimmedRange(visible, sec.bodyStart, sec.bodyEnd);
+      const range = innerTextRange(source, trimmed.start, trimmed.end);
       const content = source.slice(range.start, range.end);
       if (content && isInlineResumeLatex(content)) {
         const slot = { label: sec.title, content, ...range };
@@ -374,7 +389,8 @@ export function extractLatexSlots(tex) {
         else slots.push({ id: 'INTRO', kind: 'intro', ...slot });
       }
     }
-    for (const item of items.sort((a, b) => a.start - b.start)) {
+    for (const rawItem of items.sort((a, b) => a.start - b.start)) {
+      const item = { ...rawItem, ...innerTextRange(source, rawItem.start, rawItem.end) };
       if (requiresDatedRole && !sec.customRoles.findLast(({ start }) => start < item.itemStart)?.args.length) continue;
       const content = source.slice(item.start, item.end).trim();
       if (!content || !isInlineResumeLatex(content)) continue;
