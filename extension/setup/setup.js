@@ -16,6 +16,7 @@ import { wireJobBoardPermission } from '../shared/job-permissions.js';
 import { companionFetch, pairCompanion, pairCompanionWithCode } from '../companion-client.js';
 import { pdfTabUrl } from '../pdf-files.js';
 import { MASTER_CHANGED_KEY, masterLabel, readMasterContext, showMasterChange } from '../shared/master-change.js';
+import { applyI18n, getLanguage, isZh, normalizeLanguage, setLanguage, t } from '../shared/i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const ids = [
@@ -32,6 +33,7 @@ const ids = [
   'success-title', 'import-capabilities', 'activate-import', 'discard-import', 'resume-folder-hint',
   'done', 'setup-form', 'auto-save-as', 'setting-fast-mode', 'save-settings', 'save-status',
   'btn-ats-permission', 'ats-permission-status',
+  'btn-setup-lang-toggle', 'setup-lang-toggle-label', 'btn-pref-lang-en', 'btn-pref-lang-zh',
 ];
 const els = Object.fromEntries(ids.map((id) => [id, $(id)]));
 const templatePicker = createTemplatePicker({
@@ -52,7 +54,6 @@ const apiModelPicker = createApiModelPicker({
   input: els['api-model'],
   manual: els['api-model-manual'],
   back: els['api-model-back'],
-  defaultLabel: 'Provider default',
 });
 
 const state = {
@@ -87,7 +88,7 @@ function serverUrl() {
     url.username || url.password || url.search || url.hash ||
     !['', '/'].includes(url.pathname)
   ) {
-    throw new Error('Use the HTTP address of the companion on this computer, such as http://127.0.0.1:8787.');
+    throw new Error(t('setup.serverUrlInvalid'));
   }
   return url.origin;
 }
@@ -105,7 +106,7 @@ function validateApiBaseUrl() {
     ['http:', 'https:'].includes(url.protocol) &&
     !url.username && !url.password && !url.search && !url.hash;
   if (!valid) {
-    input.setCustomValidity('Enter an HTTP or HTTPS URL without credentials, a query, or a fragment.');
+    input.setCustomValidity(t('setup.apiBaseUrlInvalid'));
   }
   return Boolean(valid);
 }
@@ -132,10 +133,10 @@ async function refreshMaster(origin, { changed = false, imported = false } = {})
   const context = await readMasterContext(origin);
   if (origin !== serverUrl()) return;
   label.hidden = !context.active;
-  label.textContent = context.active ? `Active master · ${masterLabel(context.active)}` : '';
+  label.textContent = context.active ? t('setup.activeMasterPrefix', { label: masterLabel(context.active) }) : '';
   if (imported && context.active && context.previous) {
     const choice = await showMasterChange(origin, context);
-    if (choice === 'deleted') setSaveStatus('Previous master deleted. The updated master is active.', 'saved');
+    if (choice === 'deleted') setSaveStatus(t('setup.previousMasterDeleted'), 'saved');
   }
 }
 
@@ -160,9 +161,9 @@ async function request(endpoint, options = {}, origin = serverUrl()) {
   const response = await companionFetch(origin, endpoint, options);
   const result = await response.json().catch(() => ({}));
   if (response.status === 404 && endpoint === '/api/setup/status') {
-    throw new Error('The companion needs an update. Run Setup.command or bash scripts/setup.sh in the project folder, then reconnect.');
+    throw new Error(t('setup.companionNeedsUpdate'));
   }
-  if (!response.ok) throw new Error(result.error || `The companion returned HTTP ${response.status}.`);
+  if (!response.ok) throw new Error(result.error || t('resumes.httpError', { status: response.status }));
   return result;
 }
 
@@ -224,7 +225,7 @@ function refreshSaveButton({ preserveStatus = false } = {}) {
   const dirty = Object.keys(changedSettings()).length > 0 || isArchiveDirty();
   els['save-settings'].disabled = state.importing || state.saving || state.archiveSaving || state.archivePicking || !dirty;
   if (!preserveStatus) {
-    if (dirty) setSaveStatus('Unsaved changes');
+    if (dirty) setSaveStatus(t('setup.unsavedChanges'));
     else if (els['save-status'].dataset.state !== 'saved') setSaveStatus('');
   }
 }
@@ -234,14 +235,53 @@ function setConnectionDetail(text = '') {
   els['connection-detail'].hidden = !text;
 }
 
+function syncLanguageControls() {
+  const lang = getLanguage();
+  const zh = isZh(lang);
+  if (els['btn-pref-lang-en']) els['btn-pref-lang-en'].setAttribute('aria-pressed', String(!zh));
+  if (els['btn-pref-lang-zh']) els['btn-pref-lang-zh'].setAttribute('aria-pressed', String(zh));
+  if (els['setup-lang-toggle-label']) els['setup-lang-toggle-label'].textContent = zh ? 'EN' : '中文';
+  if (els['btn-setup-lang-toggle']) {
+    els['btn-setup-lang-toggle'].setAttribute('aria-label', t('common.languageSwitchAria'));
+    els['btn-setup-lang-toggle'].title = t('common.languageSwitchAria');
+  }
+}
+
+function applyLanguageUI() {
+  document.title = t('setup.docTitle');
+  applyI18n();
+  syncLanguageControls();
+  applyPageHeading();
+  if (state.health) {
+    els['connection-status'].textContent = state.ready ? t('common.connected') : t('setup.setupNeeded');
+    if (!state.ready) setConnectionDetail(t('setup.latexSetupDetail'));
+  } else {
+    els['connection-status'].textContent = els.retry.disabled ? t('common.checking') : t('setup.notConnected');
+  }
+  renderBackend({ preserveSaveStatus: true });
+  refreshSaveButton({ preserveStatus: true });
+}
+
+async function switchSetupLanguage(nextLang) {
+  const normalized = normalizeLanguage(nextLang);
+  if (normalized === getLanguage()) return;
+  setLanguage(normalized);
+  applyLanguageUI();
+  try {
+    state.settings = await saveSettings({ language: normalized });
+  } catch {
+    setSaveStatus(t('setup.settingsSaveError'), 'error');
+  }
+}
+
 function applyPageHeading() {
   if (state.settings.setupComplete) {
-    els['page-title'].textContent = 'Setup & settings';
+    els['page-title'].textContent = t('setup.pageTitleReturning');
     els['page-intro'].textContent = '';
     els['page-intro'].hidden = true;
   } else {
-    els['page-title'].textContent = 'Your resume, ready to tailor.';
-    els['page-intro'].textContent = 'Everything stays local except the AI backend you choose.';
+    els['page-title'].textContent = t('setup.pageTitleFirst');
+    els['page-intro'].textContent = t('setup.pageIntroFirst');
     els['page-intro'].hidden = false;
   }
 }
@@ -255,25 +295,25 @@ function setBackendBadge(text, { ready = false, error = false } = {}) {
 
 function updateBackendStatusBadge() {
   if (state.agentTestState === 'testing') {
-    setBackendBadge('Testing…');
+    setBackendBadge(t('setup.testing'));
     return;
   }
   if (state.agentTestState === 'ok') {
-    setBackendBadge('Connected', { ready: true });
+    setBackendBadge(t('common.connected'), { ready: true });
     return;
   }
   if (state.agentTestState === 'error') {
-    setBackendBadge('Connection failed', { error: true });
+    setBackendBadge(t('setup.connectionFailed'), { error: true });
     return;
   }
   if (!state.health) {
-    setBackendBadge(els.retry.disabled ? 'Checking…' : 'Offline');
+    setBackendBadge(els.retry.disabled ? t('common.checking') : t('common.offline'));
     return;
   }
 
   if (els.agent.value === 'api') {
     if (isLocalEndpoint()) {
-      setBackendBadge(state.localEndpointReachable ? 'Connected' : 'Not connected', {
+      setBackendBadge(state.localEndpointReachable ? t('common.connected') : t('setup.notConnected'), {
         ready: state.localEndpointReachable,
       });
       return;
@@ -281,17 +321,17 @@ function updateBackendStatusBadge() {
     const apiAgent = state.health.agents?.find((entry) => entry.id === 'api');
     const providerKey = els['api-provider'].value;
     const hasCredentials = Boolean(els['api-key'].value.trim() || apiAgent?.envKeys?.[providerKey]);
-    setBackendBadge(hasCredentials ? 'Ready to test' : 'API key needed');
+    setBackendBadge(hasCredentials ? t('setup.readyToTest') : t('setup.apiKeyNeeded'));
     return;
   }
 
   const agent = agentStatus();
   if (agent?.installed && agent?.authenticated) {
-    setBackendBadge('Connected', { ready: true });
+    setBackendBadge(t('common.connected'), { ready: true });
   } else if (agent?.installed) {
-    setBackendBadge('Sign-in needed');
+    setBackendBadge(t('setup.signInNeeded'));
   } else {
-    setBackendBadge('Not installed');
+    setBackendBadge(t('setup.notInstalled'));
   }
 }
 
@@ -317,7 +357,7 @@ async function runAgentConnectionTest() {
   agentTestRequest = controller;
   state.agentTestState = 'testing';
   els['test-agent-connection'].disabled = true;
-  setAgentTestStatus('Testing connection…');
+  setAgentTestStatus(t('setup.testingConnection'));
   updateBackendStatusBadge();
   try {
     const validatedUrl = serverUrl();
@@ -335,7 +375,7 @@ async function runAgentConnectionTest() {
     });
     if (agentTestRequest === controller) {
       state.agentTestState = 'ok';
-      setAgentTestStatus('Connection successful.');
+      setAgentTestStatus(t('sp.connectionSuccessful'));
       updateBackendStatusBadge();
     }
   } catch (error) {
@@ -362,9 +402,9 @@ function cancelLocalModelRequest() {
 }
 
 function localModelHint(count) {
-  if (count === 1) return 'One installed model found.';
-  if (count > 1) return 'Choose an installed model or enter its model ID.';
-  return 'The endpoint reported no models. Load one on your local server and refresh, or enter a model ID manually.';
+  if (count === 1) return t('setup.localModelOne');
+  if (count > 1) return t('setup.localModelMany');
+  return t('setup.localModelNone');
 }
 
 async function refreshLocalModelList() {
@@ -374,9 +414,9 @@ async function refreshLocalModelList() {
   const refresh = els['refresh-local-models'];
   const hint = els['api-model-hint'];
   refresh.disabled = !state.health || state.importing;
-  apiModelPicker.setModels([], 'Select a model');
+  apiModelPicker.setModels([], t('sp.selectModel'));
   if (!state.health) {
-    hint.textContent = 'Connect the companion to load local models, or enter a model ID manually.';
+    hint.textContent = t('setup.localModelNeedCompanion');
     updateBackendStatusBadge();
     return;
   }
@@ -385,7 +425,7 @@ async function refreshLocalModelList() {
   const controller = new AbortController();
   localModelsRequest = controller;
   refresh.disabled = true;
-  hint.textContent = 'Loading models from your local endpoint…';
+  hint.textContent = t('setup.localModelLoading');
   updateBackendStatusBadge();
   try {
     const models = await discoverLocalModels({
@@ -397,12 +437,12 @@ async function refreshLocalModelList() {
     });
     if (localModelsRequest !== controller) return;
     state.localEndpointReachable = true;
-    apiModelPicker.setModels(models, models.length === 1 ? 'Auto (only installed model)' : 'Select a model');
+    apiModelPicker.setModels(models, models.length === 1 ? t('setup.autoOnlyInstalledModel') : t('sp.selectModel'));
     hint.textContent = localModelHint(models.length);
   } catch (error) {
     if (localModelsRequest !== controller) return;
     state.localEndpointReachable = false;
-    hint.textContent = `${error.message} You can still enter a model ID manually.`;
+    hint.textContent = t('setup.localModelErrorSuffix', { error: error.message });
   } finally {
     if (localModelsRequest === controller) {
       localModelsRequest = null;
@@ -416,28 +456,26 @@ function renderApiModels(isApi, provider, apiAgent) {
   const local = isLocalEndpoint();
   const providerKey = els['api-provider'].value;
   els['refresh-local-models'].hidden = !local;
-  els['api-base-url-label'].textContent = local ? 'Local endpoint base URL (optional)' : 'API base URL (optional)';
-  els['api-base-url'].placeholder = provider?.baseUrl || (local ? 'http://127.0.0.1:11434/v1' : 'Default provider endpoint');
+  els['api-base-url-label'].textContent = local ? t('setup.localBaseUrl') : t('setup.apiBaseUrl');
+  els['api-base-url'].placeholder = provider?.baseUrl || (local ? 'http://127.0.0.1:11434/v1' : t('setup.defaultProviderEndpoint'));
   els['api-base-url-hint'].hidden = !local;
-  els['api-key'].placeholder = local ? 'Optional local API key' : 'Your provider API key';
+  els['api-key'].placeholder = local ? t('setup.localApiKeyPlaceholder') : t('setup.apiKeyPlaceholder');
 
   if (local) {
-    els['api-key-hint'].textContent = 'Enter a key only if your local endpoint requires one.';
+    els['api-key-hint'].textContent = t('setup.apiKeyHintLocal');
     void refreshLocalModelList();
     return;
   }
 
   if (apiAgent?.envKeys?.[providerKey] && provider?.envVar) {
-    els['api-key-hint'].textContent =
-      `Leave blank to use ${provider.envVar} from the companion. Saved only in this Chrome profile.`;
+    els['api-key-hint'].textContent = t('setup.apiKeyHintEnv', { envVar: provider.envVar });
   } else {
-    els['api-key-hint'].textContent =
-      "Saved only in this Chrome profile. Never saved with your resume. Leave blank to use the companion's existing provider credentials.";
+    els['api-key-hint'].textContent = t('setup.apiKeyHintHosted');
   }
 
   cancelLocalModelRequest();
   const models = isApi ? provider?.models || [] : [];
-  apiModelPicker.setModels(models, 'Provider default');
+  apiModelPicker.setModels(models, t('modelPicker.providerDefault'));
   els['api-model-hint'].textContent = '';
 }
 
@@ -464,19 +502,19 @@ function updateNotice() {
       selection.apiBaseUrl === getLocalApiSettings(state.settings).apiBaseUrl,
   });
   const credentialHint = selection.agentId === 'api' && configuredOrigin && !selection.apiBaseUrl && selection.apiKey
-    ? ' Enter the endpoint URL to use your API key with this address.' : '';
-  els['backend-disclosure'].textContent = `${route.detail}${credentialHint} Tailoring can send job text, relevant resume evidence, and your message.`;
+    ? t('sp.backendCredentialLocal') : '';
+  els['backend-disclosure'].textContent = `${route.detail}${credentialHint}${t('setup.disclosureSuffix')}`;
   const format = file && resumeUploadFormat(file);
   templatePicker.setFormat(format);
   const pdfNotice = selection.agentId === 'api' && selection.apiProvider === 'local'
-    ? 'The Companion first checks whether it can format the PDF directly. If needed, it sends the masked text to your selected model server.'
-    : 'PDF conversion uses your selected AI backend. Review the editable result before using it. Provider usage charges may apply.';
+    ? t('setup.pdfNoticeLocal')
+    : t('setup.pdfNoticeCloud');
   const notice = !file
     ? ''
     : !format
-      ? 'Choose a PDF or LaTeX (.tex) resume up to 8 MB.'
+      ? t('setup.fileInvalidNotice')
       : format === 'tex'
-        ? 'Your LaTeX file will be compiled locally. This import does not send it to an AI backend.'
+        ? t('setup.texNotice')
         : pdfNotice;
   els['sharing-notice'].textContent = notice;
   els['sharing-notice'].hidden = !notice;
@@ -500,7 +538,7 @@ function renderBackend({
   renderApiModels(isApi, provider, apiAgent);
   const models = isApi ? [] : agent?.models || [];
   els.model.replaceChildren(
-    new Option('Backend default', ''),
+    new Option(t('setup.backendDefault'), ''),
     ...models
       .filter((entry) => entry.id && entry.id !== 'default' && entry.id !== 'cli-default')
       .map((entry) => new Option(entry.label || entry.id, entry.id)),
@@ -508,12 +546,14 @@ function renderBackend({
   if ([...els.model.options].some((option) => option.value === preferredModel)) els.model.value = preferredModel;
   let detail = '';
   if (!state.health) {
-    detail = 'Connect the companion to discover installed agents and their models.';
+    detail = t('setup.backendConnectHint');
   } else if (!isApi) {
     if (!agent?.installed) {
-      detail = `${agent?.label || els.agent.selectedOptions[0]?.textContent || 'The selected CLI'} is not installed. Install and sign in to it, then reconnect, or choose API key / local endpoint.`;
+      detail = t('setup.backendNotInstalled', {
+        name: agent?.label || els.agent.selectedOptions[0]?.textContent || t('setup.selectedCliFallback'),
+      });
     } else if (!agent.authenticated) {
-      detail = agent.message || 'Sign in to the selected CLI in your terminal, then reconnect.';
+      detail = agent.message || t('setup.backendSignInHint');
     } else if (['codex', 'claude'].includes(agent.id)) {
       detail = getCliModelHint(agent);
     }
@@ -531,7 +571,7 @@ async function browseArchiveDir() {
   state.archivePicking = true;
   refreshArchiveControls();
   refreshSaveButton({ preserveStatus: true });
-  setArchiveStatus('Choose a folder in the system dialog…');
+  setArchiveStatus(t('setup.browseArchivePrompt'));
   let selectedPath = '';
   try {
     const result = await request('/api/setup/archive/pick', {
@@ -561,13 +601,13 @@ async function applyArchiveDir({ reset = false } = {}) {
   if (state.importing || state.archiveSaving || !state.health) return false;
   const target = els['archive-dir'].value.trim();
   if (!reset && !target) {
-    setArchiveStatus('Enter a local folder path.', 'error');
+    setArchiveStatus(t('setup.enterLocalFolderPath'), 'error');
     return false;
   }
   state.archiveSaving = true;
   refreshArchiveControls();
   refreshSaveButton({ preserveStatus: true });
-  setArchiveStatus(reset ? 'Resetting archive folder…' : 'Updating archive folder…');
+  setArchiveStatus(reset ? t('setup.resettingArchive') : t('setup.updatingArchive'));
   try {
     const result = await request('/api/setup/archive', {
       method: 'POST',
@@ -579,8 +619,8 @@ async function applyArchiveDir({ reset = false } = {}) {
     state.archiveCustom = Boolean(result.resumeArchiveRoot);
     els['archive-dir'].value = displayDir;
     const summary = result.resumeConfigured
-      ? `Archive updated · Found ${result.masters?.join(', ') || 'resume.tex'}`
-      : 'Archive updated · Ready to import a resume below';
+      ? t('setup.archiveUpdatedFound', { masters: result.masters?.join(', ') || 'resume.tex' })
+      : t('setup.archiveUpdatedReady');
     setArchiveStatus(summary, 'saved');
     void refreshMaster(serverUrl(), { changed: true }).catch(() => {});
     setConnectionDetail('');
@@ -604,8 +644,8 @@ async function connect() {
   state.archiveDir = '';
   state.archiveCustom = false;
   els.retry.disabled = true;
-  els.retry.textContent = 'Reconnect';
-  els['connection-status'].textContent = 'Checking…';
+  els.retry.textContent = t('common.reconnect');
+  els['connection-status'].textContent = t('common.checking');
   els['connection-status'].dataset.ready = 'false';
   setArchiveStatus('');
   refreshArchiveControls();
@@ -627,7 +667,7 @@ async function connect() {
     state.ready = Boolean(health.latex?.installed);
     els['install-help'].hidden = state.ready;
     els['manual-pairing'].hidden = true;
-    els['connection-status'].textContent = state.ready ? 'Connected' : 'Setup needed';
+    els['connection-status'].textContent = state.ready ? t('common.connected') : t('setup.setupNeeded');
     els['connection-status'].dataset.ready = String(state.ready);
     const archiveDir = status.resumeArchiveRoot || status.defaultArchiveRoot || status.resumeRepoDir || '';
     void refreshMaster(serverUrl()).catch(() => {});
@@ -640,9 +680,7 @@ async function connect() {
       els['archive-dir'].value = archiveDir;
     }
     refreshArchiveControls();
-    setConnectionDetail(state.ready
-      ? ''
-      : 'Run the companion setup to automatically prepare LaTeX, then reconnect.');
+    setConnectionDetail(state.ready ? '' : t('setup.latexSetupDetail'));
 
     const chosen = health.agents?.find((entry) => entry.id === els.agent.value);
     const mayPreselect = !backendChosen && !backendSelectionSaved && !state.settings.setupComplete;
@@ -670,11 +708,11 @@ async function connect() {
     state.archiveCustom = false;
     els['install-help'].hidden = false;
     els['manual-pairing'].hidden = error.code === 'COMPANION_UPDATE_REQUIRED';
-    els['connection-status'].textContent = error.code === 'COMPANION_UPDATE_REQUIRED' ? 'Update companion' : 'Not connected';
+    els['connection-status'].textContent = error.code === 'COMPANION_UPDATE_REQUIRED' ? t('setup.updateCompanion') : t('setup.notConnected');
     refreshArchiveControls();
     setConnectionDetail(error.code === 'COMPANION_UPDATE_REQUIRED'
-      ? 'Run the setup command above, reload Paint It Black, then reconnect.'
-      : 'Run the companion setup, then reconnect. Keep this page open while setup finishes.');
+      ? t('setup.updateCompanionDetail')
+      : t('setup.notConnectedDetail'));
     errorMessage(error.message);
     renderBackend({ preserveSaveStatus: true });
   } finally {
@@ -722,13 +760,13 @@ async function saveUnifiedSettings(event) {
 
   state.saving = true;
   refreshSaveButton({ preserveStatus: true });
-  setSaveStatus('Saving…');
+  setSaveStatus(t('setup.saving'));
 
   try {
     if (archiveChanged) {
       const archiveOk = await applyArchiveDir();
       if (!archiveOk) {
-        setSaveStatus('Could not update resume archive folder.', 'error');
+        setSaveStatus(t('setup.archiveUpdateError'), 'error');
         return;
       }
     }
@@ -741,9 +779,9 @@ async function saveUnifiedSettings(event) {
         void connect();
       }
     }
-    setSaveStatus('Settings saved.', 'saved');
+    setSaveStatus(t('setup.settingsSaved'), 'saved');
   } catch {
-    setSaveStatus('Could not save settings. Try again.', 'error');
+    setSaveStatus(t('setup.settingsSaveError'), 'error');
   } finally {
     state.saving = false;
     refreshSaveButton({ preserveStatus: true });
@@ -758,22 +796,19 @@ async function importResume() {
   errorMessage();
   const format = resumeUploadFormat(file);
   if (!format) {
-    errorMessage('Choose a PDF or LaTeX (.tex) resume up to 8 MB.');
+    errorMessage(t('setup.fileInvalidNotice'));
     return;
   }
   state.importing = true;
   resetAgentConnectionTest();
   if (localModelsRequest) {
     cancelLocalModelRequest();
-    els['api-model-hint'].textContent = 'Refresh models to check this endpoint, or enter a model ID manually.';
+    els['api-model-hint'].textContent = t('setup.refreshModelsHint');
   }
   for (const control of els['setup-form'].elements) control.disabled = true;
   els['success'].hidden = true;
   originalPdf.clear();
-  els.progress.textContent =
-    format === 'pdf'
-      ? 'Reading your PDF and checking the converted page… This can take a few minutes.'
-      : 'Preparing any required LaTeX packages and rendering your resume…';
+  els.progress.textContent = format === 'pdf' ? t('setup.importingPdf') : t('setup.importingTex');
   try {
     const validatedUrl = serverUrl();
     const choices = { ...readBackendChoices(), serverUrl: validatedUrl };
@@ -792,19 +827,23 @@ async function importResume() {
     const layoutName = els['template-name'].textContent;
     state.pendingImport = { reviewId: result.reviewId, choices, filename: result.filename || file.name, manualOnly, template, layoutName };
     els.progress.textContent = '';
-    els['success-title'].textContent = 'Review your import';
+    els['success-title'].textContent = t('setup.reviewImportTitle');
     const capabilities = els['import-capabilities'];
     capabilities.hidden = typeof result.canTailor !== 'boolean';
     capabilities.classList.toggle('warning', manualOnly);
     capabilities.textContent = manualOnly
-      ? 'This template has no recognized fields for automatic tailoring. To enable Generate Resume, import a text-based PDF or use standard LaTeX sections and bullets.'
+      ? t('setup.importManualOnly')
       : result.editableBullets
-        ? `${result.editableBullets} editable ${result.editableBullets === 1 ? 'bullet' : 'bullets'} found. Check the preview for missing content before saving.`
-        : 'Only summary or skills fields are available for tailoring. No editable bullets were found.';
-    els['success-detail'].textContent = `${state.pendingImport.filename} · ${result.pages} ${result.pages === 1 ? 'page' : 'pages'}`;
+        ? t('setup.importEditableBullets', {
+          count: result.editableBullets,
+          unit: result.editableBullets === 1 ? t('setup.bulletOne') : t('setup.bulletMany'),
+        })
+        : t('setup.importSummaryOnly');
+    const pageUnit = result.pages === 1 ? t('sp.pageUnitOne') : t('sp.pageUnitMany');
+    els['success-detail'].textContent = `${state.pendingImport.filename} · ${t('preview.pageBadge', { count: result.pages, unit: pageUnit, overfull: '' })}`;
     els['success-detail'].textContent += ` · ${layoutName}`;
-    if (result.localLayout) els['success-detail'].textContent += ' · Formatted locally without AI';
-    els['review-pdf'].textContent = pdf ? 'Review editable conversion' : 'Review imported PDF';
+    if (result.localLayout) els['success-detail'].textContent += t('setup.importFormattedLocally');
+    els['review-pdf'].textContent = pdf ? t('setup.reviewEditableConversion') : t('setup.reviewImportedPdf');
     els['review-pdf'].href = pdfTabUrl({ serverUrl: validatedUrl,
       resource: `/api/setup/resume/pdf?review=${encodeURIComponent(result.reviewId)}`, filename: 'imported-resume.pdf' });
     if (pdf) originalPdf.show(pdf);
@@ -817,7 +856,7 @@ async function importResume() {
     els.progress.textContent = '';
     errorMessage(
       error.name === 'TimeoutError'
-        ? 'Import is still taking too long. Reconnect to check the companion before trying again.'
+        ? t('setup.importTimeout')
         : error.message,
     );
   } finally {
@@ -836,7 +875,7 @@ async function finishImport(activate) {
   const pending = state.pendingImport;
   if (!pending || state.importing) return;
   if (activate && pending.template?.id !== templatePicker.selected()?.id) {
-    errorMessage('The template changed. Discard this import and review the new template.');
+    errorMessage(t('setup.importTemplateChanged'));
     return;
   }
   state.importing = true;
@@ -855,17 +894,18 @@ async function finishImport(activate) {
     }
     state.settings = await saveSettings({ ...pending.choices, setupComplete: true });
     applyPageHeading();
-    els['success-title'].textContent = pending.manualOnly ? 'Resume imported' : 'Resume ready';
+    els['success-title'].textContent = pending.manualOnly ? t('setup.resumeImported') : t('setup.resumeReady');
     els['success-detail'].textContent = pending.manualOnly
-      ? `${pending.filename} was saved as your master.` : `${pending.filename} is ready to tailor.`;
-    els['success-detail'].textContent += ` Template · ${pending.layoutName}`;
+      ? t('setup.savedAsMaster', { filename: pending.filename })
+      : t('setup.readyToTailorMaster', { filename: pending.filename });
+    els['success-detail'].textContent += t('setup.templateDetailSuffix', { layout: pending.layoutName });
     els['review-pdf'].href = pdfTabUrl({ serverUrl: pending.choices.serverUrl, resource: '/api/setup/resume/pdf', filename: 'imported-resume.pdf' });
     els['resume-folder'].textContent = result.resumeRepoDir;
     els['activate-import'].hidden = els['discard-import'].hidden = true;
     els['resume-folder-hint'].hidden = els.done.hidden = false;
-    setSaveStatus('Settings saved.', 'saved');
+    setSaveStatus(t('setup.settingsSaved'), 'saved');
     await refreshMaster(pending.choices.serverUrl, { changed: true, imported: true })
-      .catch(() => setSaveStatus('Master updated. Reconnect to check the previous import.', 'saved'));
+      .catch(() => setSaveStatus(t('setup.masterUpdatedReconnect'), 'saved'));
   } catch (error) {
     errorMessage(error.message);
   } finally {
@@ -915,11 +955,11 @@ els['server-url'].addEventListener('input', () => {
   state.archiveDir = '';
   state.archiveCustom = false;
   state.generation += 1;
-  els['connection-status'].textContent = 'Reconnect needed';
+  els['connection-status'].textContent = t('setup.reconnectNeeded');
   els['connection-status'].dataset.ready = 'false';
   setArchiveStatus('');
   refreshArchiveControls();
-  setConnectionDetail('Reconnect to check this companion address.');
+  setConnectionDetail(t('setup.reconnectAddressDetail'));
   renderBackend();
 });
 
@@ -991,9 +1031,9 @@ for (const id of ['api-base-url', 'api-key']) {
     state.localEndpointReachable = false;
     updateBackendStatusBadge();
     cancelLocalModelRequest();
-    apiModelPicker.setModels([], 'Select a model');
+    apiModelPicker.setModels([], t('sp.selectModel'));
     els['refresh-local-models'].disabled = !state.health;
-    els['api-model-hint'].textContent = 'Refresh models to check this endpoint, or enter a model ID manually.';
+    els['api-model-hint'].textContent = t('setup.refreshModelsHint');
   });
   els[id].addEventListener('change', () => {
     if (isLocalEndpoint()) void refreshLocalModelList();
@@ -1035,17 +1075,40 @@ els['activate-import'].addEventListener('click', () => { void finishImport(true)
 els['discard-import'].addEventListener('click', () => { void finishImport(false); });
 els['setup-form'].addEventListener('submit', saveUnifiedSettings);
 els.done.addEventListener('click', () => window.close());
+els['btn-setup-lang-toggle']?.addEventListener('click', () => {
+  void switchSetupLanguage(isZh() ? 'en' : 'zh-CN');
+});
+els['btn-pref-lang-en']?.addEventListener('click', () => { void switchSetupLanguage('en'); });
+els['btn-pref-lang-zh']?.addEventListener('click', () => { void switchSetupLanguage('zh-CN'); });
 
 const { settings: savedSettings } = await chrome.storage.local.get('settings');
 backendSelectionSaved = Boolean(savedSettings && Object.hasOwn(savedSettings, 'agentId'));
 state.settings = settingsWithDefaults(savedSettings);
+setLanguage(state.settings.language, { silent: true });
+applyI18n();
+document.title = t('setup.docTitle');
+syncLanguageControls();
 populateFieldsFromSettings(state.settings, { keepEdits: false });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local' || !changes.settings || state.saving || state.importing) return;
+  if (area !== 'local' || !changes.settings) return;
+  const nextSettings = settingsWithDefaults(changes.settings.newValue);
+  const langChanged = nextSettings.language !== getLanguage();
+  if (langChanged) {
+    setLanguage(nextSettings.language);
+    if (!state.saving && !state.importing) {
+      state.settings = nextSettings;
+      applyLanguageUI();
+    } else {
+      document.title = t('setup.docTitle');
+      applyI18n();
+      syncLanguageControls();
+    }
+  }
+  if (state.saving || state.importing) return;
   const previousUrl = normalizeServerUrl(readBackendChoices().serverUrl);
   backendSelectionSaved = Boolean(changes.settings.newValue && Object.hasOwn(changes.settings.newValue, 'agentId'));
-  state.settings = settingsWithDefaults(changes.settings.newValue);
+  state.settings = nextSettings;
   populateFieldsFromSettings(state.settings, { keepEdits: true });
   if (normalizeServerUrl(readBackendChoices().serverUrl) !== previousUrl) void connect();
 });

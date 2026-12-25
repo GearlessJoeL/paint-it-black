@@ -1,4 +1,5 @@
 import { companionFetch, CompanionConnectionError } from './companion-client.js';
+import { t } from './shared/i18n.js';
 
 export async function discoverLocalModels({ serverUrl, baseUrl = '', apiKey = '', inferencePolicy, signal }) {
   const timeout = AbortSignal.timeout(8_000);
@@ -14,19 +15,17 @@ export async function discoverLocalModels({ serverUrl, baseUrl = '', apiKey = ''
     });
   } catch (error) {
     if (signal?.aborted || error instanceof CompanionConnectionError) throw error;
-    throw new Error(timeout.aborted
-      ? 'Model discovery timed out.'
-      : 'Could not reach the companion to load models.');
+    throw new Error(timeout.aborted ? t('localModels.timeout') : t('localModels.unreachable'));
   }
   if (response.status === 404) {
-    throw new Error('Update the companion to load local models.');
+    throw new Error(t('localModels.unsupported'));
   }
   const result = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(result?.error || 'The local model list is unavailable.');
+    throw new Error(result?.error || t('localModels.unavailable'));
   }
   if (!Array.isArray(result?.models)) {
-    throw new Error('The companion returned an invalid model list.');
+    throw new Error(t('localModels.invalid'));
   }
   return result.models;
 }

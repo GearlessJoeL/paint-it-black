@@ -49,6 +49,7 @@ import {
   saveSettings,
   settingsWithDefaults,
 } from '../settings-store.js';
+import { applyI18n, getLanguage, isZh, normalizeLanguage, setLanguage, t, translateApiProviderLabel, translateEffortLabel } from '../shared/i18n.js';
 
 const TRACKING_QUERY_PARAMS = new Set([
   'utm_source',
@@ -217,6 +218,7 @@ const els = {
   selectedFolderName: document.getElementById('selected-folder-name'),
   btnPickFolder: document.getElementById('btn-pick-folder'),
   btnClearFolder: document.getElementById('btn-clear-folder'),
+  btnToggleLanguage: document.getElementById('btn-toggle-language'),
 
   toast: document.getElementById('app-toast'),
   toastMessage: document.getElementById('toast-message'),
@@ -272,7 +274,7 @@ function updateJobDisplay() {
   const jdLen = els.jdTextarea.value.trim().length;
 
   if (parked) {
-    els.jobHeadline.textContent = status === 'checking' ? 'Checking the active tab…' : 'No job loaded for this tab';
+    els.jobHeadline.textContent = status === 'checking' ? t('sp.checkingActiveTab') : t('sp.noJobLoaded');
   } else if (company && title) {
     els.jobHeadline.textContent = `${company} · ${title}`;
   } else if (title) {
@@ -280,15 +282,15 @@ function updateJobDisplay() {
   } else if (company) {
     els.jobHeadline.textContent = company;
   } else if (jdLen > 0) {
-    els.jobHeadline.textContent = 'Job loaded (auto-detect company & title)';
+    els.jobHeadline.textContent = t('sp.jobLoadedAutoDetect');
   } else {
-    els.jobHeadline.textContent = status === 'manual' ? 'Pasted job' : 'Job details';
+    els.jobHeadline.textContent = status === 'manual' ? t('sp.pastedJob') : t('sp.jobDetails');
   }
   els.jobHeadline.title = els.jobHeadline.textContent;
 
   const edited = status === 'ready' && state.jobDescriptionManual && !state.capture.selected;
   const sourceText = parked ? '' :
-    edited ? 'Edited description' : source || (status === 'archive' ? 'From Resumes' : 'Pasted description');
+    edited ? t('sp.editedDescription') : source || (status === 'archive' ? t('sp.captureSourceFromResumes') : t('sp.pastedDescription'));
   els.jobCaptureSource.textContent = sourceText;
   if (els.jobSubline) els.jobSubline.hidden = !sourceText;
   els.jobCaptureHint.textContent = hint || '';
@@ -301,9 +303,9 @@ function updateJobDisplay() {
   els.btnOpenJobUrl.hidden = !sourceUrl;
   if (sourceUrl) {
     const host = displayUrlHost(sourceUrl);
-    els.btnOpenJobUrl.title = host ? `Open job post (${host})` : 'Open job post';
+    els.btnOpenJobUrl.title = host ? t('sp.openJobPostHost', { host }) : t('sp.openJobPost');
   } else {
-    els.btnOpenJobUrl.title = 'Open job post';
+    els.btnOpenJobUrl.title = t('sp.openJobPost');
   }
 }
 
@@ -514,7 +516,7 @@ async function persistActiveSession() {
     return true;
   } catch (error) {
     if (/quota/i.test(error.message)) {
-      showToast('Chrome session storage is full. Recent conversation changes could not be saved.', 'error');
+      showToast(t('sp.storageFullToast'), 'error');
     }
     return false;
   }
@@ -768,7 +770,7 @@ function draftViewAssets(result, version) {
 
 async function openLibraryPreview({ serverUrl, result, viewingVersion } = {}) {
   if (!chrome.runtime?.id) {
-    throw new Error('Extension reloaded — close and reopen the side panel.');
+    throw new Error(t('sp.extensionReloaded'));
   }
   const normalizedUrl = normalizeServerUrl(serverUrl || state.settings.serverUrl);
   const nextSession = {
@@ -788,7 +790,7 @@ async function openLibraryPreview({ serverUrl, result, viewingVersion } = {}) {
   });
   const res = await openOrFocusPreviewWindowDirect({ focus: true });
   if (!res?.ok) {
-    throw new Error(res?.error || 'Could not open preview window');
+    throw new Error(res?.error || t('sp.couldNotOpenPreview'));
   }
   return res;
 }
@@ -832,10 +834,10 @@ function renderComposerPills() {
   const matchedModel = activeModels.find((m) => m.id === effectiveModel);
   let modelLabel =
     effectiveModel === 'cli-default'
-      ? 'CLI default'
+      ? t('sp.cliDefault')
       : matchedModel?.label || effectiveModel ||
-        (state.settings.agentId === 'antigravity' ? 'Auto Fast' :
-          state.settings.agentId === 'api' ? 'Provider default' : 'CLI default');
+        (state.settings.agentId === 'antigravity' ? t('sp.autoFast') :
+          state.settings.agentId === 'api' ? t('modelPicker.providerDefault') : t('sp.cliDefault'));
   if (state.settings.agentId === 'antigravity' && state.settings.effort && effectiveModel !== 'cli-default') {
     const supportsEffort = !matchedModel || !Array.isArray(matchedModel.efforts) || matchedModel.efforts.length > 0;
     if (supportsEffort) {
@@ -849,33 +851,62 @@ function renderComposerPills() {
   });
   els.modelDestination.textContent = route.label;
   els.modelName.textContent = modelLabel;
-  els.btnModelInline.title = `Change model · ${route.label} · ${modelLabel}. ${route.detail}`;
-  els.btnModelInline.setAttribute('aria-label', `AI model: ${route.label}, ${modelLabel}. Click to change`);
+  els.btnModelInline.title = t('sp.modelPillTitle', { route: route.label, model: modelLabel, detail: route.detail });
+  els.btnModelInline.setAttribute('aria-label', t('sp.modelPillAria', { route: route.label, model: modelLabel }));
   els.btnClearChat.hidden = state.messages.length === 0;
   updateComposerExperienceAction();
 }
 
 function renderFolderState() {
   if (!isFolderPickerSupported()) {
-    els.selectedFolderName.textContent = 'Save As dialog';
+    els.selectedFolderName.textContent = t('sp.saveAsDialog');
     els.btnPickFolder.disabled = true;
     els.btnClearFolder.hidden = true;
   } else if (!state.folder) {
-    els.selectedFolderName.textContent = 'Save As dialog';
-    els.btnPickFolder.textContent = 'Choose';
+    els.selectedFolderName.textContent = t('sp.saveAsDialog');
+    els.btnPickFolder.textContent = t('common.choose');
     els.btnClearFolder.hidden = true;
   } else {
-    const suffix = state.folder.permission === 'granted' ? ' (ready)' : ' (re-confirm on save)';
+    const suffix = state.folder.permission === 'granted' ? t('sp.folderReady') : t('sp.folderReconfirm');
     els.selectedFolderName.textContent = `${state.folder.name}${suffix}`;
-    els.btnPickFolder.textContent = 'Change';
+    els.btnPickFolder.textContent = t('common.change');
     els.btnClearFolder.hidden = false;
   }
   renderComposerPills();
 }
 
+function syncLanguageButtons() {
+  const zh = isZh();
+  if (!els.btnToggleLanguage) return;
+  const label = zh ? t('sp.switchLangTitleZh') : t('sp.switchLangTitleEn');
+  els.btnToggleLanguage.setAttribute('aria-pressed', String(zh));
+  els.btnToggleLanguage.title = label;
+  els.btnToggleLanguage.setAttribute('aria-label', label);
+}
+
+function applySidepanelLanguageUI() {
+  applyI18n();
+  syncLanguageButtons();
+  updateJobDisplay();
+  renderActiveDraftStrip();
+  renderChatThread();
+  renderFolderState();
+  renderRunStrip();
+  if (state.health) {
+    applyHealthResponse(state.health);
+  } else if (els.btnStatusDot?.dataset?.state === 'offline') {
+    applyHealthResponse(null);
+  } else if (els.btnStatusDot?.dataset?.state === 'checking') {
+    setConnectionStatus('checking', t('common.checking'));
+  }
+}
+
 async function loadSettings() {
   const stored = await chrome.storage.local.get(['settings', 'cachedHealthAgents']);
   state.settings = settingsWithDefaults(stored.settings);
+  setLanguage(state.settings.language, { silent: true });
+  applyI18n();
+  syncLanguageButtons();
   if (!state.health && Array.isArray(stored.cachedHealthAgents) && stored.cachedHealthAgents.length > 0) {
     state.health = { agents: stored.cachedHealthAgents };
     renderAgentsAndModels(stored.cachedHealthAgents);
@@ -887,11 +918,11 @@ function setConnectionStatus(connState, shortLabel, alertText = '') {
   els.btnStatusDot.dataset.state = connState;
   els.statusShort.textContent = shortLabel;
   if (connState === 'offline' || connState === 'auth-needed') {
-    els.btnStatusDot.title = 'Click to reconnect';
-    els.btnStatusDot.setAttribute('aria-label', `${shortLabel} — click to reconnect`);
+    els.btnStatusDot.title = t('sp.clickToReconnect');
+    els.btnStatusDot.setAttribute('aria-label', t('sp.statusClickReconnectAria', { label: shortLabel }));
   } else if (connState === 'ready') {
-    els.btnStatusDot.title = 'Connected — click to refresh';
-    els.btnStatusDot.setAttribute('aria-label', 'Connected — click to refresh status');
+    els.btnStatusDot.title = t('sp.connectedClickRefresh');
+    els.btnStatusDot.setAttribute('aria-label', t('sp.connectedClickRefreshAria'));
   } else {
     els.btnStatusDot.title = shortLabel;
     els.btnStatusDot.setAttribute('aria-label', shortLabel);
@@ -939,7 +970,7 @@ function updateEffortOptionsForSelection(preferredEffort = els.settingEffort.val
     if (efforts.length === 0) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = 'Default (fixed for this model)';
+      opt.textContent = t('effort.fixedForModel');
       els.settingEffort.append(opt);
       els.settingEffort.value = '';
       els.settingEffort.disabled = true;
@@ -949,8 +980,9 @@ function updateEffortOptionsForSelection(preferredEffort = els.settingEffort.val
     for (const tier of efforts) {
       const opt = document.createElement('option');
       opt.value = tier;
+      const tierLabel = translateEffortLabel(tier);
       opt.textContent =
-        efforts.length === 1 ? `${EFFORT_LABELS[tier] || tier} (only tier)` : EFFORT_LABELS[tier] || tier;
+        efforts.length === 1 ? t('effort.onlyTier', { label: tierLabel }) : tierLabel;
       els.settingEffort.append(opt);
     }
 
@@ -963,11 +995,11 @@ function updateEffortOptionsForSelection(preferredEffort = els.settingEffort.val
   }
 
   for (const [val, label] of [
-    ['low', 'Low (fastest)'],
-    ['medium', 'Medium'],
-    ['high', 'High'],
-    ['xhigh', 'Extra High'],
-    ['', 'Auto (default)'],
+    ['low', translateEffortLabel('low')],
+    ['medium', translateEffortLabel('medium')],
+    ['high', translateEffortLabel('high')],
+    ['xhigh', translateEffortLabel('xhigh')],
+    ['', t('effort.autoDefault')],
   ]) {
     const opt = document.createElement('option');
     opt.value = val;
@@ -1005,7 +1037,7 @@ function validateLocalApiUrl() {
     try { url = new URL(value); } catch { /* Report the same inline error for invalid URLs. */ }
     if (!url || !['http:', 'https:'].includes(url.protocol) ||
         url.username || url.password || url.href.includes('?') || url.href.includes('#')) {
-      field.setCustomValidity('Enter an HTTP or HTTPS URL with the local server port.');
+      field.setCustomValidity(t('sp.localUrlInvalid'));
     }
   }
   return field.reportValidity();
@@ -1015,27 +1047,27 @@ function renderApiModelOptions(apiAgent) {
   const local = els.agentSelect.value === 'local';
   const provider = local ? 'local' : getHostedApiSettings(state.settings).apiProvider;
   const providerMeta = apiAgent?.providers?.[provider];
-  const providerLabel = API_PROVIDER_LABELS[provider] || provider;
+  const providerLabel = translateApiProviderLabel(provider, API_PROVIDER_LABELS[provider] || provider);
   const models = local ? state.localModelResult?.models || [] : providerMeta?.models || [];
   const defaultLabel = local
-    ? (models.length === 1 ? 'Auto (only available model)' : 'Select a model')
-    : 'Provider default';
+    ? (models.length === 1 ? t('sp.autoOnlyAvailableModel') : t('sp.selectModel'))
+    : t('modelPicker.providerDefault');
   apiModelPicker.setModels(models, defaultLabel);
   els.btnRefreshLocalModels.disabled = Boolean(state.localModelRequest);
   if (!local) {
-    els.apiModelHint.textContent = `Choose a ${providerLabel} model or enter its ID.`;
+    els.apiModelHint.textContent = t('sp.apiModelHintHosted', { provider: providerLabel });
   } else if (state.localModelRequest) {
-    els.apiModelHint.textContent = 'Loading models from your local server…';
+    els.apiModelHint.textContent = t('sp.apiModelHintLoading');
   } else if (state.localModelResult?.error) {
-    els.apiModelHint.textContent = `${state.localModelResult.error} You can enter a model ID manually.`;
+    els.apiModelHint.textContent = t('sp.apiModelHintError', { error: state.localModelResult.error });
   } else if (models.length === 1) {
-    els.apiModelHint.textContent = 'One model found on your local server.';
+    els.apiModelHint.textContent = t('sp.apiModelHintOne');
   } else if (models.length > 0) {
-    els.apiModelHint.textContent = `Choose from ${models.length} models on your server, or enter a model ID.`;
+    els.apiModelHint.textContent = t('sp.apiModelHintMany', { count: models.length });
   } else if (state.localModelResult) {
-    els.apiModelHint.textContent = 'No models listed. Load a model on your local server and try again, or enter its ID.';
+    els.apiModelHint.textContent = t('sp.apiModelHintEmpty');
   } else {
-    els.apiModelHint.textContent = 'Load models from the URL above, or enter a model ID.';
+    els.apiModelHint.textContent = t('sp.apiModelHintDefault');
   }
 }
 
@@ -1102,12 +1134,12 @@ function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffor
   if (agentId === 'antigravity') {
     const defaultOpt = document.createElement('option');
     defaultOpt.value = '';
-    defaultOpt.textContent = 'Auto Fast — Gemini 3.8 Flash';
+    defaultOpt.textContent = t('sp.autoFastGemini');
     els.modelSelect.append(defaultOpt);
 
     const cliDefaultOpt = document.createElement('option');
     cliDefaultOpt.value = 'cli-default';
-    cliDefaultOpt.textContent = 'Antigravity CLI default';
+    cliDefaultOpt.textContent = t('sp.antigravityCliDefault');
     els.modelSelect.append(cliDefaultOpt);
 
     for (const model of selectedAgent?.models || []) {
@@ -1128,7 +1160,7 @@ function renderModelOptionsForAgent(agentId, preferredModel = '', preferredEffor
   } else {
     const defOpt = document.createElement('option');
     defOpt.value = '';
-    defOpt.textContent = 'CLI default';
+    defOpt.textContent = t('sp.cliDefault');
     els.modelSelect.append(defOpt);
 
     for (const model of selectedAgent?.models || []) {
@@ -1156,12 +1188,12 @@ function renderAgentsAndModels(agents = []) {
   els.agentSelect.replaceChildren();
   for (const agent of agents) {
     if (agent.id === 'api') {
-      els.agentSelect.append(new Option('Direct API', 'api'), new Option('Local URL', 'local'));
+      els.agentSelect.append(new Option(t('sp.agentDirectApi'), 'api'), new Option(t('sp.agentLocalUrl'), 'local'));
       continue;
     }
     const opt = document.createElement('option');
     opt.value = agent.id;
-    const tag = agent.installed === false ? ' (not installed)' : '';
+    const tag = agent.installed === false ? t('sp.notInstalledTag') : '';
     opt.textContent = `${agent.label}${tag}`;
     els.agentSelect.append(opt);
   }
@@ -1186,10 +1218,9 @@ function renderBackendDisclosure() {
       state.health?.inferenceRouting?.onDeviceVerified === true,
   });
   const credentialHint = isApiSelection(choice) && configuredOrigin && !api.apiBaseUrl && api.apiKey
-    ? (choice === 'local' ? ' Enter the endpoint URL to use your API key with this address.'
-      : ' Enter the endpoint URL in Advanced settings to use your API key with this address.')
+    ? (choice === 'local' ? t('sp.backendCredentialLocal') : t('sp.backendCredentialAdvanced'))
     : '';
-  els.backendDisclosure.textContent = `${route.detail}${credentialHint} Requests may include the job description, relevant resume evidence, and your message.`;
+  els.backendDisclosure.textContent = `${route.detail}${credentialHint}${t('sp.backendDisclosureSuffix')}`;
 }
 
 function applyHealthResponse(health) {
@@ -1198,8 +1229,8 @@ function applyHealthResponse(health) {
     const envName = isMacClient() ? 'macOS Terminal' : 'WSL';
     setConnectionStatus(
       'offline',
-      'Offline',
-      `Companion server offline. Run ./scripts/install-autostart.sh or ./scripts/start-server.sh in ${envName}.`,
+      t('common.offline'),
+      t('sp.companionOfflineAlert', { env: envName }),
     );
     return false;
   }
@@ -1216,7 +1247,7 @@ function applyHealthResponse(health) {
 
   const activeAgent = health.agents?.find((a) => a.id === state.settings.agentId) || health.agents?.[0];
   if (!state.resumeId && (health.resumeConfigured === false || health.masters?.length === 0)) {
-    setConnectionStatus('auth-needed', 'Choose resume', 'Finish setup by choosing your own PDF or LaTeX resume. Click the resume icon beside Reconnect.');
+    setConnectionStatus('auth-needed', t('sp.chooseResumeShort'), t('sp.chooseResumeAlert'));
     return false;
   }
   const shellHint = isMacClient() || health.platform === 'darwin' ? 'Terminal' : 'WSL';
@@ -1236,34 +1267,34 @@ function applyHealthResponse(health) {
   if (!health.latex?.installed) {
     const installHint =
       isMacClient() || health.platform === 'darwin'
-        ? 'LaTeX (MacTeX/BasicTeX) not found on macOS.'
-        : 'TeX Live compiler not found in WSL.';
-    setConnectionStatus('offline', 'No TeX', installHint);
+        ? t('sp.noTexMac')
+        : t('sp.noTexWsl');
+    setConnectionStatus('offline', t('sp.noTexShort'), installHint);
     return false;
   }
   if (activeAgent?.id === 'api') {
     if (inferencePolicyFor(state.settings) && !health.inferenceRouting?.onDeviceVerified) {
-      setConnectionStatus('offline', 'Local check needed', 'Connect a verified on-device Ollama server or change the AI backend in Settings.');
+      setConnectionStatus('offline', t('sp.localCheckNeeded'), t('sp.localCheckAlert'));
       return false;
     }
     if (apiReady) {
-      setConnectionStatus('ready', 'Ready');
+      setConnectionStatus('ready', t('common.ready'));
       return true;
     }
     const providerName = apiProviderMeta?.label || apiProvider.toUpperCase();
     const envVar = apiProviderMeta?.envVar || `${apiProvider.toUpperCase()}_API_KEY`;
     setConnectionStatus(
       'auth-needed',
-      'API key',
-      `Open Advanced settings to add a ${providerName} API key, or set ${envVar} on the companion.`,
+      t('sp.apiKeyShort'),
+      t('sp.apiKeyAlert', { provider: providerName, envVar }),
     );
     return false;
   }
   if (!activeAgent?.installed) {
     setConnectionStatus(
       'offline',
-      `No ${activeAgent?.id || 'CLI'}`,
-      activeAgent?.message || `${activeAgent?.label || 'AI CLI'} not found in ${shellHint}.`,
+      t('sp.noCliShort', { id: activeAgent?.id || 'CLI' }),
+      activeAgent?.message || t('sp.noCliAlert', { label: activeAgent?.label || 'AI CLI', shell: shellHint }),
     );
     return false;
   }
@@ -1272,19 +1303,19 @@ function applyHealthResponse(health) {
       activeAgent.id === 'claude' ? 'claude login' : activeAgent.id === 'codex' ? 'codex login' : 'agy';
     setConnectionStatus(
       'auth-needed',
-      'Sign in',
-      `Run \`${loginCmd}\` once in ${shellHint} to sign in, then click Reconnect.`,
+      t('sp.signInShort'),
+      t('sp.signInAlert', { cmd: loginCmd, shell: shellHint }),
     );
     return false;
   }
-  setConnectionStatus('ready', 'Ready');
+  setConnectionStatus('ready', t('common.ready'));
   return true;
 }
 
 async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } = {}) {
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
   const checkId = ++state.healthCheckId;
-  setConnectionStatus('checking', 'Checking…');
+  setConnectionStatus('checking', t('common.checking'));
 
   const fetchHealth = async () => {
     const query = new URLSearchParams();
@@ -1300,7 +1331,7 @@ async function checkServerHealth({ allowAutoWake = true, forceRefresh = false } 
     health = await fetchHealth();
   } catch {
     if (checkId === state.healthCheckId && allowAutoWake && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
-      setConnectionStatus('checking', 'Waking…');
+      setConnectionStatus('checking', t('sp.waking'));
       try {
         const wakeRes = await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' });
         if (wakeRes?.ok) {
@@ -1320,7 +1351,7 @@ async function reconnectLocalClients({ silent = false } = {}) {
   const baseUrl = normalizeServerUrl(state.settings.serverUrl);
   const checkId = ++state.healthCheckId;
   els.btnStatusDot.disabled = true;
-  setConnectionStatus('checking', 'Reconnecting…');
+  setConnectionStatus('checking', t('sp.reconnecting'));
 
   const callReconnect = async () => {
     const res = await companionFetch(baseUrl, '/api/reconnect', {
@@ -1348,7 +1379,7 @@ async function reconnectLocalClients({ silent = false } = {}) {
       health = await callReconnect();
     } catch {
       if (checkId === state.healthCheckId && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
-        setConnectionStatus('checking', 'Waking…');
+        setConnectionStatus('checking', t('sp.waking'));
         try {
           const wakeRes = await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' });
           if (wakeRes?.ok) {
@@ -1364,11 +1395,11 @@ async function reconnectLocalClients({ silent = false } = {}) {
     const isReady = applyHealthResponse(health);
     if (!silent) {
       if (isReady) {
-        showToast(`Reconnected (${getActiveAgentDisplayName()} ready).`, 'success');
+        showToast(t('sp.reconnectedToast', { agent: getActiveAgentDisplayName() }), 'success');
       } else if (!health) {
-        showToast('Could not reach local companion server.', 'error');
+        showToast(t('sp.unreachableToast'), 'error');
       } else {
-        showToast(els.alertStripText.textContent || 'Server reachable, but backend needs setup.', 'info');
+        showToast(els.alertStripText.textContent || t('sp.needsSetupToast'), 'info');
       }
     }
     return isReady;
@@ -1391,15 +1422,18 @@ function renderActiveDraftStrip() {
   const candidate = result?.candidate;
   const needsPageTarget = candidateNeedsPageTarget(result);
   els.candidateStrip.hidden = !candidate;
-  els.candidateLabel.textContent = 'Changes ready for review';
-  if (candidate?.conflict) els.candidateLabel.textContent = 'Draft changed. Review before applying.';
-  else if (needsPageTarget) els.candidateLabel.textContent = 'Choose a page target in Preview.';
+  els.btnPreviewCandidate.textContent = t('common.preview');
+  els.btnApplyCandidate.textContent = t('common.apply');
+  els.btnDiscardCandidate.textContent = t('common.discard');
+  els.candidateLabel.textContent = t('sp.changesReadyForReview');
+  if (candidate?.conflict) els.candidateLabel.textContent = t('sp.draftChangedReview');
+  else if (needsPageTarget) els.candidateLabel.textContent = t('sp.choosePageTargetInPreview');
   els.btnApplyCandidate.hidden = needsPageTarget;
   if (!result) {
     els.btnOpenPreview.hidden = true;
     els.btnSavePdf.hidden = true;
     els.draftStrip.hidden = true;
-    els.btnGenerate.textContent = 'Generate Resume';
+    els.btnGenerate.textContent = t('sp.generateResume');
     setBusy(Boolean(state.activeAbortController));
     return;
   }
@@ -1413,22 +1447,22 @@ function renderActiveDraftStrip() {
   els.btnOpenPreview.hidden = !pdf && !tex;
   const savesCandidate = canSaveCandidatePdf(result, state.viewingVersion);
   els.btnSavePdf.hidden = !pdf && !savesCandidate;
-  els.btnSavePdf.textContent = 'Save PDF';
-  if (savesCandidate) els.btnSavePdf.textContent = 'Save & Download PDF';
-  else if (candidate) els.btnSavePdf.textContent = `Save v${state.viewingVersion} PDF`;
-  els.btnGenerate.textContent = 'Regenerate Fresh';
+  els.btnSavePdf.textContent = t('common.savePdf');
+  if (savesCandidate) els.btnSavePdf.textContent = t('common.saveDownloadPdf');
+  else if (candidate) els.btnSavePdf.textContent = t('sp.saveVersionPdf', { version: state.viewingVersion });
+  els.btnGenerate.textContent = t('sp.regenerateFresh');
   els.draftStrip.hidden = false;
   const viewedRevision = revisions.find(({ version }) => version === state.viewingVersion);
   const pageCount = viewedRevision?.pageCount ?? result.pageCount;
   const overfullCount = viewedRevision?.overfullHboxCount ?? result.overfullHboxCount ?? 0;
-  const warn = overfullCount > 0 ? ` · ${overfullCount} overfull` : '';
+  const warn = overfullCount > 0 ? t('sp.overfullSuffix', { count: overfullCount }) : '';
   const pageTarget = result.pageTarget ?? 1;
-  els.draftPageCount.textContent = pdf ? `${pageCount ?? 1}p${warn}` : tex ? 'LaTeX only' : 'No preview';
+  els.draftPageCount.textContent = pdf ? t('sp.pageShort', { count: pageCount ?? 1, warn }) : tex ? t('sp.latexOnly') : t('sp.noPreview');
   els.draftPageCount.classList.toggle('is-warn', Boolean(pdf && pageCount > pageTarget));
   els.draftPageBadge.hidden = Boolean(result.readOnly || !result.resumeId);
   const targets = [...new Set([1, 2, pageTarget, pageCount].filter((number) => Number.isInteger(number) && number > 0))];
   els.draftPageBadge.replaceChildren(...targets.map((number) => new Option(
-    number === 1 ? '1-page target' : `${number} pages allowed`, String(number), false, number === pageTarget,
+    number === 1 ? t('sp.onePageTarget') : t('sp.pagesAllowed', { count: number }), String(number), false, number === pageTarget,
   )));
 
   els.revisionBar.hidden = revisions.length <= 1;
@@ -1458,7 +1492,7 @@ function renderActiveDraftStrip() {
 
   els.btnRestoreRevision.hidden = !canRestoreViewingRevision();
   if (!els.btnRestoreRevision.hidden) {
-    els.btnRestoreRevision.textContent = 'Restore as Latest';
+    els.btnRestoreRevision.textContent = t('common.restoreAsLatest');
   }
   setBusy(Boolean(state.activeAbortController));
 }
@@ -1472,10 +1506,10 @@ function canRestoreViewingRevision() {
 
 function editorRestriction() {
   const result = state.lastResult;
-  if (result?.readOnly) return 'This archived resume is read-only. Refresh the job tab to start a new draft.';
+  if (result?.readOnly) return t('sp.archiveReadOnly');
   if (!result || !state.viewingVersion || state.viewingVersion === activeDraftVersion(result)) return '';
-  const current = `Return to v${activeDraftVersion(result)} to edit`;
-  return canRestoreViewingRevision() ? `${current} in chat, or restore v${state.viewingVersion} as latest.` : `${current}.`;
+  const current = t('sp.returnToVersion', { version: activeDraftVersion(result) });
+  return canRestoreViewingRevision() ? t('sp.returnToVersionRestore', { current, viewing: state.viewingVersion }) : `${current}.`;
 }
 
 async function changePageTarget() {
@@ -1490,12 +1524,15 @@ async function changePageTarget() {
       body: JSON.stringify({ pageTarget, baseVersion: activeDraftVersion(draft) }),
     });
     const updated = await response.json();
-    if (!response.ok) throw new Error(updated.error || 'Could not set the page target.');
+    if (!response.ok) throw new Error(updated.error || t('sp.couldNotSetPageTarget'));
     if (state.lastResult === draft && currentResumeServerUrl() === serverUrl) {
       const candidate = draft.candidate && draft.candidate.mode !== 'manual' && updated.pageTarget !== draft.pageTarget
         ? { ...draft.candidate, conflict: true } : draft.candidate;
       state.lastResult = { ...draft, pageTarget: updated.pageTarget, candidate };
-      addCommand(`Set page target · ${updated.pageTarget} ${updated.pageTarget === 1 ? 'page' : 'pages'}`);
+      addCommand(t('sp.setPageTargetCommand', {
+        count: updated.pageTarget,
+        unit: updated.pageTarget === 1 ? t('sp.pageUnitOne') : t('sp.pageUnitMany'),
+      }));
       renderChatThread();
       await persistActiveSession();
       await publishPreviewSession({ result: state.lastResult, viewingVersion: state.viewingVersion, status: 'ready' });
@@ -1532,7 +1569,7 @@ async function changeCandidate(action, { download = false } = {}) {
 
     const { revision } = result;
     if (!sameDraftIdentity(draft, result.draft) || !Number.isSafeInteger(revision?.version) || revision.version < 1) {
-      throw new Error('Could not verify the saved revision. Open Preview to check the draft.');
+      throw new Error(t('sp.couldNotVerifySavedRev'));
     }
     const url = `${serverUrl}${resumeFilePath(draft.resumeId, 'pdf', revision.version)}`;
     const filename = revision.pdfFilename || result.draft.pdfFilename;
@@ -1540,10 +1577,10 @@ async function changeCandidate(action, { download = false } = {}) {
     if (isCurrentDraft()) addCommand(reviewActivityText('apply', { version: revision.version }));
     if (download && folder?.saved) {
       if (isCurrentDraft()) addCommand(reviewActivityText('savePdf', { version: revision.version }));
-      showToast(`Saved ${folder.filename} to "${folder.folderName}".`, 'success');
+      showToast(t('sp.savedToFolderToast', { filename: folder.filename, folder: folder.folderName }), 'success');
     } else if (download) {
       await triggerSaveAsDialog(url, filename, {
-        version: revision.version, token, failureMessage: `Saved revision v${revision.version}. Could not download the PDF.`,
+        version: revision.version, token, failureMessage: t('sp.savedRevDownloadFailed', { version: revision.version }),
       });
     }
 
@@ -1662,12 +1699,12 @@ function renderEmptyWelcome() {
     banner.setAttribute('role', 'status');
 
     const msg = document.createElement('span');
-    msg.textContent = hasDraft ? 'Chat cleared · Your resume draft is intact.' : 'Chat cleared.';
+    msg.textContent = hasDraft ? t('sp.chatClearedIntact') : t('sp.chatCleared');
 
     const undoBtn = document.createElement('button');
     undoBtn.type = 'button';
     undoBtn.className = 'btn btn-secondary btn-xs chat-undo-btn';
-    undoBtn.textContent = 'Undo';
+    undoBtn.textContent = t('sp.undo');
     undoBtn.addEventListener('click', async () => {
       if (state.activeAbortController || !state.clearedChatUndo) return;
       state.sessionKey = state.clearedChatUndo.sessionKey;
@@ -1675,7 +1712,7 @@ function renderEmptyWelcome() {
       state.clearedChatUndo = null;
       renderChatThread();
       await persistActiveSession();
-      announceScreenReader('Chat restored.');
+      announceScreenReader(t('sp.chatRestoredSr'));
       els.chatInput.focus();
     });
 
@@ -1688,23 +1725,23 @@ function renderEmptyWelcome() {
 
   const heading = document.createElement('p');
   heading.className = 'chat-empty-title';
-  heading.textContent = hasDraft ? 'Ready to refine' : 'Ready to tailor';
+  heading.textContent = hasDraft ? t('sp.readyToRefine') : t('sp.readyToTailor');
 
   const suggestions = document.createElement('div');
   suggestions.className = 'chat-suggestions';
   suggestions.setAttribute('role', 'group');
-  suggestions.setAttribute('aria-label', 'Suggested prompts');
+  suggestions.setAttribute('aria-label', t('sp.suggestedPromptsAria'));
 
   const prompts = hasDraft
     ? [
-      'Tighten bullets for a cleaner 1-page fit',
-      'Check for missing keywords from this JD',
-      'Strengthen impact metrics in my top role',
+      t('sp.promptTighten'),
+      t('sp.promptKeywords'),
+      t('sp.promptMetrics'),
     ]
     : [
-      'Assess my fit for this role',
-      'Highlight the top skills to emphasize',
-      'Suggest 2–3 bullet edits for this JD',
+      t('sp.promptAssessFit'),
+      t('sp.promptTopSkills'),
+      t('sp.promptSuggestEdits'),
     ];
 
   for (const promptText of prompts) {
@@ -1732,27 +1769,27 @@ function appendSaveExperience(container, outcome) {
   const feedback = document.createElement('p');
   feedback.setAttribute('role', 'status');
   if (outcome.experienceSaved) {
-    feedback.textContent = 'Experience saved.';
+    feedback.textContent = t('sp.experienceSaved');
     container.append(feedback);
     return;
   }
 
   const preview = document.createElement('p');
   if (typeof outcome.saveExperienceText === 'string' && outcome.saveExperienceText) {
-    preview.textContent = 'Experience to save · ' + outcome.saveExperienceText;
+    preview.textContent = t('sp.experienceToSave', { text: outcome.saveExperienceText });
     container.append(preview);
   }
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'btn btn-secondary btn-xs msg-save-experience';
-  button.textContent = 'Save experience';
+  button.textContent = t('sp.saveExperience');
   button.disabled = state.savingExperiences.has(token);
   button.addEventListener('click', async () => {
     if (state.savingExperiences.has(token)) return;
     const { sessionKey } = state;
     state.savingExperiences.add(token);
     button.disabled = true;
-    feedback.textContent = 'Saving experience…';
+    feedback.textContent = t('sp.savingExperience');
     try {
       const response = await companionFetch(normalizeServerUrl(state.settings.serverUrl), '/api/chat/experience', {
         method: 'POST',
@@ -1763,17 +1800,17 @@ function appendSaveExperience(container, outcome) {
         signal: AbortSignal.timeout(15_000),
       });
       if (response.status === 404 || response.status === 409) {
-        feedback.textContent = 'This experience can no longer be saved from this edit.';
+        feedback.textContent = t('sp.experienceExpired');
         return;
       }
       if (!response.ok || (await response.json()).ok !== true) throw new Error('Save failed');
       outcome.experienceSaved = true;
       preview.remove();
       button.remove();
-      feedback.textContent = 'Experience saved.';
+      feedback.textContent = t('sp.experienceSaved');
       if (sessionKey === state.sessionKey) await persistActiveSession();
     } catch {
-      feedback.textContent = 'Could not save the experience. Try again.';
+      feedback.textContent = t('sp.experienceSaveError');
     } finally {
       state.savingExperiences.delete(token);
       button.disabled = false;
@@ -1865,7 +1902,7 @@ function endReviewRequest(msg) {
 }
 
 async function showReviewRequestError(msg, response, data, feedback) {
-  const message = data?.error || `Companion returned HTTP ${response.status}. Try again.`;
+  const message = data?.error || t('sp.companionHttpRetry', { status: response.status });
   if (feedback) feedback.textContent = message;
   if (data?.code === 'RESUME_VERSION_CONFLICT') {
     msg.versionConflict = true;
@@ -1916,7 +1953,7 @@ async function applyDraftResult(donePayload, baseUrl, {
     donePayload.reply ||
     (donePayload.changeSummary?.length
       ? donePayload.changeSummary.map((c) => `- ${c}`).join('\n')
-      : donePayload.editOutcomes?.length ? '' : `Generated \`${donePayload.pdfFilename}\` (${donePayload.pageCount ?? 1} page).`);
+      : donePayload.editOutcomes?.length ? '' : t('sp.generatedFallback', { filename: donePayload.pdfFilename, pages: donePayload.pageCount ?? 1 }));
 
   if (existingMessage) {
     existingMessage.intent = intent;
@@ -1978,8 +2015,8 @@ async function runPreviewConfirm(msg, { repreviewOnLatest = false, feedback } = 
     const edits = Object.entries(msg.wordingDrafts || {}).map(([operationId, text]) => ({ operationId, text }));
     const options = (msg.editOutcomes || []).filter((item) => item.status === 'needs_confirm' && item.operationId);
     const selected = options.filter((item) => item.selected !== false).map((item) => item.operationId);
-    if (options.length && !selected.length) throw new Error('Select a change before re-previewing.');
-    if (edits.some(({ text }) => !text.trim())) throw new Error('Enter wording before re-previewing.');
+    if (options.length && !selected.length) throw new Error(t('sp.selectChangeBeforeRepreview'));
+    if (edits.some(({ text }) => !text.trim())) throw new Error(t('sp.enterWordingBeforeRepreview'));
     const body = { token, sessionKey: state.sessionKey, edits, repreviewOnLatest };
     if (selected.length && selected.length < options.length) body.selectedOperationIds = selected;
     if (msg.shortenDrafts) {
@@ -1987,9 +2024,9 @@ async function runPreviewConfirm(msg, { repreviewOnLatest = false, feedback } = 
       body.extraShortens = Object.entries(msg.shortenDrafts)
         .filter(([targetId, text]) => text.trim() !== targets.get(targetId)?.trim())
         .map(([targetId, text]) => ({ targetId, text }));
-      if (body.extraShortens.some(({ text }) => !text.trim())) throw new Error('Enter wording for the selected bullet or choose Keep original.');
+      if (body.extraShortens.some(({ text }) => !text.trim())) throw new Error(t('sp.enterShortenOrKeep'));
     }
-    if (feedback) feedback.textContent = 'Checking one-page layout…';
+    if (feedback) feedback.textContent = t('sp.checkingOnePageLayout');
     const response = await companionFetch(baseUrl, '/api/chat/preview-confirm', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit', redirect: 'error',
       body: JSON.stringify(body), signal: AbortSignal.timeout(45_000),
@@ -2000,7 +2037,7 @@ async function runPreviewConfirm(msg, { repreviewOnLatest = false, feedback } = 
       await showReviewRequestError(msg, response, data, feedback);
       return;
     }
-    if (!data.confirmToken || (!data.ok && !data.overflow)) throw new Error('Companion returned an incomplete preview. Try again.');
+    if (!data.confirmToken || (!data.ok && !data.overflow)) throw new Error(t('sp.incompletePreviewError'));
     msg.confirmToken = data.confirmToken;
     msg.versionConflict = false;
     delete msg.reviewError;
@@ -2012,16 +2049,16 @@ async function runPreviewConfirm(msg, { repreviewOnLatest = false, feedback } = 
     msg.overflowEditable = Boolean(data.overflow);
     if (data.overflow) {
       msg.overflowCandidates = data.overflowCandidates;
-      msg.text = data.message || 'Still over one page. Shorten the wording or trim another bullet below, then re-preview.';
+      msg.text = data.message || t('sp.stillOverOnePage');
     } else {
       msg.intent = msg.result ? 'edit' : 'confirm';
       delete msg.overflowCandidates;
-      msg.text = 'Preview fits on one page. Review the wording below and click Apply to update your resume.';
+      msg.text = t('sp.previewFitsOnePage');
     }
     renderChatThread();
     await persistActiveSession();
   } catch (error) {
-    if (feedback) feedback.textContent = error?.message || 'Could not re-preview the edit. Try again.';
+    if (feedback) feedback.textContent = error?.message || t('sp.repreviewFailed');
   } finally {
     endReviewRequest(msg);
   }
@@ -2042,7 +2079,7 @@ async function runDiscardConfirm(msg, feedback) {
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         if (!['RESUME_PREVIEW_SUPERSEDED', 'RESUME_CONFIRM_UNAVAILABLE'].includes(data?.code)) {
-          if (feedback) feedback.textContent = data?.error || 'Could not discard this preview. Try again.';
+          if (feedback) feedback.textContent = data?.error || t('sp.discardPreviewFailed');
           return;
         }
       }
@@ -2060,17 +2097,17 @@ async function runDiscardConfirm(msg, feedback) {
     msg.versionConflict = false;
     if (Array.isArray(msg.editOutcomes)) {
       msg.editOutcomes = msg.editOutcomes.map((item) => item?.status === 'needs_confirm'
-        ? { ...item, status: 'discarded', message: 'Discarded without saving.' } : item);
+        ? { ...item, status: 'discarded', message: t('sp.discardedWithoutSaving') } : item);
     }
     if (!msg.result) {
       msg.intent = 'discarded';
-      msg.text = 'Discarded pending changes.';
+      msg.text = t('sp.discardedPendingChanges');
     }
     addCommand(reviewActivityText('discard'));
     renderChatThread();
     await persistActiveSession();
   } catch (error) {
-    if (feedback) feedback.textContent = error?.message || 'Could not discard the preview.';
+    if (feedback) feedback.textContent = error?.message || t('sp.discardError');
   } finally {
     endReviewRequest(msg);
   }
@@ -2081,7 +2118,7 @@ function appendReviewRecovery(actions, msg) {
   const reuse = document.createElement('button');
   reuse.type = 'button';
   reuse.className = 'btn btn-secondary btn-xs';
-  reuse.textContent = 'Continue in chat';
+  reuse.textContent = t('sp.continueInChat');
   reuse.addEventListener('click', () => {
     const candidates = msg.overflowCandidates || (msg.editOutcomes || []).filter((item) => item.status === 'needs_confirm' && item.operationId);
     const unchecked = new Set((msg.editOutcomes || []).filter((item) => item.selected === false).map((item) => item.operationId));
@@ -2108,12 +2145,12 @@ function appendFitRetry(container, msg) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'btn btn-primary btn-xs';
-  button.textContent = 'Retry to fit one page';
+  button.textContent = t('sp.retryFitOnePage');
   button.disabled = Boolean(state.activeAbortController || editorRestriction());
   button.addEventListener('click', () => {
     void handleChatSubmit(new Event('submit'), {
       text: `${prior.text}\n\n${fitInstruction}`,
-      displayText: 'Retry this edit on one page',
+      displayText: t('sp.retryFitDisplayText'),
     });
   });
   actions.append(button);
@@ -2154,7 +2191,7 @@ function appendOverflowEditor(container, msg) {
     const box = document.createElement('div');
     box.className = 'msg-edit-overflow-item';
     const label = document.createElement('label');
-    label.textContent = `Edit wording (${item.target || 'Resume'})`;
+    label.textContent = t('sp.editWordingLabel', { target: item.target || t('common.resume') });
     const textarea = document.createElement('textarea');
     textarea.className = 'msg-edit-textarea';
     textarea.value = msg.wordingDrafts?.[item.operationId] ?? item.text ?? '';
@@ -2172,10 +2209,10 @@ function appendOverflowEditor(container, msg) {
     shortenWrap.className = 'msg-edit-shorten-list';
     const title = document.createElement('p');
     title.className = 'msg-edit-shorten-title';
-    title.textContent = 'Shorten an existing bullet';
+    title.textContent = t('sp.shortenExistingBullet');
     const choices = document.createElement('select');
     choices.setAttribute('aria-label', title.textContent);
-    choices.add(new Option('Choose a bullet…', ''));
+    choices.add(new Option(t('sp.chooseBullet'), ''));
     const editorsHost = document.createElement('div');
     editorsHost.className = 'msg-edit-shorten-list';
 
@@ -2184,7 +2221,7 @@ function appendOverflowEditor(container, msg) {
       const box = document.createElement('div');
       box.className = 'msg-edit-overflow-item';
       const label = document.createElement('label');
-      label.textContent = `Shorten existing bullet (${target.label})`;
+      label.textContent = t('sp.shortenBulletLabel', { label: target.label });
       const textarea = document.createElement('textarea');
       textarea.className = 'msg-edit-textarea';
       textarea.value = initialText ?? target.text;
@@ -2196,7 +2233,7 @@ function appendOverflowEditor(container, msg) {
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'btn btn-ghost btn-xs';
-      removeBtn.textContent = 'Keep original';
+      removeBtn.textContent = t('sp.keepOriginal');
       removeBtn.addEventListener('click', () => {
         shortenAreas.delete(target.targetId);
         delete msg.shortenDrafts[target.targetId];
@@ -2234,12 +2271,12 @@ function appendOverflowEditor(container, msg) {
   const repreviewBtn = document.createElement('button');
   repreviewBtn.type = 'button';
   repreviewBtn.className = 'btn btn-primary btn-xs';
-  repreviewBtn.textContent = msg.versionConflict ? 'Re-preview on latest' : 'Re-preview (1-page check)';
+  repreviewBtn.textContent = msg.versionConflict ? t('sp.repreviewOnLatest') : t('sp.repreviewOnePageCheck');
   repreviewBtn.disabled = Boolean(msg.reviewUnavailable);
   const discardBtn = document.createElement('button');
   discardBtn.type = 'button';
   discardBtn.className = 'btn btn-ghost btn-xs';
-  discardBtn.textContent = 'Discard';
+  discardBtn.textContent = t('common.discard');
   const feedback = document.createElement('p');
   feedback.setAttribute('role', 'status');
 
@@ -2268,15 +2305,15 @@ function appendConfirmEditAction(container, msg) {
   applyBtn.className = 'btn btn-primary btn-xs';
   const dirtyHint = document.createElement('p');
   dirtyHint.setAttribute('role', 'status');
-  dirtyHint.textContent = 'Re-preview your wording before applying.';
+  dirtyHint.textContent = t('sp.repreviewBeforeApplying');
   const selectedIds = () => confirmable.filter((o) => o.selected !== false).map((o) => o.operationId);
   const syncApplyButton = () => {
     const chosen = selectedIds();
     const dirty = Object.keys(msg.wordingDrafts || {}).length > 0;
     dirtyHint.hidden = !dirty || msg.reviewUnavailable;
     applyBtn.textContent = confirmable.length >= 2
-      ? `Apply selected (${chosen.length})`
-      : 'Apply to resume';
+      ? t('sp.applySelected', { count: chosen.length })
+      : t('sp.applyToResume');
     applyBtn.disabled = Boolean(
       msg.reviewUnavailable || msg.versionConflict || dirty ||
       (confirmable.length >= 2 && chosen.length === 0),
@@ -2288,7 +2325,7 @@ function appendConfirmEditAction(container, msg) {
   const discardBtn = document.createElement('button');
   discardBtn.type = 'button';
   discardBtn.className = 'btn btn-ghost btn-xs';
-  discardBtn.textContent = 'Discard';
+  discardBtn.textContent = t('common.discard');
 
   const feedback = document.createElement('p');
   feedback.setAttribute('role', 'status');
@@ -2297,13 +2334,13 @@ function appendConfirmEditAction(container, msg) {
     if (applyBtn.disabled || !beginReviewRequest(msg)) return;
     const chosen = selectedIds();
     if (confirmable.length >= 2 && !chosen.length) {
-      feedback.textContent = 'Select at least one item to apply.';
+      feedback.textContent = t('sp.selectAtLeastOne');
       endReviewRequest(msg);
       return;
     }
     const mySessionToken = state.sessionToken;
     const baseUrl = normalizeServerUrl(state.settings.serverUrl);
-    feedback.textContent = 'Saving verified resume…';
+    feedback.textContent = t('sp.savingVerifiedResume');
     const requestPayload = {
       token,
       sessionKey: state.sessionKey,
@@ -2344,7 +2381,7 @@ function appendConfirmEditAction(container, msg) {
         remainingShortenTargets: data.remainingShortenTargets || [],
       });
     } catch (error) {
-      feedback.textContent = error?.message || 'Could not apply the edit. Try again.';
+      feedback.textContent = error?.message || t('sp.applyEditFailed');
     } finally {
       endReviewRequest(msg);
     }
@@ -2360,11 +2397,11 @@ function appendConfirmEditAction(container, msg) {
     const latestBtn = document.createElement('button');
     latestBtn.type = 'button';
     latestBtn.className = 'btn btn-secondary btn-xs';
-    latestBtn.textContent = 'Re-preview on latest';
+    latestBtn.textContent = t('sp.repreviewOnLatest');
     latestBtn.addEventListener('click', async () => {
       await runPreviewConfirm(msg, { repreviewOnLatest: true, feedback });
     });
-    feedback.textContent = 'The resume changed since this preview. Your candidate wording is kept — re-preview on the latest version.';
+    feedback.textContent = t('sp.resumeChangedSincePreview');
     actions.append(latestBtn);
   }
   if (msg.reviewError) feedback.textContent = msg.reviewError;
@@ -2376,17 +2413,17 @@ function appendEditOutcomes(container, msg, outcomes) {
   if (!outcomes.length) return;
   const canReply = msg === state.messages.at(-1);
   const statusLabels = {
-    applied: 'Applied',
-    rejected: 'Not applied',
-    needs_clarification: 'Needs clarification',
-    needs_confirm: 'Ready to apply',
-    discarded: 'Discarded',
+    applied: t('sp.outcomeApplied'),
+    rejected: t('sp.outcomeRejected'),
+    needs_clarification: t('sp.outcomeNeedsClarification'),
+    needs_confirm: t('sp.outcomeNeedsConfirm'),
+    discarded: t('sp.outcomeDiscarded'),
   };
   const confirmableCount = outcomes.filter((o) => o && o.status === 'needs_confirm' && o.operationId).length;
   const showCheckboxes = Boolean(msg.confirmToken && !msg.overflowEditable && confirmableCount >= 2);
   const list = document.createElement('ul');
   list.className = 'msg-edit-outcomes';
-  list.setAttribute('aria-label', 'Edit outcomes');
+  list.setAttribute('aria-label', t('sp.editOutcomesAria'));
 
   for (const outcome of outcomes) {
     if (!outcome || !Object.hasOwn(statusLabels, outcome.status)) continue;
@@ -2400,7 +2437,7 @@ function appendEditOutcomes(container, msg, outcomes) {
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
       checkbox.checked = outcome.selected !== false;
-      checkbox.setAttribute('aria-label', `Select change for ${outcome.target || 'Resume'}`);
+      checkbox.setAttribute('aria-label', t('sp.selectChangeAria', { target: outcome.target || t('common.resume') }));
       checkbox.addEventListener('change', () => {
         outcome.selected = checkbox.checked;
         void persistActiveSession();
@@ -2425,7 +2462,7 @@ function appendEditOutcomes(container, msg, outcomes) {
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'btn btn-ghost btn-xs msg-edit-inline-btn';
-      editBtn.textContent = 'Edit';
+      editBtn.textContent = t('common.edit');
       editBtn.addEventListener('click', () => {
         if (!inlineEditorHost) return;
         inlineEditorHost.hidden = !inlineEditorHost.hidden;
@@ -2443,7 +2480,7 @@ function appendEditOutcomes(container, msg, outcomes) {
     if ((outcome.status === 'needs_confirm' || outcome.operation === 'delete_bullet') && originalQuote && originalQuote !== outcome.text) {
       const quoteEl = document.createElement('div');
       quoteEl.className = outcome.operation === 'delete_bullet' ? 'msg-edit-quote msg-edit-removed' : 'msg-edit-quote';
-      const prefix = outcome.operation === 'delete_bullet' ? 'Remove: ' : outcome.originalText ? 'Current: ' : 'Source: ';
+      const prefix = outcome.operation === 'delete_bullet' ? t('sp.quoteRemove') : outcome.originalText ? t('sp.quoteCurrent') : t('sp.quoteSource');
       renderFormattedText(quoteEl, `${prefix}${originalQuote}`);
       row.append(quoteEl);
     }
@@ -2471,26 +2508,26 @@ function appendEditOutcomes(container, msg, outcomes) {
       const textarea = document.createElement('textarea');
       textarea.className = 'msg-edit-textarea';
       textarea.value = msg.wordingDrafts?.[outcome.operationId] ?? outcome.text ?? '';
-      textarea.setAttribute('aria-label', `Edit wording for ${outcome.target || 'Resume'}`);
+      textarea.setAttribute('aria-label', t('sp.editWordingForAria', { target: outcome.target || t('common.resume') }));
       textarea.addEventListener('input', () => updateWordingDraft(msg, outcome, textarea.value));
       const inlineActions = document.createElement('div');
       inlineActions.className = 'msg-edit-inline-actions';
       const repreviewBtn = document.createElement('button');
       repreviewBtn.type = 'button';
       repreviewBtn.className = 'btn btn-secondary btn-xs';
-      repreviewBtn.textContent = 'Re-preview';
+      repreviewBtn.textContent = t('sp.repreview');
       repreviewBtn.disabled = Boolean(msg.reviewUnavailable || msg.versionConflict);
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'btn btn-ghost btn-xs';
-      cancelBtn.textContent = 'Cancel';
+      cancelBtn.textContent = t('common.cancel');
       const inlineStatus = document.createElement('p');
       inlineStatus.setAttribute('role', 'status');
 
       repreviewBtn.addEventListener('click', async () => {
         const nextText = textarea.value.trim();
         if (!nextText) {
-          inlineStatus.textContent = 'Enter wording before re-previewing.';
+          inlineStatus.textContent = t('sp.enterWordingBeforeRepreview');
           return;
         }
         await runPreviewConfirm(msg, { feedback: inlineStatus });
@@ -2559,15 +2596,15 @@ function createMessageElement(msg) {
     const badge = document.createElement('span');
     badge.className = 'msg-intent';
     badge.dataset.intent = overflow ? 'clarify' : msg.intent;
-    if (overflow) badge.textContent = 'Page limit';
-    else if (msg.intent === 'qa') badge.textContent = 'Q&A';
-    else if (msg.intent === 'confirm') badge.textContent = 'Review edit';
-    else if (msg.intent === 'discarded') badge.textContent = 'Discarded';
-    else if (msg.intent === 'clarify') badge.textContent = 'Needs clarification';
-    else if (msg.intent === 'edit') badge.textContent = `Updated v${msg.result?.activeVersion || 1}`;
-    else if (msg.intent === 'generate') badge.textContent = `Generated v${msg.result?.activeVersion || 1}`;
+    if (overflow) badge.textContent = t('sp.intentPageLimit');
+    else if (msg.intent === 'qa') badge.textContent = t('sp.intentQa');
+    else if (msg.intent === 'confirm') badge.textContent = t('sp.intentReviewEdit');
+    else if (msg.intent === 'discarded') badge.textContent = t('sp.intentDiscarded');
+    else if (msg.intent === 'clarify') badge.textContent = t('sp.intentNeedsClarification');
+    else if (msg.intent === 'edit') badge.textContent = t('sp.intentUpdated', { version: msg.result?.activeVersion || 1 });
+    else if (msg.intent === 'generate') badge.textContent = t('sp.intentGenerated', { version: msg.result?.activeVersion || 1 });
     else if (msg.intent === 'error') {
-      badge.textContent = msg.errorCode === 'RESUME_EDITS_REJECTED' ? 'Edit not applied' : 'Error';
+      badge.textContent = msg.errorCode === 'RESUME_EDITS_REJECTED' ? t('sp.intentEditNotApplied') : t('sp.intentError');
     }
 
     header.append(label, badge);
@@ -2577,22 +2614,22 @@ function createMessageElement(msg) {
   if (msg.text || overflow) {
     const body = document.createElement('div');
     body.className = 'msg-body';
-    if (overflow) body.textContent = 'This change needs more room to fit on one page.';
+    if (overflow) body.textContent = t('sp.needsMoreRoom');
     else renderFormattedText(body, msg.text);
     wrap.append(body);
   }
   if (overflow) appendFitRetry(wrap, msg);
   const detailOutcomes = overflow ? outcomes.filter((item) => item?.kind !== 'layout') : outcomes;
   const report = savedEdit && (outcomes.length || msg.missingKeywords?.length || msg.impactGaps?.length)
-    ? appendMessageDetails(wrap, msg, 'Edit details')
+    ? appendMessageDetails(wrap, msg, t('sp.editDetails'))
     : wrap;
   let outcomeContainer = overflow && (msg.confirmToken || detailOutcomes.length)
-    ? appendMessageDetails(wrap, msg, msg.confirmToken ? 'Adjust wording manually' : 'Edit details')
+    ? appendMessageDetails(wrap, msg, msg.confirmToken ? t('sp.adjustWordingManually') : t('sp.editDetails'))
     : report;
   if (msg.confirmToken) {
     const controls = document.createElement('fieldset');
     controls.className = 'msg-review-controls';
-    controls.setAttribute('aria-label', 'Review proposed changes');
+    controls.setAttribute('aria-label', t('sp.reviewProposedChangesAria'));
     reviewFields.set(msg, controls);
     outcomeContainer.append(controls);
     outcomeContainer = controls;
@@ -2604,17 +2641,17 @@ function createMessageElement(msg) {
   if (!overflow && Array.isArray(msg.missingKeywords) && msg.missingKeywords.length > 0) {
     const gaps = document.createElement('p');
     gaps.className = 'msg-gaps';
-    gaps.textContent = `Gaps (not on master): ${msg.missingKeywords.slice(0, 8).join(', ')}`;
+    gaps.textContent = t('sp.gapsNotOnMaster', { keywords: msg.missingKeywords.slice(0, 8).join(', ') });
     report.append(gaps);
   }
 
   if (!overflow && Array.isArray(msg.impactGaps) && msg.impactGaps.length > 0) {
     const impact = document.createElement('p');
     impact.className = 'msg-impact';
-    const categories = msg.impactGaps.slice(0, 3).join(', ').replace(/, ([^,]*)$/, ' or $1');
-    impact.textContent =
-      `The top matching experiences are included. If you have evidence of ${categories} in any of them, ` +
-      'let me know and I’ll update the bullets or replace a less-relevant bullet.';
+    const categories = isZh()
+      ? msg.impactGaps.slice(0, 3).join('、')
+      : msg.impactGaps.slice(0, 3).join(', ').replace(/, ([^,]*)$/, ' or $1');
+    impact.textContent = t('sp.impactGapsHint', { categories });
     report.append(impact);
   }
 
@@ -2626,8 +2663,8 @@ function createMessageElement(msg) {
     retryBtn.type = 'button';
     retryBtn.className = 'btn btn-secondary btn-xs';
     retryBtn.textContent = msg.versionConflict && !msg.reconnect
-      ? 'Retry on latest'
-      : msg.retryAction ? 'Reconnect & Retry' : 'Reconnect';
+      ? t('sp.retryOnLatest')
+      : msg.retryAction ? t('sp.reconnectAndRetry') : t('common.reconnect');
     retryBtn.addEventListener('click', async () => {
       if (state.activeAbortController) return;
       const sessionToken = state.sessionToken;
@@ -2658,7 +2695,7 @@ function createMessageElement(msg) {
     const previewBtn = document.createElement('button');
     previewBtn.type = 'button';
     previewBtn.className = 'btn btn-secondary btn-xs';
-    previewBtn.textContent = `Preview v${messageVersion}`;
+    previewBtn.textContent = t('sp.previewVersion', { version: messageVersion });
     previewBtn.addEventListener('click', async () => {
       const currentDraft = sameDraftIdentity(state.lastResult, msg.result);
       if (!currentDraft || compareDraftRevisions(msg.result, state.lastResult) > 0) {
@@ -2676,7 +2713,7 @@ function createMessageElement(msg) {
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
       saveBtn.className = 'btn btn-ghost btn-xs';
-      saveBtn.textContent = 'Save PDF';
+      saveBtn.textContent = t('common.savePdf');
       saveBtn.addEventListener('click', async () => {
         await saveCurrentPdf(msg.result, messageVersion);
       });
@@ -2751,7 +2788,7 @@ function setBusy(busy) {
   const restriction = editorNote || (!canChatForCapture() ? 'Load or review a job description to continue.' : '');
   const generatingHere = Boolean((busy || runInProgress()) && (!state.activeRun || state.activeRun.sessionKey === state.sessionKey));
   els.btnGenerate.disabled = busy || Boolean(runInProgress()) || Boolean(editorNote) || !canGenerateForCapture();
-  els.btnGenerate.textContent = generatingHere ? 'Generating…' : (state.lastResult ? 'Regenerate Fresh' : 'Generate Resume');
+  els.btnGenerate.textContent = generatingHere ? t('sp.generating') : (state.lastResult ? t('sp.regenerateFresh') : t('sp.generateResume'));
   els.btnSend.hidden = busy;
   els.btnSend.disabled = Boolean(runInProgress() || restriction);
   els.chatInput.readOnly = Boolean(restriction);
@@ -2831,10 +2868,10 @@ async function autoExportPdf(url, filename, { notifyFailure = true } = {}) {
   if (!state.folder?.handle) return null;
   try {
     const saved = await savePdfToSelectedFolder(url, filename);
-    if (!saved.saved && notifyFailure) showToast('Draft saved locally. Use Save PDF to export it.', 'info');
+    if (!saved.saved && notifyFailure) showToast(t('sp.draftSavedLocallySavePdf'), 'info');
     return saved;
   } catch {
-    if (notifyFailure) showToast('Draft saved locally. Use Save PDF to retry the folder export.', 'info');
+    if (notifyFailure) showToast(t('sp.draftSavedLocallyRetryFolder'), 'info');
     return { saved: false };
   }
 }
@@ -2852,11 +2889,11 @@ async function saveCurrentPdf(result = state.lastResult, version = state.viewing
         addCommand(reviewActivityText('savePdf', { version }));
         renderChatThread();
         await persistActiveSession();
-        showToast(`Saved ${folderRes.filename} to "${folderRes.folderName}".`, 'success');
+        showToast(t('sp.savedToFolderToast', { filename: folderRes.filename, folder: folderRes.folderName }), 'success');
         return;
       }
     } catch (err) {
-      showToast(`Folder save failed: ${err.message}`, 'error');
+      showToast(t('sp.folderSaveFailed', { error: err.message }), 'error');
     }
   }
   await triggerSaveAsDialog(url, result.pdfFilename, { version, token });
@@ -2873,11 +2910,11 @@ async function saveDraftPdf() {
 
 async function openPreviewFromGesture({ bumpNonce = false } = {}) {
   if (!chrome.runtime?.id) {
-    showToast('Extension reloaded — close and reopen the side panel.', 'error');
+    showToast(t('sp.extensionReloaded'), 'error');
     return;
   }
   if (!state.lastResult) {
-    showToast('Generate a resume or load one from Resumes first.', 'info');
+    showToast(t('sp.generateOrLoadFirst'), 'info');
     return;
   }
   const { pdf, tex } = draftViewAssets(state.lastResult, state.viewingVersion);
@@ -2892,14 +2929,14 @@ async function openPreviewFromGesture({ bumpNonce = false } = {}) {
       focusWindow: true,
     });
     if (!res?.ok) {
-      showToast(`Could not open preview window: ${res?.error || 'Unknown error'}`, 'error');
+      showToast(t('sp.couldNotOpenPreviewDetail', { error: res?.error || t('common.unknownError') }), 'error');
     }
   } catch (err) {
     const msg = String(err?.message || err);
     showToast(
       msg.includes('Extension context invalidated')
-        ? 'Extension reloaded — close and reopen the side panel.'
-        : `Could not open preview window: ${msg}`,
+        ? t('sp.extensionReloaded')
+        : t('sp.couldNotOpenPreviewDetail', { error: msg }),
       'error',
     );
   }
@@ -2907,7 +2944,7 @@ async function openPreviewFromGesture({ bumpNonce = false } = {}) {
 
 async function ensureServerAwake(baseUrl, progressHandle) {
   if (state.health || !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) return;
-  progressHandle.update(8, 'Waking local companion server…');
+  progressHandle.update(8, t('sp.wakingCompanion'));
   const wakeRes = await chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' });
   if (wakeRes?.ok) {
     await checkServerHealth({ allowAutoWake: false });
@@ -2925,11 +2962,11 @@ function renderRunStrip() {
     els.runLabel.textContent = '';
     return;
   }
-  const stateLabel = run.state === 'cancelling' ? 'Stopping…'
-    : run.state === 'complete' ? 'Ready'
-      : run.state === 'failed' ? 'Failed'
-        : run.state === 'cancelled' ? 'Stopped'
-          : 'Generating…';
+  const stateLabel = run.state === 'cancelling' ? t('sp.runStopping')
+    : run.state === 'complete' ? t('common.ready')
+      : run.state === 'failed' ? t('sp.runFailed')
+        : run.state === 'cancelled' ? t('sp.runStopped')
+          : t('sp.generating');
   els.runLabel.textContent = `${run.label} · ${stateLabel}`;
   els.runLabel.title = run.status ? `${run.label} — ${run.status}` : run.label;
   els.btnStopRun.hidden = !['running', 'cancelling', undefined].includes(run.state);
@@ -2947,7 +2984,7 @@ async function stopActiveRun() {
   if (!run || run.state === 'cancelling') return;
   try {
     const response = await companionFetch(run.serverUrl, `/api/runs/${run.id}/cancel`, { method: 'POST' });
-    if (!response.ok) throw new Error('The Companion could not stop this run.');
+    if (!response.ok) throw new Error(t('sp.couldNotStopRun'));
     if (!state.activeAbortController && state.activeRun === run) await resumeWindowRun();
   } catch (error) {
     showToast(error.message, 'error');
@@ -2960,7 +2997,7 @@ async function switchToRun() {
   if (state.sessionKey !== run.sessionKey && !state.activeAbortController) {
     const saved = await readJobSession(run.jobUrl) || await readWindowSession(state.hostWindowId);
     if (saved?.sessionKey !== run.sessionKey) {
-      showToast('Open this job from Resumes to view its result.', 'info');
+      showToast(t('sp.openJobFromResumes'), 'info');
       return;
     }
     await replaceEditorSession(saved);
@@ -2976,7 +3013,7 @@ async function resumeWindowRun() {
   if (!run) return;
   setActiveRun(run);
   if (state.sessionKey === run.sessionKey) {
-    await streamEndpoint({ endpoint: run.endpoint, initialStatus: 'Reconnecting to this run…', resumeRun: run });
+    await streamEndpoint({ endpoint: run.endpoint, initialStatus: t('sp.reconnectingRun'), resumeRun: run });
     return;
   }
   try {
@@ -3003,7 +3040,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
   const baseUrl = resumeRun?.serverUrl || normalizeServerUrl(state.settings.serverUrl);
   const run = resumeRun || {
     id: crypto.randomUUID(), endpoint, serverUrl: baseUrl, sessionKey: state.sessionKey, jobUrl: state.jobSessionUrl,
-    label: [els.companyInput.value.trim(), els.jobTitleInput.value.trim()].filter(Boolean).join(' · ') || 'Current job',
+    label: [els.companyInput.value.trim(), els.jobTitleInput.value.trim()].filter(Boolean).join(' · ') || t('sp.currentJob'),
   };
   const payload = { ...requestBody, ...(state.resumeId && { resumeId: state.resumeId }), runId: run.id,
     ...(state.lastResult && { pageTarget: state.lastResult.pageTarget ?? 1 }),
@@ -3016,7 +3053,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     abortController.signal.throwIfAborted();
     if (!(error instanceof TypeError)) throw error;
     reconnect = true;
-    throw new Error('Connection to the companion failed. Check its URL and make sure it is running.');
+    throw new Error(t('sp.connectionFailed'));
   };
   state.activeAbortController = abortController;
   setActiveRun({ ...run, state: 'running', status: initialStatus });
@@ -3129,12 +3166,12 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
     }
     const candidate = candidatePayload || runStatus?.candidate;
     if (runStatus?.state === 'cancelled') {
-      showToast('Stopped.', 'info');
+      showToast(t('sp.stoppedToast'), 'info');
       if (notifyPopup) await publishPreviewSession({ status: 'ready' });
       return;
     }
     if (runStatus?.state === 'interrupted' && !candidate && !donePayload) {
-      throw new Error('The Companion restarted before finishing. Start the request again when ready.');
+      throw new Error(t('sp.companionRestarted'));
     }
 
     if (!streamError && runStatus?.state === 'failed') streamError = runStatus;
@@ -3155,7 +3192,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
         await publishPreviewSession({ status: 'ready', result: state.lastResult, viewingVersion: activeDraftVersion(state.lastResult) });
         await persistActiveSession();
       } else if (!await restoreCandidate(baseUrl, { reference: candidate, signal: abortController.signal })) {
-        throw new Error('This preview is no longer available here. Open the job in Resumes to check the latest draft.');
+        throw new Error(t('sp.previewNoLongerAvailable'));
       }
       if (state.sessionToken !== mySessionToken) return;
       if (!chatPayload) return;
@@ -3183,7 +3220,7 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
 
     // Case 2: Generated or Edited PDF
     if (!donePayload) {
-      throw new Error('Server stream closed without returning a result.');
+      throw new Error(t('sp.streamClosedNoResult'));
     }
 
     const intent = donePayload.intent || (endpoint === '/api/tailor' ? 'generate' : 'edit');
@@ -3197,16 +3234,16 @@ async function streamEndpoint({ endpoint, requestBody, initialStatus, notifyPopu
       }).catch(() => false);
       if (state.sessionToken !== mySessionToken) return;
       if (restored) {
-        showToast('Opened the pending preview. Review it before generating again.', 'info');
+        showToast(t('sp.openedPendingPreviewToast'), 'info');
         return;
       }
-      err.message = 'A preview is waiting for review. Open Resumes and choose View for this job.';
+      err.message = t('sp.previewWaitingReview');
     }
     if (notifyPopup && state.lastResult) {
       await publishPreviewSession({ status: 'ready', progress: 100, statusMessage: '' });
     }
     if (err.name === 'AbortError') {
-      showToast('Cancelled.', 'info');
+      showToast(t('sp.cancelledToast'), 'info');
     } else {
       const versionConflict = err.code === 'RESUME_VERSION_CONFLICT';
       const nextRetry = versionConflict && retryAction?.type === 'chat'
@@ -3252,18 +3289,18 @@ async function handleOneClickGenerate() {
       !await validateActiveJobCapture({ generate: true }) || state.activeAbortController || runInProgress()) return;
   if (state.resumeId && !await checkMasterSource({ beforeRequest: true })) return;
   const pending = state.lastResult?.candidate;
-  if (pending && !window.confirm('Replace the pending preview with a new draft?')) return;
+  if (pending && !window.confirm(t('sp.confirmReplacePreviewDraft'))) return;
   const jd = els.jdTextarea.value.trim();
 
   state.messages.push({
     role: 'user',
-    text: state.lastResult ? `Regenerate from master · v${activeDraftVersion(state.lastResult)}` : 'Generate tailored resume',
+    text: state.lastResult ? t('sp.regenerateFromMasterCmd', { version: activeDraftVersion(state.lastResult) }) : t('sp.generateTailoredResumeCmd'),
   });
   renderChatThread();
 
   await streamEndpoint({
     endpoint: state.lastResult ? '/api/regenerate' : '/api/tailor',
-    initialStatus: `Tailoring resume with ${getActiveAgentDisplayName()}…`,
+    initialStatus: t('sp.tailoringStatus', { agent: getActiveAgentDisplayName() }),
     notifyPopup: Boolean(draftViewAssets(state.lastResult, state.viewingVersion).pdf),
     retryAction: { type: 'generate' },
     requestBody: {
@@ -3304,7 +3341,7 @@ async function handleChatSubmit(event, retry = null) {
   if (!text || !await validateActiveJobCapture() || state.activeAbortController || runInProgress() || editorRestriction()) return;
   if (state.resumeId && !await checkMasterSource({ beforeRequest: true })) return;
   const pending = state.lastResult?.candidate;
-  if (pending && !window.confirm('Replace the pending preview if this request changes the draft?')) return;
+  if (pending && !window.confirm(t('sp.confirmReplacePreviewRequest'))) return;
   const retryIndex = retry?.messageId
     ? state.messages.findIndex(({ role, id }) => role === 'user' && id === retry.messageId) : -1;
   const messageId = retryIndex >= 0 ? retry.messageId : crypto.randomUUID();
@@ -3327,7 +3364,7 @@ async function handleChatSubmit(event, retry = null) {
 
   await streamEndpoint({
     endpoint: '/api/chat',
-    initialStatus: `Thinking with ${getActiveAgentDisplayName()}…`,
+    initialStatus: t('sp.thinkingStatus', { agent: getActiveAgentDisplayName() }),
     notifyPopup: Boolean(draftViewAssets(state.lastResult, state.viewingVersion).pdf),
     retryAction: { type: 'chat', text, messageId, baseVersion },
     requestBody: {
@@ -3405,7 +3442,7 @@ function renderMasterSource({ active, previous }) {
   els.masterSource.hidden = !master;
   if (!master) return;
   els.masterSource.classList.toggle('is-earlier', Boolean(previous));
-  els.masterLabel.textContent = `${previous ? 'Earlier master' : 'Master'} · ${masterLabel(master)}`;
+  els.masterLabel.textContent = `${previous ? t('sp.earlierMaster') : t('sp.master')} · ${masterLabel(master)}`;
   els.btnSwitchMaster.hidden = !previous;
 }
 
@@ -3451,10 +3488,10 @@ async function switchJobMaster(active) {
       state.manualJobTabId = job.tabId;
       state.manualJobTabUrl = job.url;
       state.jobDescriptionManual = true;
-      state.capture = { ...job, status: 'manual', source: 'From Resumes' };
+      state.capture = { ...job, status: 'manual', source: t('sp.captureSourceFromResumes') };
     }
   }
-  addCommand(`Use updated master · ${masterLabel(active)}`);
+  addCommand(t('sp.useUpdatedMasterCmd', { label: masterLabel(active) }));
   renderMasterSource({ active });
   updateJobDisplay();
   renderActiveDraftStrip();
@@ -3484,7 +3521,7 @@ async function checkMasterSource({ force = false, beforeRequest = false } = {}) 
     if (resumeId && !context.selected) {
       els.masterSource.hidden = true;
       // Setup can remove an unused import selected in another window.
-      if (state.lastResult) throw new Error('This resume is no longer available. Reopen the job from Resumes.');
+      if (state.lastResult) throw new Error(t('sp.resumeNoLongerAvailable'));
       await switchJobMaster(active);
       return false;
     }
@@ -3497,7 +3534,7 @@ async function checkMasterSource({ force = false, beforeRequest = false } = {}) 
     if (context.selected.kind === 'draft' && !previous && context.selected.masterId !== active.id) {
       els.masterSource.hidden = false;
       els.masterSource.classList.toggle('is-earlier', true);
-      els.masterLabel.textContent = 'Master unverified. Update and restart the Companion to check this draft.';
+      els.masterLabel.textContent = t('sp.masterUnverified');
       els.btnSwitchMaster.hidden = true;
       return true;
     }
@@ -3508,18 +3545,18 @@ async function checkMasterSource({ force = false, beforeRequest = false } = {}) 
     state.masterPrompt = controller;
     try {
       const choice = await showMasterChange(serverUrl, context, {
-        job: els.companyInput.value.trim() || 'This job', signal: controller.signal,
+        job: els.companyInput.value.trim() || t('sp.thisJobFallback'), signal: controller.signal,
       });
       if (!current() || controller.signal.aborted) return false;
       if (choice === 'keep') {
         state.keptForMaster = active.id;
-        addCommand('Keep current draft with earlier master');
+        addCommand(t('sp.keepDraftEarlierMasterCmd'));
         renderChatThread();
         await persistActiveSession();
       } else if (choice === 'switch' || choice === 'deleted') {
         const latest = await readMasterContext(serverUrl);
         if (!current() || controller.signal.aborted) return false;
-        if (latest.active?.id !== active.id) throw new Error('The master changed again. Choose Switch master to refresh.');
+        if (latest.active?.id !== active.id) throw new Error(t('sp.masterChangedAgain'));
         await switchJobMaster(active);
       }
       // Never replay a Generate click or an old edit after the user chooses a master.
@@ -3528,7 +3565,7 @@ async function checkMasterSource({ force = false, beforeRequest = false } = {}) 
       if (state.masterPrompt === controller) state.masterPrompt = null;
     }
   } catch (error) {
-    if (current() && (force || beforeRequest)) showToast(error.message || 'Could not verify the master resume.', 'error');
+    if (current() && (force || beforeRequest)) showToast(error.message || t('sp.couldNotVerifyMaster'), 'error');
     return false;
   }
 }
@@ -3554,7 +3591,7 @@ async function replaceEditorSession(session, { keepOutgoing = true, openPreview 
 
 async function activateResume(result) {
   if (!result?.resumeId || !['master', 'draft'].includes(result.kind) || (result.kind === 'draft' && !result.draft)) {
-    throw new Error('The companion could not open the selected resume.');
+    throw new Error(t('sp.couldNotOpenSelectedResume'));
   }
   const activeTab = await getActiveTab().catch(() => null);
   const previousCapture = state.capture;
@@ -3576,7 +3613,7 @@ async function activateResume(result) {
       viewingVersion: version,
       messages: [{
         role: 'assistant', intent: 'qa', result: details,
-        text: `Loaded \`${details.pdfFilename}\` (v${version}).`,
+        text: t('sp.loadedVersionPdf', { filename: details.pdfFilename, version }),
         missingKeywords: details.missingKeywords || [],
         impactGaps: details.impactGaps || [],
       }],
@@ -3602,7 +3639,7 @@ async function activateResume(result) {
       archiveTabUrl,
     });
     if (previousNav === state.navCheckSeq) setJobCapture(previousCapture);
-    showToast(`Loaded ${result.name || result.masterFilename || 'master resume'}.`, 'success');
+    showToast(t('sp.loadedResumeToast', { name: result.name || result.masterFilename || t('sp.masterResumeFallback') }), 'success');
   }
   if (state.health && !state.health.masters?.length) applyHealthResponse(state.health);
   await persistActiveSession();
@@ -3615,10 +3652,20 @@ async function handleDeletedResume(item) {
   }
 }
 
-const CAPTURE_SOURCE_LABELS = {
-  ashby: 'Ashby', greenhouse: 'Greenhouse', lever: 'Lever', linkedin: 'LinkedIn',
-  workday: 'Workday', indeed: 'Indeed', 'json-ld': 'Structured posting', 'job-details': 'Job details', selection: 'Highlighted text',
-};
+function captureSourceLabel(source) {
+  switch (source) {
+    case 'ashby': return 'Ashby';
+    case 'greenhouse': return 'Greenhouse';
+    case 'lever': return 'Lever';
+    case 'linkedin': return 'LinkedIn';
+    case 'workday': return 'Workday';
+    case 'indeed': return 'Indeed';
+    case 'json-ld': return t('sp.captureSourceStructured');
+    case 'job-details': return t('sp.captureSourceJobDetails');
+    case 'selection': return t('sp.captureSourceSelection');
+    default: return '';
+  }
+}
 function jobPageOrigin(value) {
   try {
     const url = new URL(value);
@@ -3666,7 +3713,7 @@ async function chooseJobAccess(choice) {
   try {
     // Chrome's permission request must run directly in the Allow button gesture.
     if (choice === 'allow' && !await allowCustomCareersSite(request.site)) {
-      if (request === state.jobAccess) els.jobAccessStatus.textContent = 'Automatic capture is still off. Try Load once or paste the description.';
+      if (request === state.jobAccess) els.jobAccessStatus.textContent = t('sp.jobAccessStillOff');
       return;
     }
     const tab = await getActiveTab();
@@ -3687,14 +3734,14 @@ async function chooseJobAccess(choice) {
       if (request !== state.jobAccess) return;
       if (!once?.documentId || once.url !== normalizeJobUrl(request.url)) {
         request.awaitingToolbar = true;
-        els.jobAccessStatus.textContent = 'Click Paint It Black in the Chrome toolbar to load this tab once. Automatic capture will stay off.';
+        els.jobAccessStatus.textContent = t('sp.jobAccessToolbarHint');
         return;
       }
     }
     if (!matchesAccessTab(request, await getActiveTab())) return;
     scheduleAutoPageCheck(tab.id, { explicit: true, delayMs: 0, allowRetry: true, once });
   } catch {
-    if (request === state.jobAccess) els.jobAccessStatus.textContent = 'Could not load this page. Check Chrome site access or paste the description.';
+    if (request === state.jobAccess) els.jobAccessStatus.textContent = t('sp.jobAccessLoadError');
   } finally {
     if (request === state.jobAccess) {
       request.busy = false;
@@ -3747,7 +3794,7 @@ async function consumePendingSelection() {
     };
     const isCurrent = () => seq === state.navCheckSeq && !state.activeAbortController;
     if (!await showJobSession(extracted, active, { isCurrent })) return false;
-    showToast('Loaded highlighted job description.', 'success');
+    showToast(t('sp.loadedHighlightToast'), 'success');
     return true;
   } catch {
     return false;
@@ -3811,7 +3858,7 @@ async function showJobSession(extracted, tab, { isCurrent }) {
   const selected = extracted.extractorSource === 'selection';
   const confirmedDigest = sameSession ? state.confirmedCaptureDigest : sameStoredPosting && stored?.confirmedCaptureDigest;
   const uncertain = !selected && confirmedDigest !== digest && (
-    !extracted.isJobPage || !companyName || !jobTitle || !CAPTURE_SOURCE_LABELS[extracted.extractorSource]
+    !extracted.isJobPage || !companyName || !jobTitle || !captureSourceLabel(extracted.extractorSource)
   );
   const pageFields = {
     sourceUrl: safeHttpUrl(jobUrl),
@@ -3845,8 +3892,8 @@ async function showJobSession(extracted, tab, { isCurrent }) {
     url: jobUrl,
     digest,
     selected,
-    source: CAPTURE_SOURCE_LABELS[extracted.extractorSource] || displayUrlHost(jobUrl),
-    hint: uncertain ? 'Review the captured job details before using them.' : '',
+    source: captureSourceLabel(extracted.extractorSource) || displayUrlHost(jobUrl),
+    hint: uncertain ? t('sp.reviewCapturedHint') : '',
   });
   await persistActiveSession();
   if (state.lastResult) {
@@ -3859,7 +3906,7 @@ async function showJobSession(extracted, tab, { isCurrent }) {
   return true;
 }
 
-function parkJobCapture(tabId, hint = 'Click the Paint It Black toolbar icon on a job tab, or paste the description.') {
+function parkJobCapture(tabId, hint = t('sp.parkDefaultHint')) {
   setJobCapture({ status: 'parked', tabId, hint });
 }
 
@@ -3887,7 +3934,7 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
     if (!isCurrent() || !activeTabMatches(tab, tabId)) return;
     const url = normalizeJobUrl(tab.url);
     if (!explicit && state.manualJobTabId === tabId && state.manualJobTabUrl === url) {
-      setJobCapture({ status: 'manual', tabId, url, source: state.sourceUrl ? 'From Resumes' : '' });
+      setJobCapture({ status: 'manual', tabId, url, source: state.sourceUrl ? t('sp.captureSourceFromResumes') : '' });
       if (!els.jdTextarea.value.trim()) setJobEditorOpen(true);
       return;
     }
@@ -3896,7 +3943,7 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
       return;
     }
     if (!isTrackableWebUrl(tab.url)) {
-      parkJobCapture(tabId, 'This tab cannot be read. Paste a job description to start.');
+      parkJobCapture(tabId, t('sp.parkCannotRead'));
       return;
     }
     if (tab.pendingUrl && tab.pendingUrl !== tab.url) return;
@@ -3906,7 +3953,7 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
     if (!canRead) {
       const site = customCareersSite(tab.url);
       if (site && (explicit || looksLikeJobUrl(tab.url))) {
-        parkJobCapture(tabId, `Automatic capture is off for ${site.host}. Click refresh to choose how to load this job.`);
+        parkJobCapture(tabId, t('sp.parkAutoOffForSite', { host: site.host }));
         if (explicit || state.promptedJobTabs.get(tabId) !== tab.url) showJobAccess(tab, site);
       } else {
         parkJobCapture(tabId);
@@ -3928,7 +3975,7 @@ async function checkTabForNewJobPage(tabId, seq, { explicit = false, allowRetry 
     }
     const useful = extracted.jobDescription?.trim().length >= 30;
     if (!useful || (!extracted.isJobPage && !explicit && extracted.extractorSource !== 'selection')) {
-      parkJobCapture(tabId, 'No posting was found on this page. Highlight the job details or paste a description.');
+      parkJobCapture(tabId, t('sp.parkNoPostingFound'));
       return;
     }
     await showJobSession(extracted, tab, { isCurrent });
@@ -4021,10 +4068,10 @@ async function handlePickFolder() {
     state.folderSeq += 1;
     state.folder = folder;
     renderFolderState();
-    showToast(`Save folder set to "${state.folder.name}".`, 'success');
+    showToast(t('sp.saveFolderSetToast', { name: state.folder.name }), 'success');
   } catch (err) {
     if (err.name !== 'AbortError') {
-      showToast(`Could not pick folder: ${err.message}`, 'error');
+      showToast(t('sp.pickFolderFailedToast', { error: err.message }), 'error');
     }
   }
 }
@@ -4034,11 +4081,11 @@ function experienceResumeScope() {
   const version = activeDraftVersion(draft);
   let sectionUnavailableReason = '';
   if (!draft?.resumeId || draft.resumeId !== state.resumeId || draft.readOnly) {
-    sectionUnavailableReason = 'Open an editable draft to change sections.';
+    sectionUnavailableReason = t('sp.sectionNeedEditableDraft');
   } else if (state.viewingVersion !== version) {
-    sectionUnavailableReason = `Open the latest revision (v${version}) to change sections.`;
+    sectionUnavailableReason = t('sp.sectionNeedLatestVersion', { version });
   } else if (!draftViewAssets(draft, version).tex) {
-    sectionUnavailableReason = 'This draft needs a TeX source to change sections.';
+    sectionUnavailableReason = t('sp.sectionNeedTexSource');
   }
   return {
     resumeId: state.resumeId,
@@ -4113,7 +4160,7 @@ function wireEvents() {
     try {
       await chrome.tabs.create({ url });
     } catch (err) {
-      showToast(`Could not open job post: ${err?.message || 'Unknown error'}`, 'error');
+      showToast(t('sp.openJobPostFailedToast', { error: err?.message || t('common.unknownError') }), 'error');
     }
   });
 
@@ -4200,9 +4247,9 @@ function wireEvents() {
         status: 'ready',
         bumpNonce: true,
       });
-      showToast(`Restored v${restored.activeVersion} as active draft.`, 'success');
+      showToast(t('sp.restoredVersionToast', { version: restored.activeVersion }), 'success');
     } catch (err) {
-      if (state.sessionToken === token) showToast(`Restore failed: ${err.message}`, 'error');
+      if (state.sessionToken === token) showToast(t('sp.restoreFailedToast', { error: err.message }), 'error');
     }
   });
 
@@ -4230,7 +4277,28 @@ function wireEvents() {
     await clearSavedFolder();
     state.folder = null;
     renderFolderState();
-    showToast('Cleared direct save folder.', 'info');
+    showToast(t('sp.clearedFolderToast'), 'info');
+  });
+
+  const handleLanguageSwitch = async (nextLang) => {
+    const normalized = normalizeLanguage(nextLang);
+    if (normalized === getLanguage()) return;
+    setLanguage(normalized);
+    applySidepanelLanguageUI();
+    if (els.settingsDialog.open) {
+      if (state.health?.agents?.length) renderAgentsAndModels(state.health.agents);
+      else renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', els.modelSelect.value, els.settingEffort.value);
+      renderBackendDisclosure();
+      void refreshCustomSitePermission();
+    }
+    try {
+      state.settings = await saveSettings({ language: normalized });
+    } catch {
+      showToast(t('sp.settingsSaveFailedToast'), 'error');
+    }
+  };
+  els.btnToggleLanguage?.addEventListener('click', () => {
+    void handleLanguageSwitch(isZh() ? 'en' : 'zh-CN');
   });
 
   if ('interestForElement' in HTMLButtonElement.prototype && CSS.supports('position-area', 'block-start')) {
@@ -4253,8 +4321,8 @@ function wireEvents() {
     await persistActiveSession();
     announceScreenReader(
       state.lastResult
-        ? 'Chat cleared. Your resume draft is intact. Undo available.'
-        : 'Chat cleared. Undo available.',
+        ? t('sp.chatClearedIntactSr')
+        : t('sp.chatClearedSr'),
     );
     els.chatMessages.querySelector('.chat-undo-btn')?.focus();
   });
@@ -4348,7 +4416,7 @@ function wireEvents() {
       renderApiModelOptions();
       renderBackendDisclosure();
       resetConnectionTest();
-      if (clearedKey) setConnectionTestStatus('Enter a key for the new address if it requires one.');
+      if (clearedKey) setConnectionTestStatus(t('sp.enterKeyForNewAddress'));
     });
   }
   els.modelSelect.addEventListener('change', () => {
@@ -4372,7 +4440,7 @@ function wireEvents() {
     const check = ++sitePermissionCheck;
     sitePermission = null;
     els.btnCustomSitePermission.disabled = true;
-    els.btnCustomSitePermission.textContent = 'Allow this site';
+    els.btnCustomSitePermission.textContent = t('sp.allowThisSite');
     try {
       const tab = await getActiveTab();
       const site = customCareersSite(tab?.url);
@@ -4380,19 +4448,19 @@ function wireEvents() {
       if (check !== sitePermissionCheck || !els.settingsDialog.open) return;
       if (!site) {
         els.customSitePermissionStatus.textContent = jobBoardPattern(tab?.url)
-          ? 'Use job board access for this site.'
-          : 'Open an HTTPS careers site to allow it here.';
+          ? t('sp.customSiteUseJobBoards')
+          : t('sp.customSiteOpenHttps');
         return;
       }
       sitePermission = { site, allowed, tabId: tab.id };
       els.btnCustomSitePermission.disabled = false;
-      els.btnCustomSitePermission.textContent = allowed ? 'Remove this site' : 'Allow this site';
+      els.btnCustomSitePermission.textContent = allowed ? t('sp.removeThisSite') : t('sp.allowThisSite');
       els.customSitePermissionStatus.textContent = allowed
-        ? `Automatic capture is allowed for ${site.host}.`
-        : `Allow automatic capture only on ${site.host}.`;
+        ? t('sp.customSiteAllowed', { host: site.host })
+        : t('sp.customSiteAllowOnly', { host: site.host });
     } catch {
       if (check === sitePermissionCheck) {
-        els.customSitePermissionStatus.textContent = 'Could not check site access. Reopen Settings to try again.';
+        els.customSitePermissionStatus.textContent = t('sp.customSiteCheckError');
       }
     }
   }
@@ -4411,7 +4479,7 @@ function wireEvents() {
       await refreshCustomSitePermission();
     } catch {
       await refreshCustomSitePermission();
-      els.customSitePermissionStatus.textContent = 'Could not update site access. Check your Chrome extension settings.';
+      els.customSitePermissionStatus.textContent = t('sp.customSiteUpdateError');
     }
   });
   const refreshCustomPermissionOnChange = ({ origins = [] }) => {
@@ -4441,7 +4509,7 @@ function wireEvents() {
     const request = new AbortController();
     connectionRequest = request;
     els.btnTestConnection.disabled = true;
-    setConnectionTestStatus('Testing the selected connection…');
+    setConnectionTestStatus(t('sp.testingSelectedConnection'));
     try {
       await testAgentConnection({
         serverUrl: state.settings.serverUrl, agentId, model: agentId === 'api' ? customModel : model, effort,
@@ -4449,7 +4517,7 @@ function wireEvents() {
         ...(inferencePolicy && { inferencePolicy }),
         signal: request.signal,
       });
-      if (connectionRequest === request) setConnectionTestStatus('Connection successful.');
+      if (connectionRequest === request) setConnectionTestStatus(t('sp.connectionSuccessful'));
     } catch (error) {
       if (connectionRequest === request) setConnectionTestStatus(error.message, true);
     } finally {
@@ -4463,7 +4531,7 @@ function wireEvents() {
     try {
       await chrome.runtime.openOptionsPage();
     } catch {
-      showToast('Could not open Advanced settings.', 'error');
+      showToast(t('sp.couldNotOpenAdvanced'), 'error');
     }
   });
 
@@ -4516,12 +4584,12 @@ function wireEvents() {
         return { ...patch, ...connectionEdits };
       });
       if (settingsConflict) {
-        showToast('Connection settings changed in another tab. Reopen Settings to review them.', 'info');
+        showToast(t('sp.settingsConflictToast'), 'info');
       } else {
-        showToast('Settings saved.', 'success');
+        showToast(t('sp.settingsSavedToast'), 'success');
       }
     } catch {
-      showToast('Could not save settings.', 'error');
+      showToast(t('sp.settingsSaveFailedToast'), 'error');
     }
   });
 
@@ -4540,6 +4608,16 @@ function wireEvents() {
     if (areaName === 'local' && changes.settings) {
       const previous = state.settings;
       state.settings = settingsWithDefaults(changes.settings.newValue);
+      if (state.settings.language !== getLanguage()) {
+        setLanguage(state.settings.language);
+        applySidepanelLanguageUI();
+        if (els.settingsDialog.open) {
+          if (state.health?.agents?.length) renderAgentsAndModels(state.health.agents);
+          else renderModelOptionsForAgent(els.agentSelect.value || 'antigravity', els.modelSelect.value, els.settingEffort.value);
+          renderBackendDisclosure();
+          void refreshCustomSitePermission();
+        }
+      }
       if (els.settingsDialog.open) {
         const previousHosted = getHostedApiSettings(previous);
         const hosted = getHostedApiSettings(state.settings);

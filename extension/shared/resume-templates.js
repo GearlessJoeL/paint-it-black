@@ -1,5 +1,6 @@
 import { stripLatexComments } from './latex-comments.js';
 import { RENDERCV_DESIGNS } from './rendercv-designs.js';
+import { t } from './i18n.js';
 
 // Portable pdfLaTeX substitutes for the upstream Typst fonts. Keep margins,
 // entry macros and all document contents under the source author's control.
@@ -21,7 +22,7 @@ export const RESUME_TEMPLATES = choices.map(([id, name, description, font]) => (
 
 export function resumeTemplate(id) {
   const template = RESUME_TEMPLATES.find(item => item.id === id);
-  if (!template) throw new Error('Choose an available resume template.');
+  if (!template) throw new Error(t('template.chooseAvailable'));
   return template;
 }
 
@@ -96,7 +97,7 @@ export function applyResumeTemplate(source, id) {
   const clean = stripLatexComments(source, { maskLiterals: true });
   const boundaries = [...clean.matchAll(beginDocument)];
   if (boundaries.length !== 1 || !/\\documentclass\b/.test(clean.slice(0, boundaries[0].index))) {
-    throw new Error('Complete the LaTeX document before choosing a template.');
+    throw new Error(t('template.completeLatex'));
   }
   const boundary = boundaries[0];
   let prefix = source.slice(0, boundary.index);
@@ -109,7 +110,7 @@ export function applyResumeTemplate(source, id) {
     // Never discard handwritten changes, including text between marker lines.
     if (first === -1 || current === 'original' || prefix.indexOf(end) < first ||
         existing !== block(resumeTemplate(current), flags.includes('header'), flags.includes('compact'))) {
-      throw new Error('The template block has been edited. Review or remove that block before switching templates.');
+      throw new Error(t('template.blockEdited'));
     }
     prefix = prefix.slice(0, first);
   }
@@ -121,6 +122,6 @@ export function applyResumeTemplate(source, id) {
   const compact = /\\(?:setstretch|linespread)\s*\{\s*0?\.\d+\s*\}/.test(clean.slice(0, prefix.length));
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const result = prefix + block(template, header, compact).replaceAll('\n', newline) + body;
-  if (new TextEncoder().encode(result).length > 512 * 1024) throw new Error('This template would exceed the 512 KiB TeX limit.');
+  if (new TextEncoder().encode(result).length > 512 * 1024) throw new Error(t('template.sizeLimit'));
   return result;
 }

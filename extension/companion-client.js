@@ -1,19 +1,20 @@
 import { normalizeServerUrl } from './settings-store.js';
+import { t } from './shared/i18n.js';
 
 const PROTOCOL_VERSION = 1;
 const API_MAJOR = 1;
 const SESSION_KEY_PREFIX = 'companionPairing:';
 const pendingPairs = new Map();
-const errors = {
-  COMPANION_UNAVAILABLE: 'Start the local companion, then retry.',
-  COMPANION_UPDATE_REQUIRED: 'Update the companion with setup, reload the extension, then retry.',
-  COMPANION_PAIRING_REQUIRED: 'Run companion setup again or pair with a local code.',
-  COMPANION_ORIGIN_MISMATCH: 'Use the loopback address and port of the installed companion.',
+const errorKeys = {
+  COMPANION_UNAVAILABLE: 'companion.unavailable',
+  COMPANION_UPDATE_REQUIRED: 'companion.updateRequired',
+  COMPANION_PAIRING_REQUIRED: 'companion.pairingRequired',
+  COMPANION_ORIGIN_MISMATCH: 'companion.originMismatch',
 };
 
 export class CompanionConnectionError extends Error {
   constructor(code, message) {
-    super(message || errors[code] || errors.COMPANION_UNAVAILABLE);
+    super(message || t(errorKeys[code] || errorKeys.COMPANION_UNAVAILABLE));
     this.name = 'CompanionConnectionError';
     this.code = code;
   }
@@ -71,7 +72,7 @@ async function requestNativeGrant(origin) {
   } catch {
     throw new CompanionConnectionError('COMPANION_PAIRING_REQUIRED');
   }
-  if (!pair?.ok) throw new CompanionConnectionError(Object.hasOwn(errors, pair?.code) ? pair.code : 'COMPANION_PAIRING_REQUIRED');
+  if (!pair?.ok) throw new CompanionConnectionError(Object.hasOwn(errorKeys, pair?.code) ? pair.code : 'COMPANION_PAIRING_REQUIRED');
   if (!validGrant(pair, origin)) throw new CompanionConnectionError('COMPANION_UPDATE_REQUIRED');
   return cacheGrant(pair);
 }
@@ -99,7 +100,7 @@ export async function pairCompanion(serverUrl, options) {
 export async function pairCompanionWithCode(serverUrl, code, { signal } = {}) {
   const origin = companionOrigin(serverUrl);
   if (!/^[\w-]{24}$/.test(code)) {
-    throw new CompanionConnectionError('COMPANION_PAIRING_REQUIRED', 'Enter the code printed by the local companion.');
+    throw new CompanionConnectionError('COMPANION_PAIRING_REQUIRED', t('companion.enterCode'));
   }
   let response;
   try {
@@ -113,7 +114,7 @@ export async function pairCompanionWithCode(serverUrl, code, { signal } = {}) {
   }
   if (response.status === 404) throw new CompanionConnectionError('COMPANION_UPDATE_REQUIRED');
   if (!response.ok) {
-    throw new CompanionConnectionError('COMPANION_PAIRING_REQUIRED', 'The code is invalid, expired, or already used. Generate a new local code.');
+    throw new CompanionConnectionError('COMPANION_PAIRING_REQUIRED', t('companion.invalidCode'));
   }
   const grant = await response.json().catch(() => null);
   if (!validGrant(grant, origin)) throw new CompanionConnectionError('COMPANION_UPDATE_REQUIRED');

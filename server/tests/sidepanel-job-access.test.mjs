@@ -6,13 +6,14 @@ import { DEFAULT_SETTINGS, normalizeServerUrl } from '../../extension/settings-s
 import * as identity from '../../extension/shared/job-identity.js';
 import * as sessions from '../../extension/sidepanel/job-session-store.js';
 import * as positions from '../../extension/sidepanel/resume-positions.js';
+import * as i18n from '../../extension/shared/i18n.js';
 
 // Run both the panel and its permission helper against the same isolated Chrome mock.
 const readExtension = path => readFile(new URL('../../extension/' + path, import.meta.url), 'utf8');
 const manifest = JSON.parse(await readExtension('manifest.json'));
 const permissions = await readExtension('shared/job-permissions.js');
 const source = await readExtension('sidepanel/sidepanel.js');
-const panel = new vm.Script(permissions.replace(/^export /gm, '') + '\n' +
+const panel = new vm.Script(permissions.replace(/^import \{[^}]*\} from '[^']+';$/gm, '').replace(/^export /gm, '') + '\n' +
   source.replace(/^import \{[^}]*\} from '[^']+';$/gm, '').replace(/^init\(\);$/m,
     '({ state, els, checkActiveJobTab, checkTabForNewJobPage, closeJobAccess, chooseJobAccess, consumePendingSelection });'));
 
@@ -58,7 +59,7 @@ function createPanel({ grant = () => true } = {}) {
     },
   };
   const context = {
-    ...identity, ...sessions, ...positions, DEFAULT_SETTINGS, normalizeServerUrl, URL, crypto, chrome,
+    ...identity, ...sessions, ...positions, ...i18n, DEFAULT_SETTINGS, normalizeServerUrl, URL, crypto, chrome,
     navigator: { locks: { request: (_, fn) => fn() } }, window: { addEventListener() {} }, createApiModelPicker() {},
     document: { getElementById: element, createElement: element, querySelector: () => null },
     setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
