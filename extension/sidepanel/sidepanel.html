@@ -137,6 +137,13 @@
       <div class="revision-bar" id="revision-bar" role="group" aria-label="Draft revisions" hidden></div>
       <button type="button" id="btn-restore-revision" class="btn-inline" hidden>Restore as Latest</button>
     </div>
+    <button type="button" id="btn-job-gaps" class="gap-entry" aria-haspopup="dialog" aria-controls="job-gaps-dialog" hidden>
+      <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 5l1.8 1.8L7 3.6M10 5h8M2 10l1.8 1.8L7 8.6M10 10h6M4 15v.1M10 15h8"/>
+      </svg>
+      <span id="gap-count" aria-live="polite"></span>
+      <span id="gap-open"></span><span aria-hidden="true">›</span>
+    </button>
     <div class="run-strip" id="run-strip" role="status" hidden>
       <span id="run-label" class="run-strip-label"></span>
       <div class="run-strip-actions">
@@ -278,6 +285,20 @@
         <button type="submit" value="confirm" id="btn-confirm-resume-action" class="btn btn-primary btn-sm"></button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="job-gaps-dialog" class="modal-dialog" aria-labelledby="gap-title">
+    <div class="dialog-header">
+      <h1 id="gap-title"></h1>
+      <span id="gap-version"></span>
+    </div>
+    <p id="gap-scope"></p>
+    <div id="gap-items"></div>
+    <p id="gap-status" role="status"></p>
+    <div class="dialog-footer">
+      <button type="button" class="btn btn-ghost btn-sm" id="gap-close"></button>
+      <button type="button" class="btn btn-primary btn-sm" id="gap-preview"></button>
+    </div>
   </dialog>
 
   <dialog id="experiences-dialog" class="modal-dialog" closedby="any" aria-labelledby="experiences-title">

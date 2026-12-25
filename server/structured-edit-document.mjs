@@ -114,7 +114,7 @@ function roleForBullet(visible, roles, containers, bullets, slot) {
   return heading;
 }
 
-function listContainers(visible, section) {
+export function listContainers(visible, section) {
   const matcher = new RegExp(LIST_TOKEN.source, LIST_TOKEN.flags);
   matcher.lastIndex = section.bodyStart;
   const stack = [];
@@ -142,7 +142,7 @@ function listContainers(visible, section) {
     const container = stack.pop();
     if (container?.name !== name) return [];
     if (container.allowsItems && container.recognizedParents) {
-      lists.push({ ...container, bodyEnd: match.index });
+      lists.push({ ...container, bodyEnd: match.index, end: matcher.lastIndex });
     }
   }
   return stack.length ? [] : lists;
@@ -176,7 +176,7 @@ function markdownLatexText(value) {
   return plainLatexText(out);
 }
 
-function listItemsMeta(visible, container, slotsByItem) {
+export function listItemsMeta(visible, container, slotsByItem) {
   const { items, bodyStart, bodyEnd, hasChildren } = container;
   if (!items.length || hasChildren) return null;
   const options = visible.slice(bodyStart, bodyEnd).match(/^\s*\[[^\]]*\]/);
