@@ -4,6 +4,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { jobGapConfirmation } from '../../extension/sidepanel/job-gaps.js';
+import { reviewDigest } from '../../extension/resume-candidates.js';
+import { issuePendingEditToken, discardPendingEdit } from '../structured-edit-confirm.mjs';
 import { AgentRegistry } from '../agents/registry.mjs';
 import { experienceTargets, ExperienceLibrary } from '../experience-library.mjs';
 import { overlayExperience } from '../experience-overlay.mjs';
@@ -64,9 +67,10 @@ async function start(t, { draftLatex = MASTER, prepare, compile = async ({ latex
   await fs.writeFile(sourcePath, draftLatex);
   await prepare?.({ dataDir, masterPath, sourcePath });
   const compilations = [];
+  const registry = new AgentRegistry();
   const { server } = createCompanionServer({
     config: { dataDir, resumeRepoDir },
-    registry: new AgentRegistry(),
+    registry,
     manualTexCompiler: {
       status: async () => ({ ready: true }),
       async compile(request) {
@@ -108,7 +112,7 @@ async function start(t, { draftLatex = MASTER, prepare, compile = async ({ latex
   async function pending() {
     return (await readJson(await post('/candidate', { action: 'read' }))).candidate;
   }
-  return { origin, draftId: draft.id, compilations, masterPath, sourcePath, asset, post, list, preview, pending };
+  return { origin, draftId: draft.id, registry, dataDir, resumeRepoDir, compilations, masterPath, sourcePath, asset, post, list, preview, pending };
 }
 
 test('section changes review the draft, preserve pending work, and apply the exact PDF and TeX', async (t) => {
@@ -296,3 +300,158 @@ for (const { type, owner, other } of [
     assert.equal(entries[0].text, EXPERIENCE);
   });
 }
+
+const GAPS = '/editor/gaps';
+const JOB = 'Minimum 5 years of Python experience. English C1 required. Minimum IELTS 7.';
+const DRAFT = MASTER.replace('Trained volunteers.', '2 years of Python experience.')
+  .replace('Wrote workshop materials.', 'English B2.')
+  .replace('{References}', '{Assessments}').replace('Available upon request.', 'IELTS 6.5.');
+const scanJob = { action: 'scan', version: 1, pageTarget: 1, jobDescription: JOB };
+
+async function gapPreview(post, actions = ['hide', 'soften']) {
+  const { gaps, scanId } = await readJson(await post(GAPS, scanJob));
+  assert.equal(gaps.length, 3);
+  return { ...scanJob, action: 'preview', scanId, changes: actions.map((action, i) => ({ id: gaps[i].id, action })) };
+}
+
+test('job gaps are local, opt-in, and publish exactly the reviewed revision after explicit confirmation', async (t) => {
+  const { post, asset, pending, sourcePath, masterPath, compilations, origin } = await start(t, { draftLatex: DRAFT });
+  assert.equal((await post(GAPS, scanJob, { paired: false })).status, 401);
+  assert.equal((await post(GAPS, scanJob, { editorOrigin: null })).status, 403);
+  const { items } = await readJson(await fetch(origin + '/api/resumes'));
+  const master = items.find(item => item.kind === 'master');
+  const response = await fetch(origin + '/api/resumes/' + master.id + GAPS, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: COMPANION_EXTENSION_ORIGIN },
+    body: JSON.stringify(scanJob),
+  });
+  assert.equal(response.status, 409);
+  const scan = await readJson(await post(GAPS, scanJob));
+  assert.deepEqual(scan.gaps.map(g => g.kind), ['bullet', 'bullet', 'section']);
+  assert.doesNotMatch(JSON.stringify(scan), /Fictional|Orchard|inventory|itemize|masterPath/);
+  const request = await gapPreview(post);
+  assert.equal(await pending(), null);
+  assert.equal(compilations.length, 0);
+  for (const changes of [[], [request.changes[0], request.changes[0]], [{ id: 'unknown', action: 'hide' }],
+    [{ id: scan.gaps[0].id, action: 'replace', text: '5 years of Python experience.' }]]) {
+    await readJson(await post(GAPS, { ...request, changes }), 400);
+  }
+  assert.equal(compilations.length, 0);
+  const { candidate } = await readJson(await post(GAPS, request));
+  assert.equal(candidate.review.kind, 'job-gaps');
+  assert.doesNotMatch(JSON.stringify(candidate), /Python|English B2|IELTS 6|Minimum/);
+  assert.equal((await pending()).id, candidate.id);
+  assert.equal(await fs.readFile(sourcePath, 'utf8'), DRAFT);
+  const pdf = await asset(candidate.pdfUrl);
+  const [tex] = compilations;
+  assert.doesNotMatch(tex, /Python|English C1/);
+  assert.match(tex, /footnotesize.*English B2/);
+  assert.match(tex, /IELTS 6.5/);
+  const apply = { action: 'apply', candidateId: candidate.id };
+  await readJson(await post('/candidate', apply), 409);
+  await readJson(await post('/candidate', { ...apply, confirmJobHash: '0'.repeat(64) }), 409);
+  await assert.rejects(jobGapConfirmation(candidate, JOB + ' New role.'), /changed/);
+  const pdfHash = await reviewDigest(pdf);
+  await assert.rejects(jobGapConfirmation(candidate, JOB, { candidateId: 'older', pdfHash }), /preview/);
+  Object.assign(apply, await jobGapConfirmation(candidate, JOB, { candidateId: candidate.id, pdfHash }));
+  await readJson(await post('/candidate', { ...apply, confirmPdfHash: '0'.repeat(64) }), 409);
+  await readJson(await post('/candidate', { ...apply, pageTarget: 2 }), 409);
+  assert.equal(await fs.readFile(sourcePath, 'utf8'), DRAFT);
+  const { revision, draft } = await readJson(await post('/candidate', apply));
+  assert.equal(draft.activeVersion, 2);
+  assert.equal((await readJson(await post('/candidate', apply))).revision.version, 2);
+  assert.deepEqual(await asset(revision.pdfUrl), pdf);
+  assert.equal((await asset(revision.texUrl)).toString(), tex);
+  assert.equal((await asset(draft.revisions.find(r => r.version === 1).texUrl)).toString(), DRAFT);
+  assert.equal(await fs.readFile(masterPath, 'utf8'), MASTER);
+  await readJson(await post(GAPS, scanJob), 409);
+  const followUp = await readJson(await post(GAPS, { ...scanJob, version: 2 }));
+  assert.equal(followUp.gaps.length, 2);
+  assert.equal(followUp.gaps[0].softened, true);
+});
+
+test('a job gap review cannot replace a section or chat preview, including while the PDF renders', async (t) => {
+  let duringCompile;
+  const { post, preview, list, pending, sourcePath, registry, draftId, resumeRepoDir } =
+    await start(t, { draftLatex: DRAFT, async compile({ latex }) {
+      duringCompile?.();
+      return rendered(latex);
+    } });
+  const request = await gapPreview(post);
+  const { candidate } = await readJson(await preview(await list(), ADD_PROJECTS));
+  assert.equal((await readJson(await post(GAPS, request), 409)).code, 'RESUME_REVIEW_EXISTS');
+  assert.equal((await pending()).id, candidate.id);
+  await readJson(await post('/candidate', { action: 'discard', candidateId: candidate.id }));
+  const sessionKey = 'fictional-test-session';
+  let token;
+  const workspace = await fs.realpath(resumeRepoDir);
+  duringCompile = () => {
+    token = issuePendingEditToken(registry, { sessionKey, workspace, folderSlug: path.basename(path.dirname(sourcePath)),
+      masterFilename: 'resume.tex', resumeId: draftId, baseVersion: 1, operations: [{}], overflowOnly: true });
+  };
+  assert.equal((await readJson(await post(GAPS, request), 409)).code, 'RESUME_REVIEW_EXISTS');
+  assert.equal((await readJson(await post(GAPS, scanJob), 409)).code, 'RESUME_REVIEW_EXISTS');
+  assert.equal(discardPendingEdit(registry, { token, sessionKey }).discarded, true);
+  assert.equal(await pending(), null);
+  assert.equal(await fs.readFile(sourcePath, 'utf8'), DRAFT);
+});
+
+test('job gap scans invalidate changed evidence, page targets and archived jobs and reject expired confirmation', async (t) => {
+  const { post, pending, sourcePath, dataDir, draftId, compilations, asset } = await start(t, { draftLatex: DRAFT });
+  const request = await gapPreview(post);
+  const jobPath = path.join(path.dirname(sourcePath), 'job.md');
+  await readJson(await post(GAPS, { ...request, jobDescription: JOB + ' Updated' }), 409);
+  await readJson(await post(GAPS, { ...request, pageTarget: 2 }), 409);
+  await fs.writeFile(sourcePath, DRAFT + '\n');
+  await readJson(await post(GAPS, request), 409);
+  await fs.writeFile(sourcePath, DRAFT);
+  await fs.writeFile(jobPath, 'Revised posting');
+  await readJson(await post(GAPS, request), 409);
+  assert.equal(compilations.length, 0);
+  for (const reason of ['job', 'expiry', 'source', 'pages']) {
+    const { candidate } = await readJson(await post(GAPS, await gapPreview(post)));
+    const displayed = { candidateId: candidate.id, pdfHash: await reviewDigest(await asset(candidate.pdfUrl)) };
+    const apply = { action: 'apply', candidateId: candidate.id, ...await jobGapConfirmation(candidate, JOB, displayed) };
+    if (reason === 'job') await fs.writeFile(jobPath, 'Changed since staging');
+    if (reason === 'source') await fs.writeFile(sourcePath, DRAFT + ' ');
+    if (reason === 'pages') await readJson(await post('/page-target', { baseVersion: 1, pageTarget: 2 }));
+    if (reason === 'expiry') {
+      const filename = path.join(dataDir, 'review-candidates', draftId + '.json');
+      const entry = JSON.parse(await fs.readFile(filename, 'utf8'));
+      entry.review.expiresAt = Date.now() - 1;
+      await fs.writeFile(filename, JSON.stringify(entry));
+    }
+    assert.equal((await pending()).conflict, true);
+    assert.equal((await readJson(await post('/candidate', apply), 409)).code, 'RESUME_VERSION_CONFLICT');
+    assert.equal((await pending()).id, candidate.id);
+    await readJson(await post('/candidate', { action: 'discard', candidateId: candidate.id }));
+    if (reason === 'source') await fs.writeFile(sourcePath, DRAFT);
+    assert.equal(await fs.readFile(sourcePath, 'utf8'), DRAFT);
+  }
+});
+
+test('an overflowing job gap PDF leaves no preview, even if the source is still current', async (t) => {
+  const { post, pending, sourcePath } = await start(t, { draftLatex: DRAFT, compile: async ({ latex }) => rendered(latex, 2) });
+  assert.equal((await readJson(await post(GAPS, await gapPreview(post)), 422)).code, 'RESUME_PAGE_OVERFLOW');
+  assert.equal(await pending(), null);
+  assert.equal(await fs.readFile(sourcePath, 'utf8'), DRAFT);
+});
+
+test('discarded manual render receipts and corrupted TeX cannot publish over a reviewed gap PDF', async (t) => {
+  const { post, pending, sourcePath, dataDir, draftId, asset } = await start(t, { draftLatex: DRAFT });
+  const editorId = 'example-editor';
+  const { version, fingerprint } = await readJson(await post('/editor', {}));
+  const manual = await readJson(await post('/editor/render', { version, fingerprint, editorId, latex: MASTER }));
+  await readJson(await post('/candidate', { action: 'discard', candidateId: manual.candidate.id }));
+  const { candidate } = await readJson(await post(GAPS, await gapPreview(post)));
+  const stale = await readJson(await post('/editor/save', { renderId: manual.renderId, editorId }), 409);
+  assert.equal(stale.code, 'RENDER_STALE');
+  assert.equal((await pending()).id, candidate.id);
+  const displayed = { candidateId: candidate.id, pdfHash: await reviewDigest(await asset(candidate.pdfUrl)) };
+  const filename = path.join(dataDir, 'review-candidates', draftId + '.json');
+  const entry = JSON.parse(await fs.readFile(filename, 'utf8'));
+  await fs.writeFile(filename, JSON.stringify({ ...entry, latex: MASTER }));
+  const rejected = await readJson(await post('/candidate', { action: 'apply', candidateId: candidate.id,
+    ...await jobGapConfirmation(candidate, JOB, displayed) }), 422);
+  assert.equal(rejected.code, 'RESUME_REVIEW_INVALID');
+  assert.equal(await fs.readFile(sourcePath, 'utf8'), DRAFT);
+});

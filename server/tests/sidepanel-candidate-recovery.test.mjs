@@ -369,3 +369,37 @@ test('an older Companion with no draft master ID cannot label a restored draft a
   assert.equal(els.btnSwitchMaster.hidden, true);
   assert.equal(state.lastResult.candidate.id, candidate.id);
 });
+
+test('job gap confirmation waits for the exact preview and cannot be triggered by Save PDF', async () => {
+  const { jobGapConfirmation } = await import('../../extension/sidepanel/job-gaps.js');
+  const { reviewDigest } = await import('../../extension/resume-candidates.js');
+  const { context, state, candidate, els, changeCandidate } = createPanel({ loaded: true });
+  const jobHash = await reviewDigest(new TextEncoder().encode(job.jobDescription));
+  candidate.review = { kind: 'job-gaps', jobHash, expiresAt: Date.now() + 60_000 };
+  state.lastResult.candidate = candidate;
+  context.jobGapConfirmation = jobGapConfirmation;
+  context.refreshActiveResume = async () => {};
+  context.autoExportPdf = async () => null;
+  const calls = [];
+  context.candidateAction = async (_, id, action, fields) => {
+    calls.push({ id, action, ...fields });
+    return { draft: { ...draft, activeVersion: 2, reply: 'Updated.' }, revision: { version: 2 } };
+  };
+  state.displayedGapPreview = { candidateId: 'different', pdfHash: 'a'.repeat(64) };
+  context.renderActiveDraftStrip();
+  assert.equal(els.btnApplyCandidate.disabled, true);
+  assert.equal(els.btnSavePdf.textContent, 'Save v1 PDF');
+  await changeCandidate('apply');
+  state.displayedGapPreview.candidateId = candidate.id;
+  context.renderActiveDraftStrip();
+  assert.equal(els.btnApplyCandidate.disabled, false);
+  await changeCandidate('apply', { download: true });
+  els.jdTextarea.value += ' Job description changed.';
+  await changeCandidate('apply');
+  assert.deepEqual(calls, []);
+  els.jdTextarea.value = job.jobDescription;
+  await changeCandidate('apply');
+  assert.deepEqual(calls, [{ id: resumeId, action: 'apply', candidateId: candidate.id,
+    confirmJobHash: jobHash, confirmPdfHash: state.displayedGapPreview.pdfHash }]);
+  assert.equal(state.lastResult.activeVersion, 2);
+});

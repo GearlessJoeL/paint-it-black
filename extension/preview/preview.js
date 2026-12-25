@@ -4,7 +4,7 @@ import { displayUrlHost, safeHttpUrl } from '../sidepanel/resume-positions.js';
 import { onPdfSaved, publishReviewActivity } from '../sidepanel/review-activity.js';
 import { draftPdfPath, draftRestorePath, resumeFilePath } from '../resume-artifacts.js';
 import { companionFetch } from '../companion-client.js';
-import { candidateAction } from '../resume-candidates.js';
+import { candidateAction, GAP_PREVIEW_KEY, reviewDigest } from '../resume-candidates.js';
 import { fetchPdf, pdfTabUrl, savePdfAs } from '../pdf-files.js';
 import { normalizeServerUrl } from '../settings-store.js';
 import { createTexEditor, revisionAssets, viewerDocumentKey } from './tex-editor.js';
@@ -143,7 +143,7 @@ function currentPageTarget() {
 function canApplyCandidate() {
   const local = tex.currentPdf();
   return !state.savingCandidate && !tex.isMutationPending() && (local ? local.canSave && !local.stale
-    : Boolean(remoteCandidate() && !remoteCandidate().conflict));
+    : Boolean(remoteCandidate() && !remoteCandidate().conflict && remoteCandidate().review?.kind !== 'job-gaps'));
 }
 
 function updateToolbarEnabled() {
@@ -154,10 +154,10 @@ function updateToolbarEnabled() {
   const hasPreview = Boolean(getCurrentPdfUrl());
   const candidate = tex.currentPdf() || remoteCandidate();
   const hasSavedPdf = hasPreview && !candidate && !tex.isMutationPending() && !state.savingCandidate;
-  const pendingStyle = Boolean(candidate?.templateId);
-  setEnabled(els.btnSaveAs, hasSavedPdf || (!pendingStyle && canApplyCandidate()));
-  els.btnSaveAs.title = pendingStyle ? t('preview.applyBeforeDownload') : '';
-  els.btnSaveAs.textContent = candidate && !pendingStyle ? t('common.saveDownloadPdf') : t('common.savePdf');
+  const requiresConfirmation = Boolean(candidate?.templateId || candidate?.review?.kind === 'job-gaps');
+  setEnabled(els.btnSaveAs, hasSavedPdf || (!requiresConfirmation && canApplyCandidate()));
+  els.btnSaveAs.title = requiresConfirmation ? t('preview.applyBeforeDownload') : '';
+  els.btnSaveAs.textContent = candidate && !requiresConfirmation ? t('common.saveDownloadPdf') : t('common.savePdf');
   setEnabled(els.btnOpenTab, hasSavedPdf);
   const result = state.session?.result;
   const pathVersion = result?.retrievedVersion || result?.activeVersion;
@@ -179,7 +179,13 @@ function updatePageBadge() {
         : candidate?.stale ? t('preview.earlierRenderUnsaved')
           : local?.templateName ? t('preview.templateUnsavedPreview', { name: local.templateName })
             : t('preview.unsavedPreview');
-  els.btnApplyCandidate.hidden = !candidate || rendering || (Boolean(local) && tex.isOpen());
+  const gaps = candidate?.review?.kind === 'job-gaps';
+  if (gaps && !candidate.conflict) {
+    els.candidateLabel.textContent = (isZh() || candidate.review.zh)
+      ? '扬长避短 · 检查 PDF 后请回到侧栏确认应用'
+      : t('preview.jobGapsSidePanel');
+  }
+  els.btnApplyCandidate.hidden = !candidate || rendering || gaps || (Boolean(local) && tex.isOpen());
   els.btnApplyCandidate.disabled = !canApplyCandidate();
   els.btnDiscardCandidate.hidden = !candidate || rendering;
   els.btnDiscardCandidate.disabled = state.savingCandidate || tex.isMutationPending();
@@ -417,14 +423,30 @@ async function renderPdf({ forceReload = false } = {}) {
   state.pdf = request;
   try {
     let url = resource;
+    const candidate = remoteCandidate();
+    let gapPdf;
     if (!resource.startsWith('blob:')) {
       showPdfStatus(t('preview.openingPdf'));
       const pdf = await fetchPdf(getBaseUrl(), resource, { signal: request.controller.signal });
       if (state.pdf !== request) return;
+      if (candidate?.review?.kind === 'job-gaps') gapPdf = pdf;
       url = request.blobUrl = URL.createObjectURL(pdf);
     }
     renderNativePdfFrame({ pdfUrl: url, containerEl: els.previewStage,
       title: t('preview.pdfFrameTitle', { filename: result.pdfFilename || 'PDF' }) });
+    // A pending popup or a failed fetch is not a preview. Signal only the
+    // exact PDF mounted for this candidate, never the PDF bytes themselves.
+    if (gapPdf) {
+      els.previewStage.querySelector('iframe.pdf-native-frame').addEventListener('load', async () => {
+        try {
+          const pdfHash = await reviewDigest(await gapPdf.arrayBuffer());
+          if (state.pdf !== request || remoteCandidate()?.id !== candidate.id) return;
+          await chrome.storage.session.set({ [GAP_PREVIEW_KEY]: { candidateId: candidate.id, pdfHash } });
+        } catch {
+          if (state.pdf === request) announce(t('preview.verifyPdfError'));
+        }
+      }, { once: true });
+    }
   } catch (error) {
     if (state.pdf === request) {
       clearPdf();

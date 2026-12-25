@@ -28,6 +28,17 @@ function prunePending(entries, now) {
   }
 }
 
+export function hasPendingDraftEdit(registry, item) {
+  const entries = pendingByRegistry.get(registry);
+  if (!entries) return false;
+  prunePending(entries, Date.now());
+  for (const { payload } of entries.values()) {
+    if (payload?.workspace === item.workspace && payload.folderSlug === item.folderSlug &&
+        payload.baseVersion === (item.activeVersion ?? item.versions.at(-1)?.version ?? 1)) return true;
+  }
+  return false;
+}
+
 function cacheBytes(entries) {
   let total = 0;
   for (const entry of entries.values()) total += entry.size || 0;

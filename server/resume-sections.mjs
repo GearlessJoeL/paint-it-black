@@ -133,7 +133,7 @@ function appliedOwner(latex, sections, usage) {
   return slot && sections.find(({ bodyStart, bodyEnd }) => bodyStart <= slot.itemStart && slot.itemStart < bodyEnd);
 }
 
-function inspect(latex, fingerprint, usage) {
+export function inspectResumeSections(latex, fingerprint, usage) {
   const visible = stripLatexComments(latex, { maskLiterals: true });
   const layout = outerSections(latex, visible);
   if (!layout) return null;
@@ -159,7 +159,7 @@ function inspect(latex, fingerprint, usage) {
 }
 
 export function describeResumeSections(latex, fingerprint, usage) {
-  const layout = inspect(latex, fingerprint, usage);
+  const layout = inspectResumeSections(latex, fingerprint, usage);
   if (!layout) return { editable: false, sections: [], reason: INVALID_LAYOUT };
   return {
     editable: true,
@@ -240,7 +240,7 @@ export function applyResumeSectionChange(latex, fingerprint, usage, change) {
   if (!change || typeof change !== 'object' || Array.isArray(change)) fail(400, 'Choose a section action.');
   const { action, sectionId, bullets } = change;
   if (!['add', 'replace', 'remove'].includes(action)) fail(400, 'Choose a section action.');
-  const layout = inspect(latex, fingerprint, usage);
+  const layout = inspectResumeSections(latex, fingerprint, usage);
   if (!layout) fail(422, INVALID_LAYOUT);
   const selected = action === 'add' ? null : layout.sections.find(({ id }) => id === sectionId);
   if (action !== 'add' && !selected) fail(400, 'Choose a section from the current draft.');

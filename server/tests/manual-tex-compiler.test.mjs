@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -125,4 +126,32 @@ test('native manual renderer enforces deadline, cancellation, output cap, and sc
   const oversized = await compiler.compile({ latex });
   assert.deepEqual(oversized, { ok: false, diagnostics: [{ message: 'The rendered PDF exceeds the 32768-byte limit.', severity: 'error' }] });
   assert.deepEqual(await fs.readdir(tmp), []);
+});
+
+test('isolated macOS XeLaTeX previews preserve Unicode text and enforce the manual source checks', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('The optional XeLaTeX path uses the macOS sandbox.');
+  const config = loadConfig();
+  const compiler = createManualTexCompiler({ config });
+  const status = await compiler.status();
+  if (!status.ready && process.env.PAINT_REQUIRE_NATIVE_TEX !== '1') return t.skip(status.reason);
+  assert.equal(status.ready, true, status.reason);
+  if (!config.texliveDirs.some((dir) => existsSync(path.join(dir, 'xelatex')))) {
+    return t.skip('This installation does not include XeLaTeX.');
+  }
+  const preamble = String.raw`\usepackage{fontspec,xcolor}
+\setmainfont{Heiti SC Light}
+`;
+  const text = '英语水平 B1';
+  const blocked = await compiler.compile({ latex: document(text + '\\input{private.tex}', preamble) });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.diagnostics[0].message, /input is unavailable/);
+  const result = await compiler.compile({ latex: document(text, preamble) });
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  assert.equal(result.logSummary.pageCount, 1);
+  const parsed = new PDFParse({ data: new Uint8Array(result.pdf) });
+  try {
+    assert.match((await parsed.getText()).text.replace(/\s/g, ''), /英语水平B1/);
+  } finally {
+    await parsed.destroy();
+  }
 });

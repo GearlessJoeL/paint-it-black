@@ -3,6 +3,7 @@ import {
   experienceProvenance, matchesSavedExperience, overlayExperience, rebaseExperiencePreamble, unwrapExperience,
 } from './experience-overlay.mjs';
 import { applyResumeSectionChange, describeResumeSections } from './resume-sections.mjs';
+import { analyzeJobGaps } from './job-gap-review.mjs';
 import { describeStructuredEditDocument } from './structured-edit-document.mjs';
 import { applyResumeTemplate, resumeTemplateId } from '../extension/shared/resume-templates.js';
 
@@ -276,13 +277,36 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
 
     if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) fail(400, 'Load the draft sections before previewing.');
     if (!change || typeof change !== 'object' || Array.isArray(change)) fail(400, 'Provide a section change to preview.');
+    return previewChanges(resumeId, version, signal, (base) => {
+      if (base.fingerprint !== fingerprint) conflict();
+      return applyResumeSectionChange(base.unwrapped.latex, fingerprint, base.unwrapped.usage, change);
+    });
+  }
+
+  async function gaps(resumeId, request, signal) {
+    const { action, version } = request;
+    if (!['scan', 'preview'].includes(action) || !Number.isSafeInteger(version) || version < 1) {
+      fail(400, 'Choose a job review action and draft version.');
+    }
+    if (action === 'scan') {
+      const base = await getBase(resumeId);
+      if (!base.writable || base.version !== version) conflict();
+      const details = await checkSectionReview(base.item, true);
+      signal.throwIfAborted();
+      return analyzeJobGaps(base, details, request);
+    }
+    return previewChanges(resumeId, version, signal, (base, details) => analyzeJobGaps(base, details, request), true);
+  }
+
+  async function previewChanges(resumeId, version, signal, plan, gapReview = false) {
     const status = await compiler.status();
     if (!status.ready) fail(503, status.reason || 'Isolated TeX compilation is unavailable.');
-    return schedule(JSON.stringify(['sections', resumeId]), signal, async (renderSignal, deadline) => {
+    return schedule(JSON.stringify([gapReview ? 'gaps' : 'sections', resumeId]), signal, async (renderSignal, deadline) => {
       const base = await getBase(resumeId);
-      if (!base.writable || base.version !== version || base.fingerprint !== fingerprint) conflict();
-      const pageTarget = await checkSectionReview(base.item);
-      const { latex, changeSummary, removesExperience } = applyResumeSectionChange(base.unwrapped.latex, fingerprint, base.unwrapped.usage, change);
+      if (!base.writable || base.version !== version) conflict();
+      const details = await checkSectionReview(base.item, gapReview);
+      const { pageTarget } = details;
+      const { latex, changeSummary, removesExperience, review } = plan(base, details);
       if (Buffer.byteLength(latex) > MAX_SOURCE_BYTES) fail(400, 'This change exceeds the 512 KiB editor limit.');
       const { rendered, applied, experienceStatus } = await compileDraft(resumeId, base, latex, {
         pageTarget, disableExperience: removesExperience, signal: renderSignal, deadline,
@@ -293,10 +317,16 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
           : 'The applied experience in another section could not be preserved in this preview.';
         fail(422, message, 'EXPERIENCE_REPLAY_FAILED');
       }
+      if (gapReview && base.unwrapped.usage && base.unwrapped.usage.text !== rendered.experience?.text) {
+        fail(409, 'The saved experience differs from this draft. Review it before changing emphasis.', 'EXPERIENCE_REPLAY_FAILED');
+      }
+      if (gapReview && (rendered.logSummary.pageCount > pageTarget || rendered.logSummary.hasSevereOverfull)) {
+        fail(422, 'These changes do not fit. Adjust your choices or the page target, then preview again.', 'RESUME_PAGE_OVERFLOW');
+      }
       renderSignal.throwIfAborted();
       const candidate = await stageSectionCandidate(resumeId, {
-        baseVersion: version, baseFingerprint: fingerprint, rendered, pageTarget,
-        basePageTarget: pageTarget, mode: 'manual', applied, changeSummary,
+        baseVersion: version, baseFingerprint: base.fingerprint, rendered, pageTarget,
+        basePageTarget: pageTarget, mode: 'manual', applied, changeSummary, review,
       }, renderSignal);
       return { candidate };
     });
@@ -313,7 +343,7 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     }
     if (receipt.result) return receipt.result;
     if (receipt.saving) return receipt.saving;
-    receipt.saving = publish(resumeId, async (service, item) => {
+    receipt.saving = publish(resumeId, receipt.candidateId, async (service, item) => {
       const base = await getBase(resumeId);
       if (!base.writable || base.fingerprint !== receipt.fingerprint ||
           base.version !== receipt.version || item.workspace !== base.item.workspace) conflict();
@@ -351,5 +381,5 @@ export function createResumeEditor({ compiler, library, experienceLibrary, readS
     pending?.reject(Object.assign(new Error('The companion stopped.'), { statusCode: 503 }));
     pending = null;
   }
-  return { read, render, save, sections, dispose, probe: () => compiler.status() };
+  return { read, render, save, sections, gaps, dispose, probe: () => compiler.status() };
 }
