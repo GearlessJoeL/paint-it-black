@@ -38,7 +38,8 @@ import {
 } from './prompt-builder.mjs';
 import { ResumeEditRejected, applyAuthorizedResumeEdit, applyResumeEdits, protectedJobEvidence, preservesJobEvidence } from './resume-edits.mjs';
 import { createResumePrivacy } from './resume-privacy.mjs';
-import { applyStructuredEdits, describeStructuredEditDocument, stripInlineMarkdown } from './structured-edit-document.mjs';
+import { applyStructuredEdits, describeStructuredEditDocument, parseBulletOrder, stripInlineMarkdown } from './structured-edit-document.mjs';
+import { structuredExperienceTargets } from './structured-edit-experiences.mjs';
 import { changesExperienceMeasurements, equivalentRoutineEditClaim, evaluateVerifiedEdit } from './structured-edit-evidence.mjs';
 import {
   buildShortenTargets,
@@ -137,6 +138,34 @@ function revisionConflict() {
   return Object.assign(new Error('The active resume changed. Reopen the draft and try the edit again.'), {
     code: 'RESUME_VERSION_CONFLICT',
     statusCode: 409,
+  });
+}
+
+// Only for the revision we just created. An externally changed draft must still
+// be matched against the original wording during re-preview.
+function remapRemainingEdits(document, selected, remaining) {
+  const reordered = selected.filter(({ step }) => step.operation === 'reorder_bullets');
+  return remaining.map(item => {
+    const moved = reordered.find(({ target }) => target.bulletIds.includes(item.target.id));
+    let target;
+    if (moved) {
+      const list = remapTargetOnDocument(document, moved.target);
+      if (list?.bulletIds?.length !== moved.target.bulletIds.length) throw revisionConflict();
+      const position = parseBulletOrder(moved.step.text).indexOf(item.target.id);
+      target = document.targets.find(t => t.id === list.bulletIds[position]);
+    } else {
+      target = remapTargetOnDocument(document, item.target, item.originalText || item.target?.text);
+    }
+    if (!target) throw revisionConflict();
+    const step = { ...item.step, targetId: target.id };
+    if (step.operation === 'reorder_bullets') {
+      // The pending reorder hasn't moved any items yet. Translate its original
+      // IDs by position even when a selected rewrite changed the bullet text.
+      const previous = item.target.bulletIds;
+      if (target.bulletIds?.length !== previous.length) throw revisionConflict();
+      step.text = parseBulletOrder(step.text).map(id => target.bulletIds[previous.indexOf(id)]).join(', ');
+    }
+    return { ...item, target, step };
   });
 }
 
@@ -2519,7 +2548,7 @@ export class TailorService {
         const edited = editsByOp.has(item.operationId);
         let nextText = edited ? editsByOp.get(item.operationId) : item.step.text;
         if (item.step.operation === 'reorder_bullets' && Array.isArray(target.bulletIds)) {
-          const oldIds = String(nextText || '').split(/[\s,;|]+/).map((s) => s.trim()).filter(Boolean);
+          const oldIds = parseBulletOrder(nextText);
           const oldTargetsById = new Map((entry.prepared?.document?.targets || []).map((t) => [t.id, t]));
           const remappedIds = oldIds.map((oldId) => {
             if (target.bulletIds.includes(oldId)) return oldId;
@@ -2542,7 +2571,7 @@ export class TailorService {
           ...item,
           target,
           step: { ...item.step, targetId: target.id, text: nextText },
-          appliedText: nextText,
+          appliedText: item.step.operation === 'reorder_bullets' ? item.appliedText : nextText,
           ...(edited ? { reviewReason: 'Updated wording — ready to apply.' } : {}),
         });
       }
@@ -2759,12 +2788,12 @@ export class TailorService {
         : isFullApply;
 
       let receipt = entry.receipt;
+      let partialRendered;
       if (!receiptMatchesSelection) {
         const compileOps = [
           ...selectedApproved.map(({ step }) => ({ operation: step.operation, targetId: step.targetId, text: step.text })),
           ...(entry.extraShortens || []).map(({ targetId, text }) => ({ operation: 'rewrite_bullet', targetId, text })),
         ];
-        let partialRendered;
         try {
           partialRendered = applyStructuredEdits(baseTexForSlots, { revisionId: entry.baseVersion, operations: compileOps });
         } catch {
@@ -2866,7 +2895,9 @@ export class TailorService {
       const appliedOutcomes = (entry.outcomes || []).map((item) => {
         if (item.status !== 'needs_confirm') return item;
         if (!item.operationId || selectedSet.has(item.operationId)) {
-          return { ...item, status: 'applied', message: 'Applied to this version.', selected: true };
+          const actual = partialRendered?.applied.find(edit => edit.targetId === item.targetId);
+          return { ...item, status: 'applied', message: 'Applied to this version.', selected: true,
+            ...(actual?.operation === 'reorder_bullets' && { text: privacy.sanitizeText(actual.text) }) };
         }
         return { ...item, status: 'needs_confirm', selected: true };
       });
@@ -2978,16 +3009,7 @@ export class TailorService {
           const nextUnwrapped = unwrapExperience(texContent);
           const nextDoc = describeStructuredEditDocument(nextUnwrapped.latex, { revisionId: snapshot.version });
           const nextPrivacy = createResumePrivacy(masterLatex, nextUnwrapped.latex);
-          const remapped = [];
-          for (const item of remainingApproved) {
-            const target = remapTargetOnDocument(nextDoc, item.target, item.originalText || item.target?.text);
-            if (!target) throw revisionConflict();
-            remapped.push({
-              ...item,
-              target,
-              step: { ...item.step, targetId: target.id },
-            });
-          }
+          const remapped = remapRemainingEdits(nextDoc, selectedApproved, remainingApproved);
           const remOps = remapped.map(({ operationId, step }) => ({
             operationId, operation: step.operation, targetId: step.targetId, text: step.text,
           }));
@@ -3033,7 +3055,7 @@ export class TailorService {
             jobTitle: entry.jobTitle,
             sourceUrl: entry.sourceUrl,
             jobDescription: entry.jobDescription,
-            prepared: entry.prepared,
+            prepared: { ...entry.prepared, document: nextDoc, savedTargets: structuredExperienceTargets(masterLatex, nextDoc) },
             payload: entry.payload,
             evidenceScope: entry.evidenceScope,
             scopeFields: entry.scopeFields,

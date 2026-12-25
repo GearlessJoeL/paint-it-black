@@ -201,6 +201,39 @@ function defaultReviewMessage(operation) {
   return 'Review the polished wording below and click Apply.';
 }
 
+function renderPlan(tex, revisionId, document, approved, outcomes) {
+  const render = entries => {
+    const operations = entries.map(({ operationId, step }) => ({
+      operationId, operation: step.operation, targetId: step.targetId, text: step.text,
+    }));
+    const { latex, applied } = applyStructuredEdits(tex, { revisionId, operations });
+    return { latex, applied, operations, approved: entries };
+  };
+  try {
+    return render(approved);
+  } catch (error) {
+    // Reject a list as a unit only if its own operations reproduce the failure.
+    // Revalidate all remaining edits together against the original revision.
+    const rejected = new Set();
+    for (const { id, bulletIds } of document.targets) {
+      if (!bulletIds) continue;
+      const group = approved.filter(({ target }) => target.id === id || bulletIds.includes(target.id));
+      if (group.length < 2) continue;
+      try {
+        render(group);
+      } catch (listError) {
+        for (const entry of group) {
+          rejected.add(entry);
+          const { operation, target } = outcomes[entry.outcomeIndex];
+          outcomes[entry.outcomeIndex] = outcome(operation, target, 'rejected', listError.message);
+        }
+      }
+    }
+    if (!rejected.size) throw error;
+    return rejected.size === approved.length ? null : render(approved.filter(entry => !rejected.has(entry)));
+  }
+}
+
 export function resolveStructuredEdit({
   tex, revisionId, prepared, payload, privacy, confirmed = false, verbatim = null,
 }) {
@@ -313,27 +346,21 @@ export function resolveStructuredEdit({
     });
   }
   if (!approved.length) return { outcomes };
-  const editOperations = approved.map(({ operationId, step }) => ({
-    operationId, operation: step.operation, targetId: step.targetId, text: step.text,
-  }));
-  let latex;
+  let plan;
   try {
-    ({ latex } = applyStructuredEdits(tex, { revisionId, operations: editOperations }));
+    plan = renderPlan(tex, revisionId, document, approved, outcomes);
   } catch (error) {
     return { outcomes: rejectUncommittedEdits(outcomes, error?.message || 'These changes overlap in the template. Try applying them separately.') };
   }
-  if (!isPendingReview) {
-    return { latex, outcomes, approved };
+  if (!plan) return { outcomes };
+  for (const [i, entry] of plan.approved.entries()) {
+    if (entry.step.operation !== 'reorder_bullets') continue;
+    entry.appliedText = plan.applied[i].text;
+    outcomes[entry.outcomeIndex].text = privacy.sanitizeText(entry.appliedText);
   }
-  return {
-    outcomes,
-    pending: {
-      latex,
-      operations: editOperations,
-      approved,
-      outcomes,
-    },
-  };
+  const { latex, operations, approved: accepted } = plan;
+  if (!isPendingReview) return { latex, outcomes, approved: accepted };
+  return { outcomes, pending: { latex, operations, approved: accepted, outcomes } };
 }
 
 export function offerSavedExperiences({ registry, prepared, plan, sessionKey, config, masterPath, masterTex, revision }) {

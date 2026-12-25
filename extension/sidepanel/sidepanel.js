@@ -2565,6 +2565,8 @@ function createMessageElement(msg) {
   }
 
   const outcomes = Array.isArray(msg.editOutcomes) ? msg.editOutcomes : [];
+  const noEditsApplied = msg.intent === 'generate' && outcomes.length > 0 &&
+    !outcomes.some((outcome) => outcome?.status === 'applied');
   const overflow = msg.overflowEditable || (msg.intent === 'clarify' &&
     (outcomes.some((outcome) => outcome?.kind === 'layout') ||
       /^(?:Still over one page|The added text does not fit on one page|The verified edits need more room)/i.test(msg.text || '')));
@@ -2578,8 +2580,9 @@ function createMessageElement(msg) {
 
     const badge = document.createElement('span');
     badge.className = 'msg-intent';
-    badge.dataset.intent = overflow ? 'clarify' : msg.intent;
+    badge.dataset.intent = overflow || noEditsApplied ? 'clarify' : msg.intent;
     if (overflow) badge.textContent = 'Page limit';
+    else if (noEditsApplied) badge.textContent = 'No edits applied';
     else if (msg.intent === 'qa') badge.textContent = 'Q&A';
     else if (msg.intent === 'confirm') badge.textContent = 'Review edit';
     else if (msg.intent === 'discarded') badge.textContent = 'Discarded';

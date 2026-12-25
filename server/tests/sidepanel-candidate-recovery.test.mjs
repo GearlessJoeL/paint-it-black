@@ -125,6 +125,29 @@ test('Generate on a previously tailored posting loads V1 and shows the candidate
   assert.deepEqual(result.requests, ['POST /api/tailor', `POST /api/resumes/${resumeId}`]);
 });
 
+test('Generate warns when no proposed edits were applied and keeps the draft available', () => {
+  const { context } = createPanel();
+  const rejected = { status: 'rejected', message: 'Resume edit targets overlap.' };
+  for (const [editOutcomes, label, intent] of [
+    [[rejected, rejected], 'No edits applied', 'clarify'],
+    [[rejected, { status: 'applied' }], 'Generated v1', 'generate'],
+    [[], 'Generated v1', 'generate'],
+    [undefined, 'Generated v1', 'generate'],
+  ]) {
+    const nodes = [];
+    context.document.createElement = () => {
+      const node = { ...element(), dataset: {} };
+      nodes.push(node);
+      return node;
+    };
+    context.createMessageElement({ role: 'assistant', intent: 'generate', result: draft, editOutcomes });
+    const badge = nodes.find((node) => node.className === 'msg-intent');
+    assert.equal(badge.textContent, label);
+    assert.equal(badge.dataset.intent, intent);
+    assert.ok(nodes.some((node) => node.textContent === 'Preview v1'));
+  }
+});
+
 test('Regenerate on a loaded draft shows the preview without another request', async () => {
   const result = await generate({ loaded: true });
   assertReady(result);
