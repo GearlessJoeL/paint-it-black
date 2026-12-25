@@ -198,18 +198,54 @@ Click **Test connection**, then import your resume:
 ## Architecture
 
 ```mermaid
-flowchart TD
-    Posting["Job posting in Chrome"] --> Panel["Side panel"]
-    Panel <-->|"Authenticated local HTTP"| Companion["Local companion · port 8787"]
-    Panel -. "Pair and wake" .-> Wake["Chrome Native Messaging"]
-    Wake -.-> Companion
-    Master["Master resume & tailoring rules"] --> Companion
-    Companion <-->|"Masked prompt & edits"| AI["Selected AI CLI, API, or Ollama"]
-    Companion <-->|"Review & explicit reuse"| Memory["Local experience library"]
-    Companion --> Apply["Validate edits & fit page target"]
-    Apply --> Compile["Compile locally with pdfLaTeX"]
-    Compile --> Archive["Verified PDF & revision history"]
-    Archive -->|"Live preview & Templates"| Preview["Chrome Preview, TeX Editor & Save PDF"]
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, Segoe UI, Inter, sans-serif", "primaryColor": "#161614", "primaryTextColor": "#faf9f5", "primaryBorderColor": "#161614", "secondaryColor": "#edeae3", "secondaryTextColor": "#161614", "secondaryBorderColor": "#ccc8be", "lineColor": "#161614", "edgeLabelBackground": "#f6f5f1", "tertiaryColor": "#f6f5f1", "textColor": "#161614"}}}%%
+flowchart LR
+    subgraph Chrome["Chrome Extension"]
+        direction TB
+        Posting["Job Posting Tab\nOpt-in capture or paste"]
+        Panel["Side Panel\nGenerate · Chat · Diff Review"]
+        Preview["Preview & TeX Studio\n9 Templates · Save PDF"]
+    end
+
+    subgraph Local["Local Companion · 127.0.0.1:8787"]
+        direction TB
+        Bridge["Native Messaging\nAuto-pair & wake"]
+        Companion["Companion Server\nAuth · Contact Masking · Page Fit"]
+        Storage["Local Workspace\nMaster · Experience Library · Archives"]
+        Latex["Local pdfLaTeX\nIsolated compile & word bounds"]
+    end
+
+    subgraph Backends["AI CLI & Model Backends"]
+        direction TB
+        CLI["Local AI CLI Tools\nCodex · Claude Code · Antigravity"]
+        API["Direct API / On-Device Ollama\nOpenAI · Anthropic · Gemini · Local"]
+    end
+
+    Posting -->|"JD & title"| Panel
+    Panel -. "Pair & wake" .-> Bridge -.-> Companion
+
+    Panel == "1. Auth HTTP\nJD & edit request" ==> Companion
+    Companion == "2. Spawn local CLI\nMasked prompt" ==> CLI
+    CLI == "3. Structured edits" ==> Companion
+    Companion <-->|"Masked prompt\n(optional fallback)"| API
+
+    Companion <--> Storage
+    Companion -->|"4. Validate & compile"| Latex
+    Latex -->|"5. Verified PDF"| Preview
+    Companion -. "Diff card & status" .-> Panel
+    Preview -. "Templates & TeX edits" .-> Companion
+
+    classDef ink fill:#161614,stroke:#161614,color:#faf9f5,stroke-width:2px,font-weight:600;
+    classDef paper fill:#ffffff,stroke:#ccc8be,color:#161614,stroke-width:1.25px;
+    classDef stone fill:#e6e3da,stroke:#8a877e,color:#161614,stroke-width:1px;
+
+    class Panel,Companion,CLI ink;
+    class Posting,Preview,Storage,Latex,API paper;
+    class Bridge stone;
+
+    style Chrome fill:#f6f5f1,stroke:#ccc8be,color:#161614,stroke-width:1.5px
+    style Local fill:#edeae3,stroke:#161614,color:#161614,stroke-width:2px
+    style Backends fill:#f6f5f1,stroke:#5e5c55,color:#161614,stroke-width:1.5px,stroke-dasharray:5 3
 ```
 
 ---

@@ -198,18 +198,54 @@ bash scripts/setup.sh
 ## 系统架构
 
 ```mermaid
-flowchart TD
-    Posting["Chrome 中的招聘页面"] --> Panel["侧边栏 Side Panel"]
-    Panel <-->|"本地鉴权 HTTP"| Companion["本地 Companion · 端口 8787"]
-    Panel -. "配对与唤醒" .-> Wake["Chrome Native Messaging"]
-    Wake -.-> Companion
-    Master["主简历与定制规则"] --> Companion
-    Companion <-->|"脱敏后的提示词与修改"| AI["所选 AI CLI / API / Ollama"]
-    Companion <-->|"审阅与显式复用"| Memory["本地经历库 Experience Library"]
-    Companion --> Apply["校验修改并适配页数目标"]
-    Apply --> Compile["本地 pdfLaTeX 编译"]
-    Compile --> Archive["已校验 PDF 与本地版本历史"]
-    Archive -->|"实时预览与模板切换"| Preview["Chrome 预览、TeX 编辑器与 Save PDF"]
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "-apple-system, BlinkMacSystemFont, Segoe UI, Inter, PingFang SC, sans-serif", "primaryColor": "#161614", "primaryTextColor": "#faf9f5", "primaryBorderColor": "#161614", "secondaryColor": "#edeae3", "secondaryTextColor": "#161614", "secondaryBorderColor": "#ccc8be", "lineColor": "#161614", "edgeLabelBackground": "#f6f5f1", "tertiaryColor": "#f6f5f1", "textColor": "#161614"}}}%%
+flowchart LR
+    subgraph Chrome["Chrome 扩展"]
+        direction TB
+        Posting["招聘岗位标签页\n按需抓取或手动粘贴"]
+        Panel["侧边栏 Side Panel\n生成 · 对话 · 审阅卡片"]
+        Preview["预览与 TeX 工作室\n9 套模板 · 导出 PDF"]
+    end
+
+    subgraph Local["本地 Companion 服务 · 127.0.0.1:8787"]
+        direction TB
+        Bridge["Native Messaging\n自动配对与唤醒"]
+        Companion["Companion HTTP 服务\n鉴权 · 隐私脱敏 · 页数适配"]
+        Storage["本地工作区\n主简历 · 经历库 · 历史版本"]
+        Latex["本地 pdfLaTeX\n隔离编译与词边界优化"]
+    end
+
+    subgraph Backends["AI 命令行工具与模型后端"]
+        direction TB
+        CLI["本地 AI 命令行工具\nCodex · Claude Code · Antigravity"]
+        API["直连 API / 本地 Ollama\nOpenAI · Anthropic · Gemini · Local"]
+    end
+
+    Posting -->|"JD 与职位标题"| Panel
+    Panel -. "配对与唤醒" .-> Bridge -.-> Companion
+
+    Panel == "1. 本地鉴权 HTTP\n岗位与修改指令" ==> Companion
+    Companion == "2. 调用本地 CLI\n脱敏后的提示词" ==> CLI
+    CLI == "3. 返回结构化修改" ==> Companion
+    Companion <-->|"脱敏提示词\n（可选后端）"| API
+
+    Companion <--> Storage
+    Companion -->|"4. 校验并本地编译"| Latex
+    Latex -->|"5. 生成已校验 PDF"| Preview
+    Companion -. "对比卡片与状态" .-> Panel
+    Preview -. "切换模板与 TeX 编辑" .-> Companion
+
+    classDef ink fill:#161614,stroke:#161614,color:#faf9f5,stroke-width:2px,font-weight:600;
+    classDef paper fill:#ffffff,stroke:#ccc8be,color:#161614,stroke-width:1.25px;
+    classDef stone fill:#e6e3da,stroke:#8a877e,color:#161614,stroke-width:1px;
+
+    class Panel,Companion,CLI ink;
+    class Posting,Preview,Storage,Latex,API paper;
+    class Bridge stone;
+
+    style Chrome fill:#f6f5f1,stroke:#ccc8be,color:#161614,stroke-width:1.5px
+    style Local fill:#edeae3,stroke:#161614,color:#161614,stroke-width:2px
+    style Backends fill:#f6f5f1,stroke:#5e5c55,color:#161614,stroke-width:1.5px,stroke-dasharray:5 3
 ```
 
 ---
