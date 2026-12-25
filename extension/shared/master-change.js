@@ -1,4 +1,5 @@
 import { companionFetch } from '../companion-client.js';
+import { formatDateLocale, t } from './i18n.js';
 
 export const MASTER_CHANGED_KEY = 'resumeMasterChanged';
 
@@ -13,7 +14,7 @@ export function masterContext(items, resumeId) {
 
 export async function readMasterContext(serverUrl, resumeId) {
   const response = await companionFetch(serverUrl, '/api/resumes', { signal: AbortSignal.timeout(10000) });
-  if (!response.ok) throw new Error('Could not check the current master. Reconnect and try again.');
+  if (!response.ok) throw new Error(t('masterChange.checkError'));
   return masterContext((await response.json()).items, resumeId);
 }
 
@@ -21,12 +22,12 @@ export function masterLabel(master) {
   const name = master.name || master.filename;
   const date = Date.parse(master.importedAt || master.updatedAt);
   if (!Number.isFinite(date)) return name;
-  return name + ' · ' + new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return name + ' · ' + new Date(date).toLocaleString(formatDateLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 export async function deletePreviousMaster(serverUrl, { active, previous }) {
   if (!previous?.canQuickDelete || previous.active || !active?.active || previous.id === active.id) {
-    throw new Error('This master must stay available for your saved work.');
+    throw new Error(t('masterChange.mustStay'));
   }
   const response = await companionFetch(serverUrl, `/api/resumes/${encodeURIComponent(previous.id)}/delete`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -34,7 +35,7 @@ export async function deletePreviousMaster(serverUrl, { active, previous }) {
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw new Error(data?.error || 'Could not delete the previous master. Refresh and try again.');
+    throw new Error(data?.error || t('masterChange.deleteError'));
   }
 }
 
@@ -53,18 +54,18 @@ export function showMasterChange(serverUrl, context, { job, signal } = {}) {
   const dialog = element('dialog', '', 'master-change');
   dialog.setAttribute('aria-labelledby', 'master-change-title');
   dialog.setAttribute('aria-describedby', 'master-change-description');
-  const title = element('h2', job ? 'Use the updated master?' : 'Master resume updated');
+  const title = element('h2', job ? t('masterChange.titleJob') : t('masterChange.titleUpdated'));
   title.id = 'master-change-title';
   const description = element('p', job
-    ? `${job} still uses the previous master. Switch to start a separate resume for this job. Your earlier draft and any pending preview stay in Resumes.`
-    : 'New jobs will use this import. You can switch existing drafts from the side panel.');
+    ? t('masterChange.descJob', { job })
+    : t('masterChange.descUpdated'));
   description.id = 'master-change-description';
   const comparison = element('dl');
-  for (const [label, master] of [['Updated', active], ['Previous', previous]]) {
+  for (const [label, master] of [[t('masterChange.updatedLabel'), active], [t('masterChange.previousLabel'), previous]]) {
     comparison.append(element('dt', label), element('dd', masterLabel(master)));
   }
-  const keep = element('button', job ? 'Keep current draft' : 'Keep previous master', 'master-secondary');
-  const primary = element('button', job ? 'Use updated master' : 'Done', 'master-primary');
+  const keep = element('button', job ? t('masterChange.keepCurrentDraft') : t('masterChange.keepPreviousMaster'), 'master-secondary');
+  const primary = element('button', job ? t('masterChange.useUpdatedMaster') : t('common.done'), 'master-primary');
   const actions = element('div', '', 'master-actions');
   const note = element('p', '', 'master-note');
   const status = element('p', '', 'master-error');
@@ -76,15 +77,15 @@ export function showMasterChange(serverUrl, context, { job, signal } = {}) {
   else actions.append(previous.canQuickDelete ? keep : primary);
   let deleting = false;
   if (previous.canQuickDelete) {
-    note.textContent = 'No saved drafts use the previous master. Delete its imported copy?';
-    const remove = element('button', 'Delete previous master', 'master-danger');
+    note.textContent = t('masterChange.noDraftsPrompt');
+    const remove = element('button', t('masterChange.deletePrevious'), 'master-danger');
     actions.append(remove);
     remove.onclick = () => {
-      const cancel = element('button', 'Cancel', 'master-secondary');
-      const confirm = element('button', 'Delete permanently', 'master-danger');
+      const cancel = element('button', t('common.cancel'), 'master-secondary');
+      const confirm = element('button', t('masterChange.deletePermanently'), 'master-danger');
       const original = [...actions.children];
       const question = note.textContent;
-      note.textContent = 'This permanently deletes the previous import and its local PDF. Your original upload and the updated master stay intact.';
+      note.textContent = t('masterChange.deleteConfirmNote');
       actions.replaceChildren(cancel, confirm);
       cancel.focus();
       cancel.onclick = () => {
@@ -106,9 +107,12 @@ export function showMasterChange(serverUrl, context, { job, signal } = {}) {
       };
     };
   } else if (previous.draftCount) {
-    note.textContent = `The previous master is kept for ${previous.draftCount} saved draft${previous.draftCount === 1 ? '' : 's'}.`;
+    note.textContent = t('masterChange.keptForDrafts', {
+      count: previous.draftCount,
+      unit: previous.draftCount === 1 ? t('masterChange.draftUnitOne') : t('masterChange.draftUnitMany'),
+    });
   } else {
-    note.textContent = 'The previous master stays in its original folder.';
+    note.textContent = t('masterChange.staysInFolder');
   }
   dialog.addEventListener('cancel', (event) => { if (deleting) event.preventDefault(); });
   return new Promise((resolve) => {

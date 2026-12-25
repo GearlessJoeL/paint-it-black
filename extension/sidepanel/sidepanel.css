@@ -161,6 +161,16 @@
     block-size: 26px;
   }
 
+  .icon-btn-lang {
+    inline-size: auto;
+    min-inline-size: 30px;
+    padding-inline: 4px;
+  }
+
+  .lang-icon {
+    flex: none;
+  }
+
   @keyframes spin-slow {
     to {
       rotate: 360deg;

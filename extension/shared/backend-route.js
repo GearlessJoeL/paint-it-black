@@ -1,4 +1,5 @@
 import { API_PROVIDER_LABELS } from '../settings-store.js';
+import { t, translateApiProviderLabel } from './i18n.js';
 
 const CLI_LABELS = {
   antigravity: 'Antigravity',
@@ -22,8 +23,8 @@ export function describeBackendRoute({ agentId, apiProvider, apiBaseUrl, inferen
   if (agentId !== 'api') {
     const name = CLI_LABELS[agentId] || 'AI CLI';
     return {
-      label: `${name} cloud`,
-      detail: `${name} runs its CLI on your computer and sends AI requests to its provider.`,
+      label: t('route.cliCloudLabel', { name }),
+      detail: t('route.cliCloudDetail', { name }),
     };
   }
 
@@ -34,20 +35,24 @@ export function describeBackendRoute({ agentId, apiProvider, apiBaseUrl, inferen
   if (apiProvider === 'local') {
     if (inferencePolicyFor({ agentId, apiProvider, inferencePolicy })) {
       return onDeviceVerified
-        ? { label: 'On device', detail: 'The companion checks that Ollama runs the selected model on this device without cloud access.' }
-        : { label: 'On device only', detail: 'Requests are blocked until the companion verifies an on-device Ollama server.' };
+        ? { label: t('route.onDeviceLabel'), detail: t('route.onDeviceDetail') }
+        : { label: t('route.onDeviceOnlyLabel'), detail: t('route.onDeviceOnlyDetail') };
     }
     const loopback = !endpoint || ['localhost', '127.0.0.1', '[::1]'].includes(url?.hostname);
-    const label = loopback ? 'Local endpoint' : 'Custom endpoint';
+    const label = loopback ? t('route.localEndpointLabel') : t('route.customEndpointLabel');
+    const target = host || (loopback ? t('route.localServerFallback') : t('route.enteredEndpointFallback'));
     return {
       label,
-      detail: `AI requests go to ${host || (loopback ? 'your local model server' : 'the endpoint you enter')}. That server may forward requests.`,
+      detail: t('route.localEndpointDetail', { target }),
     };
   }
   if (endpoint) {
-    return { label: 'Custom endpoint', detail: `AI requests go to ${host || 'the endpoint you enter'}, which may forward requests.` };
+    return {
+      label: t('route.customEndpointLabel'),
+      detail: t('route.customEndpointDetail', { target: host || t('route.enteredEndpointFallback') }),
+    };
   }
 
-  const name = API_PROVIDER_LABELS[apiProvider] || 'the selected provider';
-  return { label: `${name} cloud`, detail: `AI requests go to ${name}.` };
+  const name = translateApiProviderLabel(apiProvider, API_PROVIDER_LABELS[apiProvider] || t('route.selectedProviderFallback'));
+  return { label: t('route.providerCloudLabel', { name }), detail: t('route.providerCloudDetail', { name }) };
 }

@@ -1,4 +1,5 @@
 import { companionFetch, CompanionConnectionError } from './companion-client.js';
+import { t } from './shared/i18n.js';
 
 export async function testAgentConnection({ serverUrl, signal, ...selection }) {
   const slowReasoning = selection.agentId === 'antigravity' && /^(xhigh|max)$/i.test(selection.effort);
@@ -19,15 +20,13 @@ export async function testAgentConnection({ serverUrl, signal, ...selection }) {
     requestSignal.throwIfAborted();
   } catch (error) {
     if (signal?.aborted || error instanceof CompanionConnectionError) throw error;
-    throw new Error(timeout.aborted
-      ? 'The connection test timed out. Check that the selected backend is responding, then try again.'
-      : 'Could not reach the companion. Check the companion URL and make sure it is running.');
+    throw new Error(timeout.aborted ? t('agentConn.timeout') : t('agentConn.unreachable'));
   }
   if (response.status === 404) {
-    throw new Error('This companion does not support connection tests. Update and restart it, then try again.');
+    throw new Error(t('agentConn.unsupported'));
   }
   if (!response.ok || result?.ok !== true) {
     const message = !response.ok && typeof result?.error === 'string' ? result.error.trim() : '';
-    throw new Error(message || 'The companion returned an unexpected response. Check its URL, then restart it and try again.');
+    throw new Error(message || t('agentConn.unexpected'));
   }
 }

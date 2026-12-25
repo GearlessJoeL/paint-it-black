@@ -1,5 +1,6 @@
 import { companionFetch } from '../companion-client.js';
 import { reviewDigest } from '../resume-candidates.js';
+import { isZh, onLanguageChange } from '../shared/i18n.js';
 
 const strings = {
   en: {
@@ -29,12 +30,13 @@ const strings = {
 export async function jobGapConfirmation(candidate, jobDescription, displayed) {
   const jd = jobDescription.trim();
   const hash = await reviewDigest(new TextEncoder().encode(jd));
+  const useZh = isZh() || Boolean(candidate.review.zh);
   if (!jd || candidate.review.jobHash !== hash || Date.now() >= candidate.review.expiresAt) {
-    throw new Error(candidate.review.zh ? '岗位描述已变化或预览已过期，请放弃后重新检查。' :
+    throw new Error(useZh ? '岗位描述已变化或预览已过期，请放弃后重新检查。' :
       'The description changed or this preview expired. Discard it and check again.');
   }
   if (displayed?.candidateId !== candidate.id || !displayed?.pdfHash) {
-    throw new Error(candidate.review.zh ? '请先打开当前 PDF 预览。' : 'Open the current PDF preview first.');
+    throw new Error(useZh ? '请先打开当前 PDF 预览。' : 'Open the current PDF preview first.');
   }
   return { confirmJobHash: hash, confirmPdfHash: displayed.pdfHash };
 }
@@ -127,9 +129,9 @@ export function wireJobGaps({ getScope, validateCapture, onStaged, refresh }) {
     choices.clear();
     entry.hidden = !scope;
     if (!scope) return;
-    const zh = /\p{Script=Han}/u.test(scope.jobDescription);
+    const zh = isZh() || /\p{Script=Han}/u.test(scope.jobDescription);
     const copy = strings[zh ? 'zh' : 'en'];
-    const scan = { key, scope, copy, controller: new AbortController() };
+    const scan = { key, scope, copy, zh, controller: new AbortController() };
     current = scan;
     entry.disabled = true;
     entry.lang = dialog.lang = zh ? 'zh-CN' : 'en';
@@ -142,17 +144,38 @@ export function wireJobGaps({ getScope, validateCapture, onStaged, refresh }) {
         if (scan !== current) return;
         const count = result.gaps.length;
         scan.result = result;
-        byId('gap-count').textContent = copy.title + (count ? ' · ' + count + (zh ? ' 项' : '') : '');
-        byId('gap-open').textContent = count ? copy.open : copy.local;
+        const useZh = isZh() || /\p{Script=Han}/u.test(scope.jobDescription);
+        scan.copy = strings[useZh ? 'zh' : 'en'];
+        byId('gap-count').textContent = scan.copy.title + (count ? ' · ' + count + (useZh ? ' 项' : '') : '');
+        byId('gap-open').textContent = count ? scan.copy.open : scan.copy.local;
         entry.toggleAttribute('data-found', result.gaps.some((gap) => !gap.softened));
       } catch (error) {
         if (scan !== current) return;
-        scan.error = error.message || copy.error;
-        byId('gap-open').textContent = copy.retry;
+        scan.error = error.message || scan.copy.error;
+        byId('gap-open').textContent = scan.copy.retry;
       }
       entry.disabled = false;
     }, 350);
   }
+
+  onLanguageChange(() => {
+    if (!current || entry.hidden) return;
+    const useZh = isZh() || /\p{Script=Han}/u.test(current.scope.jobDescription);
+    const copy = strings[useZh ? 'zh' : 'en'];
+    current.copy = copy;
+    entry.lang = dialog.lang = useZh ? 'zh-CN' : 'en';
+    if (current.result) {
+      const count = current.result.gaps.length;
+      byId('gap-count').textContent = copy.title + (count ? ' · ' + count + (useZh ? ' 项' : '') : '');
+      byId('gap-open').textContent = count ? copy.open : copy.local;
+    } else if (current.error) {
+      byId('gap-count').textContent = copy.title;
+      byId('gap-open').textContent = copy.retry;
+    } else {
+      byId('gap-count').textContent = copy.title;
+      byId('gap-open').textContent = copy.checking;
+    }
+  });
 
   entry.addEventListener('click', () => {
     if (!current || entry.disabled) return;

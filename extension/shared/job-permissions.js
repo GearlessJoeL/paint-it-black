@@ -1,3 +1,5 @@
+import { onLanguageChange, t } from './i18n.js';
+
 const CUSTOM_CAREERS_SCOPE = 'https://*/*';
 export const CUSTOM_CAREERS_ORIGINS_KEY = 'customCareersOrigins';
 
@@ -103,13 +105,14 @@ export async function removeCustomCareersSite(site) {
 export function wireJobBoardPermission(button, status, onChanged = () => {}) {
   const origins = jobBoardHosts();
   let allowed = false;
+  const render = () => {
+    button.textContent = allowed ? t('jobPerm.removeBoards') : t('jobPerm.allowBoards');
+    status.textContent = allowed ? t('jobPerm.boardsAllowed') : t('jobPerm.boardsOff');
+  };
   const refresh = async () => {
     allowed = await chrome.permissions.contains({ origins });
     button.disabled = false;
-    button.textContent = allowed ? 'Remove job board access' : 'Allow job boards';
-    status.textContent = allowed
-      ? 'Job boards load when their tab is active.'
-      : 'Off by default. Use the toolbar button, highlighted text, or paste.';
+    render();
   };
   button.addEventListener('click', async () => {
     button.disabled = true;
@@ -119,7 +122,7 @@ export function wireJobBoardPermission(button, status, onChanged = () => {}) {
       await refresh();
     } catch {
       button.disabled = false;
-      status.textContent = 'Could not update job board access. Check your Chrome extension settings.';
+      status.textContent = t('jobPerm.boardsError');
     }
   });
   const handleChange = ({ origins: changed = [] }) => {
@@ -129,5 +132,6 @@ export function wireJobBoardPermission(button, status, onChanged = () => {}) {
   };
   chrome.permissions.onAdded.addListener(handleChange);
   chrome.permissions.onRemoved.addListener(handleChange);
+  onLanguageChange(() => { if (!button.disabled) render(); });
   void refresh().catch(() => {});
 }

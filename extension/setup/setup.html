@@ -13,22 +13,33 @@
 <body>
   <main>
     <header class="page-header">
-      <div class="brand-lockup">
-        <img src="../icons/icon-48.png" width="22" height="22" alt="" class="brand-icon">
-        <p class="eyebrow">PAINT IT BLACK</p>
+      <div class="page-header-top">
+        <div class="brand-lockup">
+          <img src="../icons/icon-48.png" width="22" height="22" alt="" class="brand-icon">
+          <p class="eyebrow">PAINT IT BLACK</p>
+        </div>
+        <button type="button" id="btn-setup-lang-toggle" class="lang-header-btn" aria-label="Switch interface language" data-i18n-aria-label="common.languageSwitchAria">
+          <svg class="lang-icon" aria-hidden="true" viewBox="0 0 28 20" width="24" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6.8 2.2v2.1M2.6 4.8h8.4M9.4 4.8C8.6 8.1 6.6 10.1 3.1 11.4M4.6 5.4c1 2.5 2.8 4.4 5.5 5.6"/>
+            <path d="M16.2 3.2L11.2 16.8"/>
+            <path d="M19.6 10.4h-3.8v7h3.8M15.8 13.9h3.1"/>
+            <path d="M21.8 17.4v-7l4.2 7v-7"/>
+          </svg>
+          <span id="setup-lang-toggle-label">中文</span>
+        </button>
       </div>
-      <h1 id="page-title">Your resume, ready to tailor.</h1>
-      <p id="page-intro" class="intro">Everything stays local except the AI backend you choose.</p>
+      <h1 id="page-title" data-i18n="setup.pageTitleFirst">Your resume, ready to tailor.</h1>
+      <p id="page-intro" class="intro" data-i18n="setup.pageIntroFirst">Everything stays local except the AI backend you choose.</p>
     </header>
 
     <div class="setup-layout">
-      <nav class="section-nav" aria-label="On this page">
+      <nav class="section-nav" aria-label="On this page" data-i18n-aria-label="setup.navAria">
         <ol>
-          <li><a href="#companion-section">Companion</a></li>
-          <li><a href="#backend-section">AI Backend</a></li>
-          <li><a href="#resume-section">Resume</a></li>
-          <li><a href="#preferences-section">Preferences</a></li>
-          <li><a href="#browser-section">Browser</a></li>
+          <li><a href="#companion-section" data-i18n="setup.navCompanion">Companion</a></li>
+          <li><a href="#backend-section" data-i18n="setup.navBackend">AI Backend</a></li>
+          <li><a href="#resume-section" data-i18n="setup.navResume">Resume</a></li>
+          <li><a href="#preferences-section" data-i18n="setup.navPreferences">Preferences</a></li>
+          <li><a href="#browser-section" data-i18n="setup.navBrowser">Browser</a></li>
         </ol>
       </nav>
 
@@ -36,32 +47,32 @@
         <section id="companion-section" tabindex="-1" aria-labelledby="companion-title">
         <div class="section-heading">
           <span class="step">1</span>
-          <h2 id="companion-title">Connect the companion</h2>
-          <span id="connection-status" class="badge" role="status">Checking…</span>
+          <h2 id="companion-title" data-i18n="setup.companionTitle">Connect the companion</h2>
+          <span id="connection-status" class="badge" role="status" data-i18n="common.checking">Checking…</span>
         </div>
         <div id="install-help" hidden>
-          <p>Chrome extensions cannot install a local companion on their own. Download the project and run its setup once. It prepares the runtimes and starts automatically whenever you sign in.</p>
-          <p><a href="https://github.com/GearlessJoeL/paint-it-black" target="_blank" rel="noopener noreferrer">Get the companion</a>. On macOS, open <code>Setup.command</code> in the project folder. On Linux or Windows WSL, run this in the project folder:</p>
+          <p data-i18n="setup.installHelpP1">Chrome extensions cannot install a local companion on their own. Download the project and run its setup once. It prepares the runtimes and starts automatically whenever you sign in.</p>
+          <p><a href="https://github.com/GearlessJoeL/paint-it-black" target="_blank" rel="noopener noreferrer" data-i18n="setup.getCompanion">Get the companion</a><span data-i18n="setup.installHelpMacBefore">. On macOS, open </span><code>Setup.command</code><span data-i18n="setup.installHelpMacAfter"> in the project folder. On Linux or Windows WSL, run this in the project folder:</span></p>
           <pre>bash scripts/setup.sh</pre>
-          <p class="hint">Keep your local AI agent signed in, or use an API key in step 2. No Node, LaTeX, or shell environment configuration is needed.</p>
+          <p class="hint" data-i18n="setup.installHelpHint">Keep your local AI agent signed in, or use an API key in step 2. No Node, LaTeX, or shell environment configuration is needed.</p>
         </div>
         <div class="connection-row">
           <div class="field">
-            <label for="server-url">Companion address</label>
+            <label for="server-url" data-i18n="setup.companionAddress">Companion address</label>
             <input id="server-url" type="url" value="http://127.0.0.1:8787" autocomplete="off" spellcheck="false">
           </div>
-          <button id="retry" class="secondary" type="button">Reconnect</button>
+          <button id="retry" class="secondary" type="button" data-i18n="common.reconnect">Reconnect</button>
         </div>
         <p class="hint" id="connection-detail" role="status" hidden></p>
         <details id="manual-pairing" hidden>
-          <summary>Pair a manually started companion</summary>
-          <p class="hint">Run <code>npm run pair</code> in the companion folder and enter the one-time code from your terminal.</p>
+          <summary data-i18n="setup.manualPairingSummary">Pair a manually started companion</summary>
+          <p class="hint"><span data-i18n="setup.manualPairingBefore">Run </span><code>npm run pair</code><span data-i18n="setup.manualPairingAfter"> in the companion folder and enter the one-time code from your terminal.</span></p>
           <div class="connection-row">
             <div class="field">
-              <label for="pairing-code">Local pairing code</label>
+              <label for="pairing-code" data-i18n="setup.pairingCode">Local pairing code</label>
               <input id="pairing-code" type="password" maxlength="24" autocomplete="off" spellcheck="false">
             </div>
-            <button id="pair-with-code" class="secondary" type="button">Pair</button>
+            <button id="pair-with-code" class="secondary" type="button" data-i18n="setup.pair">Pair</button>
           </div>
         </details>
       </section>
@@ -69,16 +80,16 @@
       <section id="backend-section" tabindex="-1" aria-labelledby="backend-title">
         <div class="section-heading">
           <span class="step">2</span>
-          <h2 id="backend-title">AI backend &amp; credentials</h2>
-          <span id="backend-status" class="badge" role="status">Checking…</span>
+          <h2 id="backend-title" data-i18n="setup.backendTitle">AI backend &amp; credentials</h2>
+          <span id="backend-status" class="badge" role="status" data-i18n="common.checking">Checking…</span>
         </div>
         <div class="field">
-          <label for="agent">AI backend</label>
+          <label for="agent" data-i18n="sp.aiBackend">AI backend</label>
           <select id="agent" aria-describedby="backend-disclosure">
-            <option value="codex">Codex CLI</option>
-            <option value="claude">Claude Code CLI</option>
-            <option value="antigravity">Antigravity CLI</option>
-            <option value="api">API key / local endpoint</option>
+            <option value="codex" data-i18n="setup.agentCodex">Codex CLI</option>
+            <option value="claude" data-i18n="setup.agentClaude">Claude Code CLI</option>
+            <option value="antigravity" data-i18n="setup.agentAntigravity">Antigravity CLI</option>
+            <option value="api" data-i18n="setup.agentApi">API key / local endpoint</option>
           </select>
         </div>
         <p class="hint" id="backend-disclosure" role="status"></p>
@@ -86,55 +97,55 @@
         <div id="api-options" hidden>
           <div class="field-grid">
             <div class="field">
-              <label for="api-provider">API provider</label>
+              <label for="api-provider" data-i18n="setup.apiProvider">API provider</label>
               <select id="api-provider">
                 <option value="openai">OpenAI</option>
                 <option value="openrouter">OpenRouter</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="gemini">Google Gemini</option>
-                <option value="local">Local endpoint</option>
+                <option value="local" data-i18n="setup.providerLocal">Local endpoint</option>
               </select>
             </div>
             <div class="field">
-              <label id="api-base-url-label" for="api-base-url">API base URL (optional)</label>
-              <input id="api-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="Default provider endpoint" aria-describedby="api-base-url-hint">
-              <p class="hint" id="api-base-url-hint" hidden>Leave blank for the default Ollama endpoint. For another server, enter its base URL with the port, such as <code>http://127.0.0.1:1234/v1</code>.</p>
+              <label id="api-base-url-label" for="api-base-url" data-i18n="setup.apiBaseUrl">API base URL (optional)</label>
+              <input id="api-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="Default provider endpoint" data-i18n-placeholder="setup.defaultProviderEndpoint" aria-describedby="api-base-url-hint">
+              <p class="hint" id="api-base-url-hint" hidden><span data-i18n="setup.localBaseUrlHintBefore">Leave blank for the default Ollama endpoint. For another server, enter its base URL with the port, such as </span><code>http://127.0.0.1:1234/v1</code><span data-i18n="setup.localBaseUrlHintAfter">.</span></p>
             </div>
           </div>
           <div class="check-field" id="local-only-option" hidden>
             <input type="checkbox" id="local-only-inference">
-            <label for="local-only-inference">Require on-device Ollama</label>
+            <label for="local-only-inference" data-i18n="sp.requireOnDeviceOllama">Require on-device Ollama</label>
           </div>
           <div class="field">
-            <label for="api-key">API key</label>
-            <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Your provider API key" aria-describedby="api-key-hint">
-            <p class="hint" id="api-key-hint">Stored only in this Chrome profile.</p>
+            <label for="api-key" data-i18n="setup.apiKey">API key</label>
+            <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Your provider API key" data-i18n-placeholder="setup.apiKeyPlaceholder" aria-describedby="api-key-hint">
+            <p class="hint" id="api-key-hint" data-i18n="setup.apiKeyHintDefault">Stored only in this Chrome profile.</p>
           </div>
           <div class="field">
             <div class="model-field-heading">
-              <label for="api-model-select">Model</label>
-              <button id="refresh-local-models" class="secondary" type="button" hidden>Refresh models</button>
+              <label for="api-model-select" data-i18n="sp.model">Model</label>
+              <button id="refresh-local-models" class="secondary" type="button" data-i18n="setup.refreshModels" hidden>Refresh models</button>
             </div>
-            <select id="api-model-select" aria-describedby="api-model-hint"><option value="">Provider default</option></select>
+            <select id="api-model-select" aria-describedby="api-model-hint"><option value="" data-i18n="modelPicker.providerDefault">Provider default</option></select>
             <div id="api-model-manual" class="manual-model-row" hidden>
-              <input id="api-model" type="text" autocomplete="off" spellcheck="false" placeholder="Model ID" aria-describedby="api-model-hint">
-              <button id="api-model-back" class="secondary" type="button">Choose from list</button>
+              <input id="api-model" type="text" autocomplete="off" spellcheck="false" placeholder="Model ID" data-i18n-placeholder="setup.modelIdPlaceholder" aria-describedby="api-model-hint">
+              <button id="api-model-back" class="secondary" type="button" data-i18n="sp.chooseFromList">Choose from list</button>
             </div>
             <p class="hint" id="api-model-hint" role="status"></p>
           </div>
         </div>
         <div class="field-grid model-effort-grid">
           <div class="field" id="cli-model-field">
-            <label for="model">Model</label>
-            <select id="model"><option value="">Backend default</option></select>
+            <label for="model" data-i18n="sp.model">Model</label>
+            <select id="model"><option value="" data-i18n="setup.backendDefault">Backend default</option></select>
           </div>
           <div class="field effort-field">
-            <label for="effort">Reasoning effort</label>
-            <select id="effort"><option value="">Backend default</option></select>
+            <label for="effort" data-i18n="sp.reasoningEffort">Reasoning effort</label>
+            <select id="effort"><option value="" data-i18n="setup.backendDefault">Backend default</option></select>
           </div>
         </div>
         <div class="agent-test-row">
-          <button id="test-agent-connection" class="secondary" type="button">Test connection</button>
+          <button id="test-agent-connection" class="secondary" type="button" data-i18n="sp.testConnection">Test connection</button>
           <p id="agent-connection-status" role="status"></p>
         </div>
       </section>
@@ -142,11 +153,11 @@
       <section id="resume-section" tabindex="-1" aria-labelledby="resume-title">
         <div class="section-heading">
           <span class="step">3</span>
-          <h2 id="resume-title">Your resume</h2>
+          <h2 id="resume-title" data-i18n="setup.resumeTitle">Your resume</h2>
         </div>
         <p id="active-master" class="hint" hidden></p>
         <div class="field">
-          <label class="file-label" for="resume-file">Resume file (.pdf or .tex, max 8 MB)</label>
+          <label class="file-label" for="resume-file" data-i18n="setup.resumeFileLabel">Resume file (.pdf or .tex, max 8 MB)</label>
           <input id="resume-file" type="file" accept=".pdf,.tex,application/pdf,text/x-tex">
         </div>
         <details id="template-picker" class="template-picker">
@@ -157,75 +168,93 @@
               <path d="M5.5 8.75h5.5" stroke-width="2"/>
               <path d="M5.5 12h5.5M5.5 14.75h3.75" stroke-width="1.4"/>
             </svg>
-            <span>Template <strong id="template-name">Original TeX or standard PDF</strong></span>
-            <span id="template-count">RenderCV designs</span>
+            <span><span data-i18n="setup.templatePrefix">Template </span><strong id="template-name" data-i18n="setup.templateDefaultName">Original TeX or standard PDF</strong></span>
+            <span id="template-count" data-i18n="setup.templateCountDefault">RenderCV designs</span>
           </summary>
           <fieldset id="resume-templates">
-            <legend class="visually-hidden">Resume template</legend>
+            <legend class="visually-hidden" data-i18n="setup.templateLegend">Resume template</legend>
             <label class="template-default">
               <input type="radio" name="resume-template" value="original" checked>
-              <span><span id="base-template-label">Keep original template and layout for TeX</span>
-                <span class="hint" id="base-template-hint">PDFs use the standard editable layout.</span>
+              <span><span id="base-template-label" data-i18n="setup.baseTemplateLabel">Keep original template and layout for TeX</span>
+                <span class="hint" id="base-template-hint" data-i18n="setup.baseTemplateHint">PDFs use the standard editable layout.</span>
               </span>
             </label>
             <div class="template-grid" id="template-grid"></div>
           </fieldset>
         </details>
-        <p id="template-locked" class="hint" hidden>Discard the pending import to change the file or template.</p>
+        <p id="template-locked" class="hint" data-i18n="setup.templateLocked" hidden>Discard the pending import to change the file or template.</p>
         <details id="archive-settings" class="archive-disclosure">
-          <summary>Archive folder location</summary>
+          <summary data-i18n="setup.archiveSummary">Archive folder location</summary>
           <div class="archive-block">
             <div class="archive-row">
               <div class="field">
-                <label for="archive-dir">Resume archive folder</label>
+                <label for="archive-dir" data-i18n="setup.archiveDirLabel">Resume archive folder</label>
                 <input id="archive-dir" type="text" autocomplete="off" spellcheck="false" placeholder="~/Documents/resumes" aria-describedby="archive-hint archive-status">
               </div>
-              <button id="btn-browse-archive" class="secondary" type="button" disabled>Browse…</button>
-              <button id="btn-reset-archive" class="secondary" type="button" hidden>Reset</button>
+              <button id="btn-browse-archive" class="secondary" type="button" data-i18n="setup.browse" disabled>Browse…</button>
+              <button id="btn-reset-archive" class="secondary" type="button" data-i18n="setup.reset" hidden>Reset</button>
             </div>
-            <p id="archive-hint" class="hint">Local folder for imported resumes and drafts.</p>
+            <p id="archive-hint" class="hint" data-i18n="setup.archiveHint">Local folder for imported resumes and drafts.</p>
             <p id="archive-status" class="hint" role="status"></p>
           </div>
         </details>
         <p id="sharing-notice" class="notice" hidden></p>
-        <p class="hint">Contacts stay local and masked. Your original file is never modified.</p>
-        <button id="import" type="button" disabled>Import my resume</button>
+        <p class="hint" data-i18n="setup.privacyHint">Contacts stay local and masked. Your original file is never modified.</p>
+        <button id="import" type="button" data-i18n="setup.importButton" disabled>Import my resume</button>
         <p id="progress" class="progress" role="status" aria-live="polite"></p>
         <p id="error" class="error" role="alert" hidden></p>
         <div id="success" class="success" hidden aria-labelledby="success-title">
-          <h3 id="success-title">Review your import</h3>
+          <h3 id="success-title" data-i18n="setup.reviewImportTitle">Review your import</h3>
           <p id="success-detail"></p>
           <p id="import-capabilities" class="hint" hidden></p>
-          <p><a id="review-pdf" target="_blank" rel="noopener noreferrer">Review imported PDF</a></p>
+          <p><a id="review-pdf" target="_blank" rel="noopener noreferrer" data-i18n="setup.reviewImportedPdf">Review imported PDF</a></p>
           <div id="original-pdf" hidden>
-            <p class="hint">Your original PDF keeps the exact uploaded layout. Tailoring uses the editable conversion above.</p>
+            <p class="hint" data-i18n="setup.originalPdfHint">Your original PDF keeps the exact uploaded layout. Tailoring uses the editable conversion above.</p>
             <p class="original-pdf-links">
-              <a id="view-original-pdf" target="_blank" rel="noopener noreferrer">View original PDF</a>
-              <a id="save-original-pdf" download="original.pdf">Save original PDF</a>
+              <a id="view-original-pdf" target="_blank" rel="noopener noreferrer" data-i18n="setup.viewOriginalPdf">View original PDF</a>
+              <a id="save-original-pdf" download="original.pdf" data-i18n="setup.saveOriginalPdf">Save original PDF</a>
             </p>
           </div>
-          <button type="button" id="activate-import">Use this resume</button>
-          <button type="button" id="discard-import" class="secondary">Discard import</button>
-          <p id="resume-folder-hint" class="hint" hidden>Your editable <code>resume.tex</code> and tailoring rules are saved in:</p>
+          <button type="button" id="activate-import" data-i18n="setup.useThisResume">Use this resume</button>
+          <button type="button" id="discard-import" class="secondary" data-i18n="setup.discardImport">Discard import</button>
+          <p id="resume-folder-hint" class="hint" hidden><span data-i18n="setup.resumeFolderHintBefore">Your editable </span><code>resume.tex</code><span data-i18n="setup.resumeFolderHintAfter"> and tailoring rules are saved in:</span></p>
           <p><code id="resume-folder" class="folder-path"></code></p>
-          <button type="button" id="done" class="secondary" hidden>Close tab</button>
+          <button type="button" id="done" class="secondary" data-i18n="setup.closeTab" hidden>Close tab</button>
         </div>
       </section>
 
       <section id="preferences-section" tabindex="-1" aria-labelledby="preferences-title">
         <div class="section-heading">
           <span class="step">4</span>
-          <h2 id="preferences-title">Resume preferences</h2>
+          <h2 id="preferences-title" data-i18n="setup.preferencesTitle">Resume preferences</h2>
+        </div>
+        <div class="language-setting-row">
+          <div class="language-setting-info">
+            <div class="language-label-wrap">
+              <svg class="lang-icon" aria-hidden="true" viewBox="0 0 28 20" width="24" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6.8 2.2v2.1M2.6 4.8h8.4M9.4 4.8C8.6 8.1 6.6 10.1 3.1 11.4M4.6 5.4c1 2.5 2.8 4.4 5.5 5.6"/>
+                <path d="M16.2 3.2L11.2 16.8"/>
+                <path d="M19.6 10.4h-3.8v7h3.8M15.8 13.9h3.1"/>
+                <path d="M21.8 17.4v-7l4.2 7v-7"/>
+              </svg>
+              <span class="language-setting-label" data-i18n="common.language">Language</span>
+            </div>
+            <p class="hint" data-i18n="setup.languageHint">Choose the display language for Paint It Black.</p>
+          </div>
+          <div class="lang-segmented" role="group" aria-label="Switch interface language" data-i18n-aria-label="common.languageSwitchAria">
+            <button type="button" id="btn-pref-lang-en" class="lang-segment-btn" data-lang="en" aria-pressed="true" lang="en">English</button>
+            <button type="button" id="btn-pref-lang-zh" class="lang-segment-btn" data-lang="zh-CN" aria-pressed="false" lang="zh-CN">简体中文</button>
+          </div>
         </div>
         <div class="check-field">
           <input type="checkbox" id="auto-save-as" name="autoSaveAs">
-          <label for="auto-save-as">Open Save As when a new PDF is generated</label>
+          <label for="auto-save-as" data-i18n="setup.autoSaveAsLabel">Open Save As when a new PDF is generated</label>
         </div>
         <div class="check-field">
           <input type="checkbox" id="setting-fast-mode" name="fastMode" aria-describedby="fast-mode-hint">
           <div>
-            <label for="setting-fast-mode">Fast mode</label>
-            <p class="hint" id="fast-mode-hint">Use one writing polish pass instead of two.</p>
+            <label for="setting-fast-mode" data-i18n="setup.fastModeLabel">Fast mode</label>
+            <p class="hint" id="fast-mode-hint" data-i18n="setup.fastModeHint">Use one writing polish pass instead of two.</p>
           </div>
         </div>
       </section>
@@ -233,22 +262,24 @@
       <section id="browser-section" tabindex="-1" aria-labelledby="browser-title">
         <div class="section-heading">
           <span class="step">5</span>
-          <h2 id="browser-title">Browser capture</h2>
+          <h2 id="browser-title" data-i18n="setup.browserTitle">Browser capture</h2>
         </div>
-        <p class="hint" id="ats-permission-status" role="status">Off by default. Use the toolbar button, highlighted text, or paste.</p>
+        <p class="hint" id="ats-permission-status" role="status" data-i18n="jobPerm.boardsOff">Off by default. Use the toolbar button, highlighted text, or paste.</p>
         <button type="button" id="btn-ats-permission" class="secondary"
           title="Greenhouse, Lever, Ashby, Workday, and LinkedIn job boards"
+          data-i18n-title="sp.jobBoardsTitle"
+          data-i18n="jobPerm.allowBoards"
           aria-describedby="ats-permission-status" disabled>Allow job boards</button>
       </section>
 
       <footer class="save-bar">
         <p class="save-status" id="save-status" role="status"></p>
-        <button type="submit" id="save-settings" disabled>Save settings</button>
+        <button type="submit" id="save-settings" data-i18n="setup.saveSettings" disabled>Save settings</button>
       </footer>
     </form>
     </div>
 
-    <p class="footer">Resume files stay on your computer. AI requests use only the backend you select.</p>
+    <p class="footer" data-i18n="setup.footerNote">Resume files stay on your computer. AI requests use only the backend you select.</p>
   </main>
   <script type="module" src="setup.js"></script>
 </body>
