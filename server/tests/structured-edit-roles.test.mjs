@@ -31,6 +31,29 @@ function conversation(...messages) {
   return { apply, prepared, forRole };
 }
 
+test('a conflicting list does not reject independent edits in another role', () => {
+  const source = tex.replace('Reported supplier performance.', 'Reported supplier performance.\n\\item Tracked deliveries.');
+  const privacy = createResumePrivacy(source);
+  const prepared = prepareStructuredEdit({ tex: source, masterTex: source, revisionId: 1, userTurns: [], privacy });
+  const { targets, revision } = prepared.document;
+  const list = targets.find(t => t.bulletIds);
+  const other = targets.find(t => t.operation === 'rewrite_bullet' && t.roleId !== list.roleId);
+  const operations = [
+    { operation: 'delete_bullet', targetId: list.bulletIds[0], text: '' },
+    { operation: 'rewrite_bullet', targetId: other.id, text: 'Reviewed supplier contracts.' },
+    { operation: 'reorder_bullets', targetId: list.id, text: [...list.bulletIds].reverse().join(',') },
+  ];
+  for (const confirmed of [false, true]) {
+    const plan = resolveStructuredEdit({ tex: source, revisionId: 1, prepared, privacy, confirmed,
+      payload: { baseRevision: revision, operations } });
+    assert.deepEqual(plan.outcomes.map(o => o.status), ['rejected', confirmed ? 'applied' : 'needs_confirm', 'rejected']);
+    assert.deepEqual(plan.outcomes.map(o => o.operationId), [undefined, 'op-1', undefined]);
+    const result = confirmed ? plan : plan.pending;
+    assert.deepEqual(result.approved.map(item => item.target.id), [other.id]);
+    assert.equal(result.latex, source.replace('vendor contracts', 'supplier contracts'));
+  }
+});
+
 test('user turns scope role metadata accurately for follow-ups, employer switches, and placement answers', () => {
   const switched = conversation('What did I do at Juniper Lab?',
     'I left Juniper Lab and joined Cedar Labs. At Cedar Labs I designed reporting dashboards. Add those dashboards.');

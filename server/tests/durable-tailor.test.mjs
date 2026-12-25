@@ -28,6 +28,8 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
   const pdf = await fs.readFile(SAMPLE_PDF);
   await fs.copyFile(SAMPLE_TEX, path.join(root, 'resume.tex'));
   const registry = new AgentRegistry();
+  const rewritten = 'Built a **TypeScript** and **React** interface to filter by status, submit service tickets, ' +
+    'and show validation errors next to relevant form fields.';
   let providerCalls = 0;
   registry.register({ id: 'api', label: 'Fixture', async runUnifiedTurn({ prompt, schema }) {
     providerCalls += 1;
@@ -51,6 +53,7 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
     const protectedBullet = targets.find(({ text }) => text.startsWith('Wrote SQL queries'));
     return { data: { companyName: 'Paper Hill', jobTitle: 'Librarian', baseRevision: revision, operations: [
       { operation: 'reorder_bullets', targetId: list.id, text: [...list.bulletIds].reverse().join(',') },
+      { operation: 'rewrite_bullet', targetId: list.bulletIds[0], text: rewritten, facts: [] },
       { operation: 'rewrite_bullet', targetId: other.id, text: 'Managed Kubernetes across 400 systems.', facts: [] },
       { operation: 'delete_bullet', targetId: lowRelevance.id, text: '' },
       { operation: 'delete_bullet', targetId: protectedBullet.id, text: '' },
@@ -88,7 +91,12 @@ test('durable generation, reconnection, staging, restart and idempotent apply', 
   const savedTex = await fs.readFile(original.texPath, 'utf8');
   const projectBullets = (tex) => describeStructuredEditDocument(tex).targets.filter(({ role, operation }) =>
     role?.organization === 'Service Ticket Board' && operation === 'rewrite_bullet').map(({ text }) => text);
-  assert.deepEqual(projectBullets(savedTex), projectBullets(await fs.readFile(SAMPLE_TEX, 'utf8')).reverse());
+  assert.deepEqual(original.editOutcomes.map(({ operation, status }) => [operation, status]), [
+    ['reorder_bullets', 'applied'], ['rewrite_bullet', 'applied'], ['delete_bullet', 'applied'],
+  ]);
+  const expected = projectBullets(await fs.readFile(SAMPLE_TEX, 'utf8'));
+  expected[0] = rewritten.replaceAll('**', '');
+  assert.deepEqual(projectBullets(savedTex), expected.reverse());
   assert.doesNotMatch(savedTex, /Managed Kubernetes across 400 systems/);
   assert.doesNotMatch(savedTex, /Uses station checklists/);
   assert.match(savedTex, /Wrote \\textbf\{SQL\} queries/);

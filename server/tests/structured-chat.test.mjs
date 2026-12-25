@@ -620,6 +620,59 @@ test('inline preview-confirm edit, discard-confirm, and repreviewOnLatest work w
   assert.ok(latestTex.includes('Provisioned Kubernetes resources with Terraform.'));
 });
 
+test('a rewrite and reorder of the same list can be confirmed together or in either sequence', async (t) => {
+  for (const first of ['both', 'rewrite_bullet', 'reorder_bullets']) {
+    const { service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
+    const sessionKey = 'fixture-reorder-' + first;
+    state.answer = ({ revision, targets }) => {
+      const list = targets.find(t => t.bulletIds?.length === 3);
+      const [a, b, c] = list.bulletIds;
+      return {
+        intent: 'edit', baseRevision: revision,
+        operations: [
+          { operation: 'reorder_bullets', targetId: list.id, text: [b, c, a].join(', ') },
+          { operation: 'rewrite_bullet', targetId: a, text: 'Documented **deployment** steps.' },
+        ],
+      };
+    };
+    let preview = await service.runChatTurn({
+      ...POSTING, editProtocol: 1, sessionKey, folderSlug: initial.folderSlug, baseVersion: 1,
+      messageId: 'fixture-reorder-01', message: 'Polish the deployment bullet and move it last.',
+    });
+    assert.equal(preview.intent, 'confirm');
+    assert.match(preview.editOutcomes[0].text, /3\. Documented \*\*deployment\*\* steps\./);
+    const calls = state.calls;
+    const selected = preview.editOutcomes.find(item => item.operation === first);
+    if (first === 'rewrite_bullet') {
+      preview = await service.previewStructuredEdit({
+        sessionKey, token: preview.confirmToken, selectedOperationIds: [selected.operationId],
+      });
+      assert.doesNotMatch(preview.editOutcomes[0].text, /target-/);
+    }
+    let applied = await service.confirmStructuredEdit({
+      sessionKey, token: preview.confirmToken,
+      ...(first !== 'both' && { selectedOperationIds: [selected.operationId] }),
+    });
+    if (first !== 'both') {
+      const partial = await fs.readFile(applied.result.texPath, 'utf8');
+      assert.equal(partial.includes('deployment procedures.'), first === 'reorder_bullets');
+      assert.equal(partial.indexOf('Documented') < partial.indexOf('Reviewed'), first === 'rewrite_bullet');
+      if (first === 'reorder_bullets') assert.match(applied.result.editOutcomes[0].text, /3\. Documented deployment procedures\./);
+      assert.ok(applied.remainingConfirmToken);
+      applied = await service.confirmStructuredEdit({ sessionKey, token: applied.remainingConfirmToken });
+    }
+    const tex = await fs.readFile(applied.result.texPath, 'utf8');
+    assert.ok(tex.includes(String.raw`\item Reviewed Linux service logs.
+\item Maintained Linux build runners.
+\item Documented \textbf{deployment} steps.`));
+    assert.deepEqual(applied.result.editOutcomes.map(o => o.status), ['applied', 'applied']);
+    if (first === 'reorder_bullets') assert.ok(applied.result.editOutcomes[1].saveExperience);
+    const pdf = await extractResumePdfText(await fs.readFile(applied.result.pdfPath));
+    assert.match(pdf, /Reviewed Linux service logs\..*Maintained Linux build runners\..*Documented deployment steps\./s);
+    assert.equal(state.calls, calls);
+  }
+});
+
 test('partial multi-item apply saves selected item, preserves remaining items, and applies remainder via follow-up token', async (t) => {
   const { server, service, initial, state } = await fixture(t, { master: INFRASTRUCTURE_MASTER });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

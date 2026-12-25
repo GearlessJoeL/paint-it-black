@@ -183,6 +183,31 @@ Library Studies diploma.
   }
 });
 
+test('a reorder carries rewrites with the original bullets regardless of operation order', () => {
+  const summary = items => [
+    '\\begin{document}', '\\section{Summary of Qualifications}', '\\begin{itemize}',
+    ...items.map(text => '  \\item{' + text + '}'),
+    '\\end{itemize}', '\\end{document}',
+  ].join('\r\n');
+  const untouched = 'Trained \\textbf{staff}.';
+  const tex = summary(['Filed reports.', untouched, 'Filed reports.']);
+  const list = describeStructuredEditDocument(tex).targets.find(t => t.bulletIds);
+  const [a, b, c] = list.bulletIds;
+  const reorder = { operation: 'reorder_bullets', targetId: list.id, text: [b, a, c].join(', ') };
+  const moved = { operation: 'rewrite_bullet', targetId: a, text: 'Filed **80%** of reports.' };
+  const stationary = { operation: 'rewrite_bullet', targetId: c, text: 'Filed reports & records.' };
+  const expected = summary([untouched, 'Filed \\textbf{80\\%} of reports.', 'Filed reports \\& records.']);
+  for (const operations of [[reorder, moved, stationary], [stationary, moved, reorder]]) {
+    const result = applyStructuredEdits(tex, { operations });
+    assert.equal(result.latex, expected);
+    assert.deepEqual(result.applied.map(t => t.targetId), operations.map(t => t.targetId));
+  }
+  const apply = (...operations) => applyStructuredEdits(tex, { operations });
+  assert.throws(() => apply(moved, reorder, moved), /only be used once/);
+  assert.throws(() => apply(moved, { ...reorder, text: [b, b, c].join(',') }), /exactly once/);
+  assert.throws(() => apply(reorder, { operation: 'delete_bullet', targetId: b }), /overlap/);
+});
+
 test('supports inline **bold** formatting, delete_bullet, reorder_bullets, and rewrite_skills', () => {
   const richResume = RESUME.replace(
     '    \\resumeItem{Cataloged damaged records.}',

@@ -457,11 +457,17 @@ function newSkillTerms(operation, previousText) {
   return additions;
 }
 
+export function parseBulletOrder(text) {
+  return String(text || '').split(/[\s,;|]+/).filter(Boolean);
+}
+
 export function applyStructuredEdits(tex, { revisionId, operations } = {}) {
   const { source, targets, overviewPrivacy } = analyzeDocument(tex, revisionId);
   if (!Array.isArray(operations)) throw new Error('Resume edits must be an array.');
   const applied = [];
   const edits = [];
+  const rewrites = new Map();
+  const reorders = [];
   const seen = new Set();
   const deletionsByList = new Map();
   for (const operation of operations) {
@@ -508,9 +514,7 @@ export function applyStructuredEdits(tex, { revisionId, operations } = {}) {
       if (!Array.isArray(edit.listItems) || edit.listItems.length < 2) {
         throw new Error('This list needs at least two bullets to reorder.');
       }
-      const rawOrder = Array.isArray(operation.order)
-        ? operation.order
-        : String(operation.text || '').split(/[\s,;|]+/).map((s) => s.trim()).filter(Boolean);
+      const rawOrder = Array.isArray(operation.order) ? operation.order : parseBulletOrder(operation.text);
       const currentIds = edit.listItems.map(({ targetId }) => targetId);
       if (rawOrder.length !== currentIds.length || new Set(rawOrder).size !== currentIds.length ||
           rawOrder.some((id) => !currentIds.includes(id))) {
@@ -520,16 +524,7 @@ export function applyStructuredEdits(tex, { revisionId, operations } = {}) {
         throw new Error('The bullet order is unchanged.');
       }
       const byId = new Map(edit.listItems.map((item) => [item.targetId, item]));
-      for (let i = 0; i < edit.listItems.length; i += 1) {
-        const slotItem = edit.listItems[i];
-        const desiredItem = byId.get(rawOrder[i]);
-        edits.push({
-          start: slotItem.start,
-          end: slotItem.end,
-          replacement: source.slice(desiredItem.start, desiredItem.end),
-        });
-      }
-      text = rawOrder.map((id, idx) => `${idx + 1}. ${byId.get(id).text}`).join(' | ');
+      reorders.push({ slots: edit.listItems, order: rawOrder.map(id => byId.get(id)), index: applied.length });
     } else {
       text = checkedText(operation.text);
       if (intro && hasIdentifyingText(text, overviewPrivacy)) throw new Error('Use summary text without contact details.');
@@ -537,13 +532,32 @@ export function applyStructuredEdits(tex, { revisionId, operations } = {}) {
       if (opName === 'rewrite_bullet' && renderedInline === source.slice(start, end)) {
         throw new Error('The rewritten bullet is unchanged.');
       }
-      edits.push({ start, end, replacement: prefix + renderedInline + suffix });
+      const replacement = prefix + renderedInline + suffix;
+      if (opName === 'rewrite_bullet') rewrites.set(descriptor.id, { start, end, replacement, text });
+      else edits.push({ start, end, replacement });
     }
     applied.push({
       operation: opName, textKind: descriptor.textKind, targetId: descriptor.id,
       section: descriptor.section, roleId: descriptor.roleId, before, text,
     });
   }
+
+  // Resolve moves only after all rewrites are known. Each item carries its own
+  // TeX wrapper and edited body to its destination, including unmoved items.
+  for (const { slots, order, index } of reorders) {
+    const labels = [];
+    for (const [i, item] of order.entries()) {
+      const rewrite = rewrites.get(item.targetId);
+      const replacement = rewrite
+        ? source.slice(item.start, rewrite.start) + rewrite.replacement + source.slice(rewrite.end, item.end)
+        : source.slice(item.start, item.end);
+      rewrites.delete(item.targetId);
+      edits.push({ start: slots[i].start, end: slots[i].end, replacement });
+      labels.push(`${i + 1}. ${rewrite?.text ?? item.text}`);
+    }
+    applied[index].text = labels.join(' | ');
+  }
+  edits.push(...rewrites.values());
 
   let latex = source;
   let boundary = source.length;
