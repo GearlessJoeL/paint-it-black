@@ -1,12 +1,15 @@
-export function createApiModelPicker({ select, input, manual, back, defaultLabel = 'Provider default' }) {
+import { onLanguageChange, t } from './shared/i18n.js';
+
+export function createApiModelPicker({ select, input, manual, back, defaultLabel }) {
   const label = select.labels[0];
-  const custom = new Option('Enter model ID…', '__paint_it_black_custom_model__');
+  const custom = new Option(t('modelPicker.enterModelId'), '__paint_it_black_custom_model__');
   let models = [];
   let selectedValue = '';
-  let emptyLabel = defaultLabel;
+  let emptyLabel = defaultLabel || '';
 
   function renderOptions() {
-    const options = [new Option(emptyLabel, '')];
+    custom.textContent = t('modelPicker.enterModelId');
+    const options = [new Option(emptyLabel || t('modelPicker.providerDefault'), '')];
     const modelIds = new Set();
     for (const { id, label: name } of models) {
       if (!id || modelIds.has(id)) continue;
@@ -50,14 +53,18 @@ export function createApiModelPicker({ select, input, manual, back, defaultLabel
     notifyChange();
   });
 
+  onLanguageChange(() => {
+    renderOptions();
+  });
+
   renderOptions();
   return {
     get value() {
       return manual.hidden ? selectedValue : input.value.trim();
     },
-    setModels(choices, placeholder = defaultLabel) {
+    setModels(choices, placeholder) {
       models = choices;
-      emptyLabel = placeholder;
+      emptyLabel = placeholder ?? defaultLabel ?? '';
       renderOptions();
     },
     setValue(value) {

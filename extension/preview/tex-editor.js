@@ -2,14 +2,15 @@ import { normalizeServerUrl } from '../settings-store.js';
 import { companionFetch } from '../companion-client.js';
 import { RESUME_TEMPLATES, applyResumeTemplate, resumeTemplateId } from '../shared/resume-templates.js';
 import { getTexSuggestions, highlightTexLines, lintTexSource } from './tex-intelligence.js';
+import { onLanguageChange, t, translateTemplateDescription } from '../shared/i18n.js';
 
-const EXPERIENCE_MESSAGES = {
-  applied: 'Saved experience is included in this preview.',
-  target_changed: 'The placement changed, so the saved experience was omitted.',
-  unavailable: 'The saved experience is unavailable.',
-  overflow: 'The saved experience was omitted to avoid layout overflow.',
-  compile_failed: 'The saved experience was omitted after a compilation error.',
-  disabled: 'Saved experience is excluded from this preview.',
+const EXPERIENCE_MESSAGE_KEYS = {
+  applied: 'tex.expApplied',
+  target_changed: 'tex.expTargetChanged',
+  unavailable: 'tex.expUnavailable',
+  overflow: 'tex.expOverflow',
+  compile_failed: 'tex.expCompileFailed',
+  disabled: 'tex.expDisabled',
 };
 
 export function viewerDocumentKey(session) {
@@ -58,7 +59,7 @@ async function request(url, body, signal) {
   signal.throwIfAborted();
   if (!response.ok || !data) {
     const message = response.status < 500 && typeof data?.error === 'string' ? data.error : '';
-    throw Object.assign(new Error(message || 'The companion could not complete the TeX request.'), {
+    throw Object.assign(new Error(message || t('tex.requestFailed')), {
       status: response.status, code: data?.code, diagnostics: data?.diagnostics,
     });
   }
@@ -87,17 +88,20 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   const templatePopover = byId('template-picker-popover');
   const templateGrid = byId('template-picker-grid');
   const templateCards = [];
+  const templateOptions = [];
   const originalCard = templatePopover?.querySelector?.('[data-template-id="original"]');
   if (originalCard) templateCards.push({ id: 'original', el: originalCard });
   for (const { id, name, description } of RESUME_TEMPLATES) {
+    const localizedDesc = translateTemplateDescription(id, description);
     const option = new Option(name, id);
-    option.title = description;
+    option.title = localizedDesc;
     styles.append(option);
+    templateOptions.push({ id, description, option });
     if (templateGrid) {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'template-option';
-      card.title = description;
+      card.title = localizedDesc;
       card.setAttribute('data-template-id', id);
       card.setAttribute('aria-pressed', 'false');
       const img = document.createElement('img');
@@ -107,7 +111,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       caption.textContent = name;
       card.append(img, caption);
       templateGrid.append(card);
-      templateCards.push({ id, el: card });
+      templateCards.push({ id, description, el: card });
     }
   }
   const row = byId('tex-input-row');
@@ -175,7 +179,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     else buffers.delete(key);
     const name = storageKey(key);
     writing = writing.then(() => buffer ? chrome.storage.session.set({ [name]: buffer }) : chrome.storage.session.remove(name))
-      .catch(() => announce('Could not store unsaved TeX for later. Keep this viewer open to retain your edits.'));
+      .catch(() => announce(t('tex.storeUnsavedError')));
     return writing;
   }
 
@@ -189,7 +193,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       if (typeof value?.latex === 'string' && typeof value.fingerprint === 'string' &&
           Number.isSafeInteger(value.version)) buffers.set(key, value);
     } catch {
-      announce('Could not load unsaved TeX for this resume.');
+      announce(t('tex.loadUnsavedError'));
     }
   }
 
@@ -267,7 +271,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       if (Number.isSafeInteger(diagnostic.line) && diagnostic.line > 0) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = `Line ${diagnostic.line} · ${diagnostic.message}`;
+        button.textContent = t('tex.lineDiagnostic', { line: diagnostic.line, message: diagnostic.message });
         button.addEventListener('click', () => {
           const lines = input.value.split('\n');
           const index = Math.min(diagnostic.line, lines.length) - 1;
@@ -505,10 +509,10 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       refreshLintAndHighlight();
     }
     const versionLabel = dirty && isStale() ? dirty.version : context?.version;
-    version.textContent = versionLabel ? `v${versionLabel}${editable ? dirty ? ' · Unsaved' : '' : ' · Read only'}` : '';
+    version.textContent = versionLabel ? `v${versionLabel}${editable ? dirty ? t('tex.unsavedTag') : '' : t('tex.readOnlyTag')}` : '';
     version.hidden = !version.textContent;
     copy.disabled = row.hidden;
-    const copyLabel = dirty && isStale() ? 'Copy edits' : 'Copy TeX';
+    const copyLabel = dirty && isStale() ? t('preview.copyEdits') : t('preview.copyTex');
     copy.title = copyLabel;
     copy.setAttribute('aria-label', copyLabel);
     experience.hidden = !source?.hasExperience || !editable;
@@ -523,22 +527,22 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     templateField.hidden = row.hidden;
     template.disabled = blocked || Boolean(renderRequest);
     template.value = currentTemplateId;
-    template.title = currentTemplate?.description ||
-      'Use the original LaTeX formatting with your current edits.';
+    template.title = currentTemplate
+      ? translateTemplateDescription(currentTemplate.id, currentTemplate.description)
+      : t('tex.originalFormattingTitle');
     if (templateButton) {
       templateButton.hidden = !canShowTemplate;
       if (template.disabled) templateButton.setAttribute('aria-disabled', 'true');
       else templateButton.removeAttribute('aria-disabled');
       templateButton.toggleAttribute('data-styled', Boolean(currentTemplate));
-      templateButton.title = currentTemplate
-        ? `Resume template: ${currentTemplate.name}`
-        : 'Switch resume template';
-      templateButton.setAttribute('aria-label', currentTemplate
-        ? `Resume template: ${currentTemplate.name}`
-        : 'Switch resume template');
+      const buttonLabel = currentTemplate
+        ? t('preview.resumeTemplateNamed', { name: currentTemplate.name })
+        : t('preview.switchTemplate');
+      templateButton.title = buttonLabel;
+      templateButton.setAttribute('aria-label', buttonLabel);
     }
     if (templateLabel) {
-      templateLabel.textContent = renderRequest ? 'Rendering…' : (currentTemplate?.name || 'Templates');
+      templateLabel.textContent = renderRequest ? t('tex.rendering') : (currentTemplate?.name || t('preview.templates'));
     }
     for (const entry of templateCards) {
       entry.el.disabled = template.disabled;
@@ -568,7 +572,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   async function load({ focus = false } = {}) {
     if (!context) return;
     if (!context.hasTex) {
-      if (open) setStatus('TeX source is unavailable for this revision.');
+      if (open) setStatus(t('tex.sourceUnavailable'));
       return;
     }
     sourceRequest?.abort();
@@ -579,7 +583,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     conflict = false;
     source = null;
     paint();
-    setStatus('Loading TeX…');
+    setStatus(t('tex.loadingTex'));
     setDiagnostics();
     try {
       await hydrate(original.bufferKey);
@@ -588,19 +592,19 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       if (sourceRequest !== controller) return;
       if (typeof result.latex !== 'string' || !Number.isSafeInteger(result.version) ||
           (result.editable && typeof result.fingerprint !== 'string')) {
-        throw new Error('The companion returned invalid TeX source.');
+        throw new Error(t('tex.invalidSource'));
       }
       if (result.version !== original.version) {
         conflict = true;
       } else {
         source = { ...result, latex: result.latex.replace(/\r\n?/g, '\n') };
       }
-      if (isStale()) setStatus('The active source changed. Copy your edits or reload the current source.', true);
-      else setStatus(source.editable ? activeBuffer() ? 'Unsaved TeX changes.' : '' : source.reason || 'This source is read-only.');
+      if (isStale()) setStatus(t('tex.sourceChangedStale'), true);
+      else setStatus(source.editable ? activeBuffer() ? t('tex.unsavedChanges') : '' : source.reason || t('tex.readOnlySource'));
     } catch (error) {
       if (controller.signal.aborted) return;
       conflict = error.code === 'RESUME_VERSION_CONFLICT';
-      const message = error.status === 404 ? 'Could not open TeX. Reload the resume or update the companion.' : error.message;
+      const message = error.status === 404 ? t('tex.openTexError') : error.message;
       setStatus(message, true);
     } finally {
       if (sourceRequest === controller) {
@@ -660,7 +664,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     renderRequest = null;
     void store(context.bufferKey, buffer);
     compilerDiagnostics = [];
-    setStatus(dirty ? 'Unsaved TeX changes.' : '');
+    setStatus(dirty ? t('tex.unsavedChanges') : '');
     paint({ deferLint: true });
     scheduleLint();
     onViewChange({ redraw: false });
@@ -689,7 +693,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     const staged = original.session.result.candidate;
     const replacing = candidate?.candidate?.id || staged?.id;
     if (staged && replacing === staged.id && candidate?.candidate?.id !== staged.id &&
-        !window.confirm('Replace the pending preview with this TeX render?')) {
+        !window.confirm(t('tex.confirmReplacePending'))) {
       paint();
       return;
     }
@@ -699,7 +703,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
         if (original.active && !activeBuffer() && candidate) {
           // Going back to the saved layout without edits needs no new revision.
           await (onDiscard || discardCandidate)();
-          if (!candidate && context?.selector === original.selector) setStatus('Using the saved layout.');
+          if (!candidate && context?.selector === original.selector) setStatus(t('tex.usingSavedLayout'));
           return;
         }
       } catch (error) {
@@ -713,7 +717,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]);
     renderRequest?.abort();
     renderRequest = controller;
-    setStatus('Rendering PDF…');
+    setStatus(t('tex.renderingPdf'));
     setDiagnostics();
     paint();
     onViewChange({ redraw: false });
@@ -722,19 +726,20 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
         ...buffer, editorId, replacesId: replacing, pageTarget: original.session.result.pageTarget ?? 1,
       }, signal);
       if (renderRequest !== controller || context?.selector !== original.selector || !sameInput(buffer, renderInput())) return;
-      if (typeof result.pdfBase64 !== 'string' || !result.pdfBase64) throw new Error('The companion did not return a PDF.');
+      if (typeof result.pdfBase64 !== 'string' || !result.pdfBase64) throw new Error(t('tex.noPdfReturned'));
       setCandidate({ url: pdfObjectUrl(result.pdfBase64), renderId: result.renderId, pageCount: result.pageCount,
         candidate: result.candidate, pageTarget: result.pageTarget, templateId,
-        templateName: RESUME_TEMPLATES.find(({ id }) => id === templateId)?.name || (templateId === 'original' ? 'Original layout' : ''),
+        templateName: RESUME_TEMPLATES.find(({ id }) => id === templateId)?.name || (templateId === 'original' ? t('preview.originalLayout') : ''),
         canSave: result.canSave === true && typeof result.renderId === 'string', buffer });
       setDiagnostics(result.diagnostics);
-      const layoutWarning = result.aiTargetsLost ? 'This layout has fewer sections available for AI editing.' : '';
-      setStatus([candidate.canSave ? 'PDF ready to review.' : 'PDF is available for review only.',
-        EXPERIENCE_MESSAGES[result.experienceStatus], layoutWarning].filter(Boolean).join(' '));
+      const layoutWarning = result.aiTargetsLost ? t('tex.aiTargetsLost') : '';
+      const expKey = EXPERIENCE_MESSAGE_KEYS[result.experienceStatus];
+      setStatus([candidate.canSave ? t('tex.pdfReadyReview') : t('tex.pdfReviewOnly'),
+        expKey ? t(expKey) : '', layoutWarning].filter(Boolean).join(' '));
     } catch (error) {
       if (controller.signal.aborted) return;
       conflict = error.code === 'RESUME_VERSION_CONFLICT';
-      setStatus(conflict ? 'The active source changed. Copy your edits or reload the current source.' : error.message, true);
+      setStatus(conflict ? t('tex.sourceChangedStale') : error.message, true);
       setDiagnostics(error.diagnostics);
       onViewChange({ redraw: false });
     } finally {
@@ -751,7 +756,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
     const original = context;
     const selected = candidate;
     saving = true;
-    setStatus('Saving new revision…');
+    setStatus(t('tex.savingRevision'));
     paint();
     onViewChange({ redraw: false });
     try {
@@ -764,15 +769,15 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
         : { draft: await request(`${original.endpoint}/save`, { renderId: selected.renderId, editorId, pageTarget }, signal) };
       const result = committed.draft;
       if (result.resumeId !== original.session.result.resumeId || !Number.isSafeInteger(result.activeVersion)) {
-        throw new Error('The companion did not return the saved revision.');
+        throw new Error(t('tex.noSavedRevision'));
       }
       if (sameInput(buffers.get(original.bufferKey), selected.buffer)) await store(original.bufferKey, null);
       if (candidate === selected) setCandidate(null);
-      if (context?.key === original.key) setStatus(`Saved revision v${result.activeVersion}.`);
+      if (context?.key === original.key) setStatus(t('preview.savedRevision', { version: result.activeVersion }));
       try {
         await onCommit(original.session, result);
       } catch {
-        announce(`Saved revision v${result.activeVersion}. Reopen the resume to refresh the viewer.`);
+        announce(t('tex.savedReopenViewer', { version: result.activeVersion }));
       }
       return committed;
     } catch (error) {
@@ -780,8 +785,8 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       conflict = error.code === 'RESUME_VERSION_CONFLICT';
       const expired = error.status === 410 || error.code === 'RENDER_EXPIRED' || error.code === 'RENDER_STALE';
       if (conflict || expired) selected.canSave = false;
-      setStatus(conflict ? 'The active source changed. Copy your edits or reload the current source.' :
-        expired ? 'This preview can no longer be saved. Render PDF again.' : error.message, true);
+      setStatus(conflict ? t('tex.sourceChangedStale') :
+        expired ? t('tex.previewExpiredRenderAgain') : error.message, true);
       setDiagnostics(error.diagnostics);
       onViewChange({ redraw: false });
     } finally {
@@ -818,7 +823,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   async function reloadSource() {
     if (reload.disabled || !context) return;
     const original = context;
-    if (activeBuffer() && !window.confirm('Discard your unsaved TeX edits and reload the current source?')) return;
+    if (activeBuffer() && !window.confirm(t('tex.confirmReloadDiscard'))) return;
     reloading = true;
     paint();
     try {
@@ -909,6 +914,7 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
       suggestState.activeIndex = (suggestState.activeIndex - 1 + suggestState.items.length) % suggestState.items.length;
       renderSuggestOptions();
     } else if ((event.key === 'Tab' || event.key === 'Enter') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       applySuggestion(suggestState.activeIndex);
@@ -946,10 +952,19 @@ export function createTexEditor({ onViewChange, onLayoutChange, onCommit, onRefr
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(input.value);
-      announce('Copied TeX.');
+      announce(t('tex.copiedTex'));
     } catch {
-      announce('Could not copy TeX. Select and copy the source manually.');
+      announce(t('tex.copyTexFailed'));
     }
+  });
+  onLanguageChange(() => {
+    for (const entry of templateOptions) {
+      entry.option.title = translateTemplateDescription(entry.id, entry.description);
+    }
+    for (const entry of templateCards) {
+      if (entry.description) entry.el.title = translateTemplateDescription(entry.id, entry.description);
+    }
+    if (context) paint();
   });
   reload.addEventListener('click', reloadSource);
   template.addEventListener('change', () => renderBuffer(template.value));

@@ -10,6 +10,7 @@ import * as sessions from '../../extension/sidepanel/job-session-store.js';
 import * as positions from '../../extension/sidepanel/resume-positions.js';
 import { masterContext, masterLabel } from '../../extension/shared/master-change.js';
 import { reviewActivityText } from '../../extension/sidepanel/review-activity.js';
+import * as i18n from '../../extension/shared/i18n.js';
 
 // Exercise the real Generate handler, SSE parser, and review controls without starting Chrome.
 const source = await readFile(new URL('../../extension/sidepanel/sidepanel.js', import.meta.url), 'utf8');
@@ -39,7 +40,7 @@ function createPanel({ loaded, retry, ambiguous, navigate, replaced, conflict, m
     sourceUrl: job.sourceUrl, mode: 'regenerate',
     get pdfUrl() { return `/api/resumes/${resumeId}/candidate/pdf?candidateId=${this.id}`; } };
   const context = {
-    ...artifacts, ...sessions, ...identity, ...positions, DEFAULT_SETTINGS, normalizeServerUrl, inferencePolicyFor,
+    ...artifacts, ...sessions, ...identity, ...positions, ...i18n, DEFAULT_SETTINGS, normalizeServerUrl, inferencePolicyFor,
     reviewActivityText, masterLabel, readMasterContext: async (_, id) => masterContext([master, item], id),
     AbortController, AbortSignal, TextDecoder, TextEncoder, URL, crypto, Option: class {}, createApiModelPicker() {},
     document: { getElementById: element, createElement: element, querySelector: () => null }, window: { addEventListener() {} },

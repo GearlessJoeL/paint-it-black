@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   masterResume: 'auto',
   autoSaveAs: false,
   fastMode: true,
+  language: 'en',
 };
 
 export const API_PROVIDER_LABELS = {
@@ -33,8 +34,18 @@ export function sameApiDestination(left, right) {
   return endpoint(left) === endpoint(right);
 }
 
+export function normalizeLanguageSetting(language) {
+  const value = String(language || '').trim().toLowerCase();
+  return value === 'zh' || value === 'zh-cn' || value.startsWith('zh-') ? 'zh-CN' : 'en';
+}
+
 export function settingsWithDefaults(stored) {
-  const settings = { ...DEFAULT_SETTINGS, ...stored, masterResume: 'auto' };
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    masterResume: 'auto',
+    language: normalizeLanguageSetting(stored?.language ?? DEFAULT_SETTINGS.language),
+  };
   if (settings.agentId === 'api' && settings.model) {
     settings.customModel ||= settings.model;
     settings.model = '';

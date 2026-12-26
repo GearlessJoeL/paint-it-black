@@ -1,4 +1,5 @@
 import { normalizeServerUrl } from '../settings-store.js';
+import { t } from '../shared/i18n.js';
 
 export const REVIEW_ACTIVITY_KEY = 'resumeReviewActivity';
 const PENDING = 'pendingResumeReviewActivity';
@@ -7,13 +8,13 @@ const LIMIT = 40;
 export function reviewActivityText(action, { version, sourceVersion } = {}) {
   const suffix = Number.isSafeInteger(version) && version > 0 ? ` · v${version}` : '';
   switch (action) {
-    case 'apply': return 'Apply changes' + suffix;
-    case 'discard': return 'Discard preview';
-    case 'saveAs': return 'Save as PDF' + suffix;
-    case 'savePdf': return 'Save PDF' + suffix;
-    case 'saveTex': return 'Apply TeX changes' + suffix;
+    case 'apply': return t('activity.apply') + suffix;
+    case 'discard': return t('activity.discard');
+    case 'saveAs': return t('activity.saveAs') + suffix;
+    case 'savePdf': return t('activity.savePdf') + suffix;
+    case 'saveTex': return t('activity.saveTex') + suffix;
     case 'restore': return Number.isSafeInteger(sourceVersion) && sourceVersion > 0
-      ? `Restore v${sourceVersion} as latest${suffix}` : 'Restore as latest' + suffix;
+      ? t('activity.restoreFrom', { sourceVersion }) + suffix : t('activity.restore') + suffix;
     default: return '';
   }
 }

@@ -13,9 +13,9 @@
     <div class="title-block">
       <img src="../icons/icon-48.png" alt="" width="20" height="20" class="brand-icon">
       <div class="title-text">
-        <h1 id="preview-title">Resume Preview</h1>
+        <h1 id="preview-title" data-i18n="preview.title">Resume Preview</h1>
         <p class="filename-line">
-          <code id="preview-filename">Waiting for tailored PDF…</code>
+          <code id="preview-filename" data-i18n="preview.waitingPdf">Waiting for tailored PDF…</code>
           <span class="pill pill-success" id="preview-page-badge" hidden>1 page</span>
         </p>
       </div>
@@ -27,10 +27,11 @@
       role="toolbar"
       focusgroup="toolbar wrap"
       aria-label="Resume viewer controls"
+      data-i18n-aria-label="preview.toolbarAria"
       aria-controls="preview-stage"
     >
-      <div class="toolbar-group" role="group" aria-label="Document actions">
-        <button type="button" id="btn-save-as" class="tb-btn tb-btn-primary">Save PDF</button>
+      <div class="toolbar-group" role="group" aria-label="Document actions" data-i18n-aria-label="preview.docActionsAria">
+        <button type="button" id="btn-save-as" class="tb-btn tb-btn-primary" data-i18n="common.savePdf">Save PDF</button>
         <button
           type="button"
           id="btn-template-picker"
@@ -40,6 +41,7 @@
           aria-expanded="false"
           aria-describedby="tex-template-hint"
           title="Switch resume template"
+          data-i18n-title="preview.switchTemplate"
           hidden
         >
           <svg class="tb-template-icon" aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -48,30 +50,30 @@
             <path d="M5.5 8.75h5.5" stroke-width="2"/>
             <path d="M5.5 12h5.5M5.5 14.75h3.75" stroke-width="1.4"/>
           </svg>
-          <span id="template-picker-label">Templates</span>
+          <span id="template-picker-label" data-i18n="preview.templates">Templates</span>
           <svg class="tb-chevron" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>
           </svg>
         </button>
-        <button type="button" id="btn-open-job-post" class="tb-btn" hidden>Job Post</button>
+        <button type="button" id="btn-open-job-post" class="tb-btn" data-i18n="common.jobPost" hidden>Job Post</button>
       </div>
-      <div id="template-picker-popover" class="template-popover" popover="auto" aria-label="Resume templates">
+      <div id="template-picker-popover" class="template-popover" popover="auto" aria-label="Resume templates" data-i18n-aria-label="preview.templatesAria">
         <button type="button" class="template-option template-option-original" data-template-id="original" aria-pressed="true">
           <svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M5 3.5h7l3 3v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1Z"/>
             <path d="M12 3.5V7h3"/>
           </svg>
-          <span>Original layout</span>
+          <span data-i18n="preview.originalLayout">Original layout</span>
         </button>
         <div id="template-picker-grid" class="template-popover-grid"></div>
       </div>
       <div id="tex-template-field" class="visually-hidden" hidden>
-        <select id="tex-template" aria-label="Resume template" aria-describedby="tex-template-hint" tabindex="-1" disabled>
-          <option value="original">Original layout</option>
-          <optgroup id="tex-rendercv-templates" label="RenderCV styles"></optgroup>
+        <select id="tex-template" aria-label="Resume template" data-i18n-aria-label="setup.templateLegend" aria-describedby="tex-template-hint" tabindex="-1" disabled>
+          <option value="original" data-i18n="preview.originalLayout">Original layout</option>
+          <optgroup id="tex-rendercv-templates" label="RenderCV styles" data-i18n-label="preview.rendercvStyles"></optgroup>
         </select>
       </div>
-      <span class="visually-hidden" id="tex-template-hint">Original layout keeps your wording and restores the draft’s own TeX formatting. Apply saves a new revision.</span>
+      <span class="visually-hidden" id="tex-template-hint" data-i18n="preview.templateHint">Original layout keeps your wording and restores the draft’s own TeX formatting. Apply saves a new revision.</span>
       <button
         type="button"
         id="btn-toggle-tex"
@@ -91,10 +93,12 @@
         id="btn-more-actions"
         class="tb-btn tb-btn-icon"
         aria-label="More actions"
+        data-i18n-aria-label="preview.moreActions"
         aria-haspopup="menu"
         aria-expanded="false"
         popovertarget="preview-more-menu"
         title="More actions"
+        data-i18n-title="preview.moreActions"
       >
         <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
           <circle cx="10" cy="4.5" r="1.5"/>
@@ -103,29 +107,29 @@
         </svg>
       </button>
       <div id="preview-more-menu" class="more-menu" popover>
-        <div focusgroup="menu nomemory" aria-label="More actions">
-          <button type="button" id="btn-open-tab" class="menu-item">Open in Tab</button>
-          <button type="button" id="btn-copy-path" class="menu-item">Copy Path</button>
+        <div focusgroup="menu nomemory" aria-label="More actions" data-i18n-aria-label="preview.moreActions">
+          <button type="button" id="btn-open-tab" class="menu-item" data-i18n="preview.openInTab">Open in Tab</button>
+          <button type="button" id="btn-copy-path" class="menu-item" data-i18n="preview.copyPath">Copy Path</button>
         </div>
       </div>
     </div>
   </header>
 
   <!-- Sub-header: revision pills, live regenerating state, restore older version -->
-  <section class="subbar" aria-label="Draft status and revisions">
-    <div class="revision-bar" id="revision-bar" role="group" aria-label="Draft revisions" hidden></div>
+  <section class="subbar" aria-label="Draft status and revisions" data-i18n-aria-label="preview.subbarAria">
+    <div class="revision-bar" id="revision-bar" role="group" aria-label="Draft revisions" data-i18n-aria-label="sp.draftRevisionsAria" hidden></div>
     <div class="restore-inline" id="restore-inline" hidden>
-      <span id="restore-text">Viewing older revision</span>
-      <button type="button" id="btn-restore" class="btn-restore">Restore as Latest</button>
+      <span id="restore-text" data-i18n="preview.viewingOlder">Viewing older revision</span>
+      <button type="button" id="btn-restore" class="btn-restore" data-i18n="common.restoreAsLatest">Restore as Latest</button>
     </div>
     <div class="regen-banner" id="regen-banner" hidden>
-      <label for="regen-progress" class="visually-hidden">Regeneration progress</label>
+      <label for="regen-progress" class="visually-hidden" data-i18n="preview.regenProgressLabel">Regeneration progress</label>
       <progress id="regen-progress" max="100" value="35"></progress>
-      <span id="regen-message">Regenerating draft from sidebar feedback…</span>
+      <span id="regen-message" data-i18n="preview.regenDefaultMessage">Regenerating draft from sidebar feedback…</span>
     </div>
     <div class="viewer-pending" id="viewer-pending" hidden>
-      <p>Another job is open in the side panel. Your TeX edits are still here.</p>
-      <button type="button" id="btn-view-pending-job" class="tb-btn">Switch to new job</button>
+      <p data-i18n="preview.pendingOtherJob">Another job is open in the side panel. Your TeX edits are still here.</p>
+      <button type="button" id="btn-view-pending-job" class="tb-btn" data-i18n="preview.switchPendingJob">Switch to new job</button>
     </div>
   </section>
 
@@ -134,7 +138,7 @@
       <div class="tex-header">
         <h2 id="tex-title">TeX</h2>
         <span id="tex-version" class="pill"></span>
-        <button type="button" id="btn-copy-tex" class="tb-btn tb-btn-icon" aria-label="Copy TeX" title="Copy TeX" disabled>
+        <button type="button" id="btn-copy-tex" class="tb-btn tb-btn-icon" aria-label="Copy TeX" title="Copy TeX" data-i18n-aria-label="preview.copyTex" data-i18n-title="preview.copyTex" disabled>
           <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <rect x="7" y="7" width="9" height="10" rx="1.5"/>
             <path d="M5 13H4.5A1.5 1.5 0 0 1 3 11.5v-7A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5V5"/>
@@ -146,17 +150,17 @@
         <div class="tex-editor-stack" id="tex-editor-stack">
           <pre id="tex-highlight" class="tex-highlight" aria-hidden="true"></pre>
           <textarea id="tex-source" aria-labelledby="tex-title" aria-describedby="tex-status" aria-autocomplete="list" aria-controls="tex-suggest" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" readonly></textarea>
-          <ul id="tex-suggest" class="tex-suggest" role="listbox" aria-label="LaTeX suggestions" hidden></ul>
+          <ul id="tex-suggest" class="tex-suggest" role="listbox" aria-label="LaTeX suggestions" data-i18n-aria-label="preview.latexSuggestionsAria" hidden></ul>
         </div>
       </div>
       <div class="tex-footer">
         <p id="tex-status" class="tex-status" role="status"></p>
-        <ul id="tex-diagnostics" class="tex-diagnostics" aria-label="Compiler diagnostics" hidden></ul>
-        <label class="tex-experience" id="tex-experience" hidden><input type="checkbox" id="tex-disable-experience"> Apply saved experience</label>
+        <ul id="tex-diagnostics" class="tex-diagnostics" aria-label="Compiler diagnostics" data-i18n-aria-label="preview.diagnosticsAria" hidden></ul>
+        <label class="tex-experience" id="tex-experience" hidden><input type="checkbox" id="tex-disable-experience"> <span data-i18n="preview.applySavedExperience">Apply saved experience</span></label>
         <div class="tex-actions">
-          <button type="button" id="btn-reload-tex" class="tb-btn" hidden>Reload source</button>
-          <button type="button" id="btn-render-tex" class="tb-btn" disabled>Render PDF</button>
-          <button type="button" id="btn-save-tex" class="tb-btn tb-btn-primary" disabled>Apply</button>
+          <button type="button" id="btn-reload-tex" class="tb-btn" data-i18n="preview.reloadSource" hidden>Reload source</button>
+          <button type="button" id="btn-render-tex" class="tb-btn" data-i18n="preview.renderPdf" disabled>Render PDF</button>
+          <button type="button" id="btn-save-tex" class="tb-btn tb-btn-primary" data-i18n="common.apply" disabled>Apply</button>
         </div>
       </div>
     </section>
@@ -166,21 +170,22 @@
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize TeX editor and PDF preview"
+      data-i18n-aria-label="preview.splitterAria"
       aria-valuemin="28"
       aria-valuemax="72"
       aria-valuenow="48"
       tabindex="0"
       hidden
     ></div>
-    <section id="pdf-pane" class="pdf-pane" aria-label="PDF preview">
+    <section id="pdf-pane" class="pdf-pane" aria-label="PDF preview" data-i18n-aria-label="preview.pdfPaneAria">
       <div class="pdf-candidate-status" id="pdf-candidate-status" hidden>
-        <span id="pdf-candidate-label">Unsaved PDF preview</span>
-        <select id="pdf-page-target" aria-label="Page target after saving" hidden></select>
-        <button type="button" id="btn-apply-candidate" class="tb-btn tb-btn-primary" hidden>Apply</button>
-        <button type="button" id="btn-discard-candidate" class="tb-btn">Discard</button>
+        <span id="pdf-candidate-label" data-i18n="preview.unsavedPreview">Unsaved PDF preview</span>
+        <select id="pdf-page-target" aria-label="Page target after saving" data-i18n-aria-label="preview.pageTargetAfterSaveAria" hidden></select>
+        <button type="button" id="btn-apply-candidate" class="tb-btn tb-btn-primary" data-i18n="common.apply" hidden>Apply</button>
+        <button type="button" id="btn-discard-candidate" class="tb-btn" data-i18n="common.discard">Discard</button>
       </div>
       <div class="pdf-preview-stage" id="preview-stage">
-        <p class="pdf-placeholder">Generate or select a tailored resume in the Chrome side panel to preview it here.</p>
+        <p class="pdf-placeholder" data-i18n="preview.placeholderInitial">Generate or select a tailored resume in the Chrome side panel to preview it here.</p>
       </div>
     </section>
   </main>
@@ -188,22 +193,22 @@
   <footer class="preview-footer">
     <details id="notes-details" class="notes-disclosure" hidden>
       <summary>
-        <span>Match &amp; changes</span>
-        <span class="pill" id="notes-pill">Details</span>
+        <span data-i18n="preview.matchAndChanges">Match &amp; changes</span>
+        <span class="pill" id="notes-pill" data-i18n="preview.details">Details</span>
       </summary>
       <div class="notes-body">
         <div class="notes-grid">
           <div>
-            <h2>Matched keywords</h2>
+            <h2 data-i18n="preview.matchedKeywords">Matched keywords</h2>
             <ul id="matched-list" class="tag-list"></ul>
           </div>
           <div>
-            <h2>Missing requirements (not fabricated)</h2>
+            <h2 data-i18n="preview.missingRequirements">Missing requirements (not fabricated)</h2>
             <ul id="missing-list" class="tag-list tag-list-warn"></ul>
           </div>
         </div>
         <div id="changes-wrap" hidden>
-          <h2>Summary of changes</h2>
+          <h2 data-i18n="preview.summaryOfChanges">Summary of changes</h2>
           <ul id="changes-list" class="bullet-list"></ul>
         </div>
       </div>

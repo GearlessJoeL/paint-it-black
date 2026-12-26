@@ -1,6 +1,7 @@
 import { saveSettings } from '../settings-store.js';
 import { companionOrigin } from '../companion-client.js';
 import { pendingSelectionKey, removeWindowSession } from '../sidepanel/job-session-store.js';
+import { normalizeLanguage, tLang } from '../shared/i18n.js';
 
 const CONTEXT_MENU_ID = 'tailor-resume-for-job';
 const NATIVE_LAUNCHER_HOST = 'com.local.resume_tailor.launcher';
@@ -15,8 +16,43 @@ async function configureSidePanelBehavior() {
   }
 }
 
+async function syncContextMenuTitle(language) {
+  let lang = language;
+  if (!lang) {
+    try {
+      const { settings } = await chrome.storage.local.get('settings');
+      lang = settings?.language;
+    } catch {
+      lang = 'en';
+    }
+  }
+  const title = tLang(normalizeLanguage(lang), 'sw.contextMenuTitle');
+  try {
+    await chrome.contextMenus.update(CONTEXT_MENU_ID, { title });
+  } catch {
+    try {
+      await chrome.contextMenus.removeAll();
+      chrome.contextMenus.create({
+        id: CONTEXT_MENU_ID,
+        title,
+        contexts: ['page', 'selection'],
+      });
+    } catch (err) {
+      console.error('Context menu registration failed:', err);
+    }
+  }
+}
+
 // Configure side panel click behavior at startup and on install
 configureSidePanelBehavior();
+void syncContextMenuTitle();
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== 'local' || !changes.settings) return;
+  const prev = normalizeLanguage(changes.settings.oldValue?.language);
+  const next = normalizeLanguage(changes.settings.newValue?.language);
+  if (prev !== next) void syncContextMenuTitle(next);
+});
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   await configureSidePanelBehavior();
@@ -30,10 +66,11 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   }
 
   try {
+    const { settings } = await chrome.storage.local.get('settings');
     await chrome.contextMenus.removeAll();
     chrome.contextMenus.create({
       id: CONTEXT_MENU_ID,
-      title: 'Tailor Resume for This Job',
+      title: tLang(normalizeLanguage(settings?.language), 'sw.contextMenuTitle'),
       contexts: ['page', 'selection'],
     });
   } catch (err) {

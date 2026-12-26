@@ -1,19 +1,19 @@
 import { experienceResumeWording, experienceWordingMode } from '../shared/experience-wording.js';
 import { companionFetch } from '../companion-client.js';
+import { onLanguageChange, t } from '../shared/i18n.js';
 
-const SOURCE_LABELS = {
-  'active-resume': 'Active resume',
-  'commented-resume': 'Resume comment',
-  chat: 'Chat',
-  manual: 'Manually added',
+const SOURCE_LABEL_KEYS = {
+  'active-resume': 'exp.sourceActiveResume',
+  'commented-resume': 'exp.sourceCommentedResume',
+  chat: 'exp.sourceChat',
+  manual: 'exp.sourceManual',
 };
 
-const SECTION_TARGETS = [
-  ['section:add', 'New section…'],
-  ['section:replace', 'Replace a section…'],
-  ['section:remove', 'Remove a section…'],
+const SECTION_TARGET_KEYS = [
+  ['section:add', 'exp.targetNewSection'],
+  ['section:replace', 'exp.targetReplaceSection'],
+  ['section:remove', 'exp.targetRemoveSection'],
 ];
-const OPEN_EDITABLE_DRAFT = 'Open the latest revision of an editable draft to change its sections.';
 
 function button(label, onClick, primary = false) {
   const button = document.createElement('button');
@@ -72,7 +72,7 @@ export function wireExperienceLibrary({
   const noteKey = () => `${noteText()}\0${target.value}`;
   const adding = () => Boolean(draft && !draft.id && !draft.candidateId && draft.source);
   const canAdd = () => Boolean(library?.targets.length || sectionList?.editable);
-  const sectionAction = () => adding() && SECTION_TARGETS.some(([value]) => value === target.value)
+  const sectionAction = () => adding() && SECTION_TARGET_KEYS.some(([value]) => value === target.value)
     ? target.value.slice('section:'.length) : '';
   const selectedSection = () => sectionList?.sections?.find(({ id }) => id === sectionTarget.value);
   const readBullets = (value) => value.split(/\r?\n/).map((line) => line.trim().replace(/^[-•]\s+/, '')).filter(Boolean);
@@ -122,7 +122,7 @@ export function wireExperienceLibrary({
     formatBtn.disabled = busy || !canFormat;
     add.disabled = !canAdd();
     save.disabled = busy || (action ? !sectionIsReady : !note || !hasTarget || !hasWordingToSave);
-    save.textContent = action ? 'Preview section change' : 'Confirm and save';
+    save.textContent = action ? t('exp.previewSectionChange') : t('exp.confirmAndSave');
     wording.hidden = Boolean(action) || !note;
     byId('experience-section-target-field').hidden = !needsSection;
     sectionTarget.disabled = busy || !needsSection;
@@ -131,24 +131,24 @@ export function wireExperienceLibrary({
     sectionTitle.disabled = busy || !needsBullets;
     sectionBullets.disabled = busy || !needsBullets;
     sectionHint.textContent = !adding() ? ''
-      : !sectionList?.editable ? sectionList?.reason || OPEN_EDITABLE_DRAFT
-      : !action && !sectionList.sections.length ? 'This draft has no sections to replace or remove.' : '';
+      : !sectionList?.editable ? sectionList?.reason || t('exp.openEditableDraft')
+      : !action && !sectionList.sections.length ? t('exp.noSectionsToModify') : '';
     sectionHint.hidden = !sectionHint.textContent;
     const impact = [
-      action === 'remove' && section ? `Removing “${section.title}” deletes the heading and all its contents.` : '',
-      needsSection && section?.appliedExperience ? `This also removes the applied experience “${section.appliedExperience}”.` : '',
+      action === 'remove' && section ? t('exp.removingSectionImpact', { title: section.title }) : '',
+      needsSection && section?.appliedExperience ? t('exp.removingAppliedExpImpact', { text: section.appliedExperience }) : '',
     ].filter(Boolean).join('\n');
     if (sectionImpact.textContent !== impact) sectionImpact.textContent = impact;
     sectionImpact.hidden = !impact;
     formattedInput.hidden = !showFormatted;
     preview.hidden = showFormatted;
     if (!showFormatted) {
-      preview.textContent = !hasTarget ? 'Choose a resume target.'
+      preview.textContent = !hasTarget ? t('exp.chooseTarget')
         : exact.checked ? note
-        : 'Format your note, then review and edit the bullet before saving.';
+        : t('exp.formatHint');
     }
     formatBtn.hidden = !canFormat;
-    formatBtn.textContent = showFormatted ? 'Reformat' : 'Format for resume';
+    formatBtn.textContent = showFormatted ? t('exp.reformat') : t('exp.formatForResume');
     refine.hidden = !canFormat;
     refine.disabled = busy;
     remove.disabled = busy;
@@ -157,13 +157,13 @@ export function wireExperienceLibrary({
   }
 
   function populateTargets(selected) {
-    const actions = adding() ? SECTION_TARGETS.map(([value, label]) => {
-      const option = new Option(label, value);
+    const actions = adding() ? SECTION_TARGET_KEYS.map(([value, labelKey]) => {
+      const option = new Option(t(labelKey), value);
       option.disabled = !sectionList?.editable || (value !== 'section:add' && !sectionList.sections.length);
       return option;
     }) : [];
     const options = [...actions, ...library.targets.map(({ key, label }) => new Option(label, key))];
-    target.replaceChildren(new Option('Choose a resume target', ''), ...options);
+    target.replaceChildren(new Option(t('exp.chooseTargetOption'), ''), ...options);
     target.value = options.some(({ value, disabled }) => value === selected && !disabled) ? selected : '';
     populateSectionFields();
   }
@@ -176,7 +176,7 @@ export function wireExperienceLibrary({
       });
     }
     const fields = sectionDrafts.get(action);
-    sectionTarget.replaceChildren(new Option('Choose a section', ''), ...(sectionList?.sections || []).map(
+    sectionTarget.replaceChildren(new Option(t('exp.chooseSectionOption'), ''), ...(sectionList?.sections || []).map(
       ({ id, label }) => new Option(label, id),
     ));
     sectionTarget.value = fields?.sectionId || '';
@@ -188,7 +188,7 @@ export function wireExperienceLibrary({
     sectionDrafts.clear();
     composerPrefill = source === 'chat' ? entry.text : '';
     draft = entry.id ? { [candidate ? 'candidateId' : 'id']: entry.id } : { source };
-    editorTitle.textContent = candidate ? 'Review suggested experience' : entry.id ? 'Edit experience' : 'Add experience';
+    editorTitle.textContent = candidate ? t('exp.reviewSuggestedTitle') : entry.id ? t('exp.editExperienceTitle') : t('exp.addExperience');
     text.value = entry.text || '';
     exact.checked = experienceWordingMode(entry) === 'exact';
     originalResumeWording = exact.checked && !entry.wordingMode ? text.value : null;
@@ -228,18 +228,19 @@ export function wireExperienceLibrary({
       const label = target?.label;
       const repeatedText = ` · ${entry.text}`;
       const attribution = label?.endsWith(repeatedText) ? label.slice(0, -repeatedText.length) : label;
-      provenance.textContent = [SOURCE_LABELS[entry.source] || 'Saved experience', attribution || 'Resume target needs review',
-        ...(!wording ? ['Note only'] : [])].join(' · ');
+      const sourceLabel = SOURCE_LABEL_KEYS[entry.source] ? t(SOURCE_LABEL_KEYS[entry.source]) : t('exp.sourceFallback');
+      provenance.textContent = [sourceLabel, attribution || t('exp.targetNeedsReview'),
+        ...(!wording ? [t('exp.noteOnly')] : [])].join(' · ');
       const actions = document.createElement('div');
       actions.className = 'experience-item-actions';
       if (suggested) {
-        const review = button('Review', () => edit(entry, true), true);
+        const review = button(t('common.review'), () => edit(entry, true), true);
         review.disabled = !library.targets.length;
         actions.append(review);
       } else {
-        const editButton = button('Edit', () => edit(entry));
+        const editButton = button(t('common.edit'), () => edit(entry));
         editButton.disabled = !library.targets.length;
-        actions.append(editButton, button('Remove', () => confirmRemoval(entry)));
+        actions.append(editButton, button(t('common.remove'), () => confirmRemoval(entry)));
       }
       item.append(description, provenance, actions);
       return item;
@@ -247,15 +248,15 @@ export function wireExperienceLibrary({
   }
 
   function renderLibrary() {
-    scope.textContent = library.master ? [resumeScope.draftLabel, `Master ${library.master}`].filter(Boolean).join(' · ') : '';
+    scope.textContent = library.master ? [resumeScope.draftLabel, t('exp.masterPrefix', { master: library.master })].filter(Boolean).join(' · ') : '';
     const confirmed = byId('confirmed-experiences');
     const confirmedItems = displayEntries(library.entries);
     if (!confirmedItems.length) {
       const empty = document.createElement('li');
       empty.className = 'field-hint';
       empty.textContent = canAdd()
-        ? 'No saved experiences yet.'
-        : sectionList?.reason || OPEN_EDITABLE_DRAFT;
+        ? t('exp.empty')
+        : sectionList?.reason || t('exp.openEditableDraft');
       confirmedItems.push(empty);
     }
     confirmed.replaceChildren(...confirmedItems);
@@ -275,14 +276,14 @@ export function wireExperienceLibrary({
     const data = await response.json().catch(() => null);
     signal.throwIfAborted();
     if (response.status === 404 && (typeof data?.error !== 'string' || data.error.startsWith('Route not found:'))) {
-      throw new Error('Update and restart the companion to use the experience library.');
+      throw new Error(t('exp.updateCompanionLibrary'));
     }
     if (!response.ok) {
       const detail = response.status < 500 && typeof data?.error === 'string' ? data.error : '';
-      throw new Error(detail || (change ? 'Could not save the experience library.' : 'Could not load the experience library.'));
+      throw new Error(detail || (change ? t('exp.saveFailed') : t('exp.loadFailed')));
     }
     if (!data || !Array.isArray(data.entries) || !Array.isArray(data.candidates) || !Array.isArray(data.targets)) {
-      throw new Error('The companion returned an invalid experience library.');
+      throw new Error(t('exp.invalidLibrary'));
     }
     return data;
   }
@@ -296,7 +297,7 @@ export function wireExperienceLibrary({
       await work(AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]));
     } catch (error) {
       if (!request.signal.aborted) {
-        announce(error.name === 'TypeError' ? 'Could not reach the local companion.' : error.message, true);
+        announce(error.name === 'TypeError' ? t('resumes.unreachable') : error.message, true);
         retry.hidden = Boolean(library);
       }
     } finally {
@@ -317,10 +318,10 @@ export function wireExperienceLibrary({
     const data = await response.json().catch(() => null);
     signal.throwIfAborted();
     if (response.status === 404 && /route not found/i.test(data?.error || '')) {
-      throw new Error('Update and restart the companion to edit resume sections.');
+      throw new Error(t('exp.updateCompanionSections'));
     }
     if (!response.ok) {
-      throw Object.assign(new Error(data?.error || 'Could not load or preview resume sections.'), { code: data?.code });
+      throw Object.assign(new Error(data?.error || t('exp.sectionsFailed')), { code: data?.code });
     }
     return data;
   }
@@ -328,13 +329,13 @@ export function wireExperienceLibrary({
   async function loadSections(signal) {
     const { resumeId, draftVersion, sectionUnavailableReason } = resumeScope;
     if (!resumeId || !draftVersion) {
-      return { editable: false, reason: sectionUnavailableReason || OPEN_EDITABLE_DRAFT };
+      return { editable: false, reason: sectionUnavailableReason || t('exp.openEditableDraft') };
     }
     try {
       const data = await fetchSections(signal, { action: 'list', version: draftVersion });
       if (typeof data?.editable !== 'boolean' || !Array.isArray(data.sections) ||
           (data.editable && (data.version !== draftVersion || !data.fingerprint))) {
-        throw new Error('The companion returned an invalid resume section list.');
+        throw new Error(t('exp.invalidSections'));
       }
       return data;
     } catch (error) {
@@ -356,11 +357,11 @@ export function wireExperienceLibrary({
       resumeScope = { ...resumeScope, ...current };
       sectionList = await loadSections(signal);
     } else {
-      sectionList = { editable: false, reason: 'Reopen the experience library on the active draft to change its sections.' };
+      sectionList = { editable: false, reason: t('exp.reopenForSections') };
     }
     signal.throwIfAborted();
     populateTargets('');
-    announce(sectionList.editable ? 'The draft changed. Choose the section action and target again.' : sectionList.reason, true);
+    announce(sectionList.editable ? t('exp.draftChangedChooseAgain') : sectionList.reason, true);
   }
 
   function previewSectionChange(action) {
@@ -369,7 +370,7 @@ export function wireExperienceLibrary({
       action, ...(action !== 'add' && { sectionId: section.id }),
       ...(action !== 'remove' && { title: sectionTitle.value.trim(), bullets: readBullets(sectionBullets.value) }),
     };
-    announce('Rendering section preview…');
+    announce(t('exp.renderingSectionPreview'));
     return runRequest(async (signal) => {
       const current = getResumeScope();
       if (!sameSectionDraft(current) || current.draftVersion !== sectionList.version) {
@@ -393,7 +394,7 @@ export function wireExperienceLibrary({
         return;
       }
       signal.throwIfAborted();
-      if (!result?.candidate?.id) throw new Error('The companion returned an invalid section preview.');
+      if (!result?.candidate?.id) throw new Error(t('exp.invalidSectionPreview'));
       if (await onCandidateStaged(result.candidate, resumeScope) === false) {
         await refreshSectionSelection(signal);
       }
@@ -421,21 +422,21 @@ export function wireExperienceLibrary({
     const data = await response.json().catch(() => null);
     signal.throwIfAborted();
     if (response.status === 404 && (typeof data?.error !== 'string' || data.error.startsWith('Route not found:'))) {
-      throw new Error('Update and restart the companion to format experiences.');
+      throw new Error(t('exp.updateCompanionFormat'));
     }
     if (!response.ok) {
       const detail = (response.status < 500 || response.status === 502) && typeof data?.error === 'string' ? data.error : '';
-      throw new Error(detail || 'Could not format the experience.');
+      throw new Error(detail || t('exp.formatFailed'));
     }
     if (typeof data?.formatted !== 'string' || !data.formatted.trim()) {
-      throw new Error('The companion returned invalid formatted wording.');
+      throw new Error(t('exp.invalidFormat'));
     }
     return data.formatted.trim();
   }
 
   function load() {
     retry.hidden = true;
-    announce('Loading experiences…');
+    announce(t('exp.loading'));
     return runRequest(async (signal) => {
       const [result, sections] = await Promise.all([fetchLibrary(signal), loadSections(signal)]);
       if (signal.aborted) return;
@@ -447,7 +448,7 @@ export function wireExperienceLibrary({
       if (prefill && canAdd()) {
         edit({ text: prefill }, false, 'chat');
       } else {
-        announce(prefill ? 'Choose a resume with editable experience targets.' : '');
+        announce(prefill ? t('exp.chooseEditableTargets') : '');
         show(list);
       }
     }).then(() => {
@@ -465,7 +466,7 @@ export function wireExperienceLibrary({
       library = result;
       renderLibrary();
       show(list);
-      announce(change.action === 'remove' ? 'Experience removed.' : 'Experience saved.');
+      announce(change.action === 'remove' ? t('exp.removed') : t('exp.saved'));
       return;
     }
     const latest = await fetchLibrary(signal);
@@ -477,16 +478,16 @@ export function wireExperienceLibrary({
         (change.id && !latest.entries.some(({ id }) => id === change.id)) ||
         (change.candidateId && !latest.candidates.some(({ id }) => id === change.candidateId))) {
       show(list);
-      announce('The library changed. Review the latest entries before trying again.', true);
+      announce(t('exp.libraryChangedReviewList'), true);
     } else {
       populateTargets(target.value);
       invalidateFormattedDraft();
-      announce('The library changed. Review the selected resume target and confirm your changes again.', true);
+      announce(t('exp.libraryChangedReviewTarget'), true);
     }
   }
 
   function applyChange(change) {
-    announce(change.action === 'remove' ? 'Removing experience…' : 'Saving experience…');
+    announce(change.action === 'remove' ? t('exp.removing') : t('exp.saving'));
     return runRequest((signal) => saveWithLibrary(signal, change));
   }
 
@@ -509,7 +510,7 @@ export function wireExperienceLibrary({
       void load();
     } catch {
       retry.hidden = true;
-      announce('Check the companion URL in Advanced settings.', true);
+      announce(t('exp.checkCompanionUrl'), true);
     }
   }
 
@@ -567,14 +568,14 @@ export function wireExperienceLibrary({
   });
   formatBtn.addEventListener('click', () => {
     if (formatBtn.disabled) return;
-    announce('Formatting for resume…');
+    announce(t('exp.formatting'));
     void runRequest(async (signal) => {
       const key = noteKey();
       const formatted = await requestFormat(signal);
       if (signal.aborted) return;
       formattedForKey = key;
       formattedInput.value = formatted;
-      announce('Review or edit the bullet, then confirm to save.');
+      announce(t('exp.reviewBulletPrompt'));
     }, 60_000).then(() => {
       if (dialog.open && !editor.hidden && !formattedInput.hidden) formattedInput.focus();
     });
@@ -583,7 +584,7 @@ export function wireExperienceLibrary({
     const owner = library?.targets.find(({ key }) => key === target.value);
     const note = text.value.trim();
     if (!owner || !note || pending) return;
-    const message = `Polish this note into a resume bullet for ${owner.label}, matching the surrounding bullets:\n\n${note}`;
+    const message = t('exp.refinePrompt', { label: owner.label, note });
     const previous = composer.value.trim();
     const keepPrevious = previous && previous !== note && previous !== composerPrefill;
     dialog.close('refine');
@@ -591,6 +592,12 @@ export function wireExperienceLibrary({
     composer.value = keepPrevious ? `${previous}\n\n${message}` : message;
     composer.dispatchEvent(new Event('input', { bubbles: true }));
     composer.focus();
+  });
+  onLanguageChange(() => {
+    if (dialog.open && library) {
+      renderLibrary();
+      updateControls();
+    }
   });
   for (const id of ['btn-cancel-experience', 'btn-cancel-experience-removal']) {
     byId(id).addEventListener('click', () => {

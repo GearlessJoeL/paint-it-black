@@ -1,5 +1,6 @@
 import { displayUrlHost, filterResumePositions, groupResumePositions, safeHttpUrl } from './resume-positions.js';
 import { companionFetch } from '../companion-client.js';
+import { formatDateLocale, onLanguageChange, t } from '../shared/i18n.js';
 
 const EYE_ICON = 'M2.5 10S5.2 5 10 5s7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5Z M12 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z';
 const OPEN_LINK_ICON = 'M11 4h5v5 M9 11l7-7 M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V6.5A1.5 1.5 0 0 1 5 5h3.5';
@@ -32,7 +33,7 @@ function action(label, className, run, iconPath) {
 
 function displayDate(date) {
   return date && Number.isFinite(Date.parse(date))
-    ? new Date(date).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '';
+    ? new Date(date).toLocaleDateString(formatDateLocale(), { dateStyle: 'medium' }) : '';
 }
 
 function canPreviewArchive(archive) {
@@ -47,8 +48,8 @@ function preferredPreviewVersion(archive) {
 }
 
 function archiveLabel(archive) {
-  const origin = archive.kind === 'legacy' ? 'Legacy archive' : archive.workspaceLabel;
-  return [origin, displayDate(archive.updatedAt)].filter(Boolean).join(' · ') || 'Saved archive';
+  const origin = archive.kind === 'legacy' ? t('resumes.legacyArchive') : archive.workspaceLabel;
+  return [origin, displayDate(archive.updatedAt)].filter(Boolean).join(' · ') || t('resumes.savedArchive');
 }
 
 export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview, setEditorVisible, onDeleted }) {
@@ -82,15 +83,15 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
     });
     const response = await companionFetch(baseUrl, resource, options);
     if (response.status === 404 && resource === '/api/resumes') {
-      throw new Error('This companion version does not support Resumes. Restart the companion from the updated installation, then click Reload resumes.');
+      throw new Error(t('resumes.unsupportedCompanion'));
     }
     const data = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(data?.error || `The companion returned HTTP ${response.status}.`);
+    if (!response.ok) throw new Error(data?.error || t('resumes.httpError', { status: response.status }));
     return data;
   }
 
   function showCollection(data, notice) {
-    if (!Array.isArray(data?.items)) throw new Error('The companion returned an invalid resume list.');
+    if (!Array.isArray(data?.items)) throw new Error(t('resumes.invalidList'));
     positions = groupResumePositions(data.items);
     renderRows();
     announce(notice);
@@ -124,7 +125,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
       renderRows();
     }
     retry.hidden = true;
-    announce('Loading resumes…');
+    announce(t('resumes.loading'));
     try {
       const data = await request('/api/resumes', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) });
       if (listRequest !== controller) return;
@@ -133,7 +134,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
       if (listRequest !== controller) return;
       positions = null;
       renderRows();
-      announce(error.name === 'TypeError' ? 'Could not reach the local companion. Start it, then click Reload resumes.' : error.message, true);
+      announce(error.name === 'TypeError' ? t('resumes.unreachableReload') : error.message, true);
       retry.hidden = false;
     } finally {
       if (listRequest === controller) listRequest = null;
@@ -143,7 +144,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
   async function mutate(operation) {
     if (busy || listRequest) return;
     if (baseUrl !== getServerUrl()) {
-      await refresh('The companion address changed. Select the resume again.');
+      await refresh(t('resumes.addressChanged'));
       return;
     }
     busy = true;
@@ -152,7 +153,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
     try {
       await operation();
     } catch (error) {
-      announce(error.name === 'TypeError' ? 'Could not reach the local companion.' : error.message, true);
+      announce(error.name === 'TypeError' ? t('resumes.unreachable') : error.message, true);
     } finally {
       busy = false;
       list.inert = false;
@@ -168,8 +169,8 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
   function confirmDeletion(position, archives) {
     const description = byId('resume-action-description');
     const preferred = selectedArchive(position);
-    byId('resume-action-title').textContent = 'Permanently delete this resume?';
-    byId('btn-confirm-resume-action').textContent = 'Delete permanently';
+    byId('resume-action-title').textContent = t('resumes.deleteTitle');
+    byId('btn-confirm-resume-action').textContent = t('resumes.deleteConfirm');
     byId('resume-delete-archive-field').hidden = archives.length < 2;
     deleteArchive.disabled = archives.length < 2;
     deleteArchive.replaceChildren(...archives.map((archive) => new Option(archiveLabel(archive), archive.id)));
@@ -179,8 +180,13 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
       const archive = archives.find(({ id }) => id === deleteArchive.value);
       const versions = (archive.versions || []).map(({ version }) => `v${version}`);
       const label = position.archives.length > 1 || archive.kind === 'legacy' ? ` (${archiveLabel(archive)})` : '';
-      const details = versions.length ? ` This includes saved ${versions.length === 1 ? 'revision' : 'revisions'} ${versions.join(', ')}.` : '';
-      description.textContent = `The local files for ${position.name}${label} will be permanently deleted.${details}`;
+      const details = versions.length
+        ? t('resumes.deleteVersionsDetail', {
+          unit: versions.length === 1 ? t('resumes.revisionOne') : t('resumes.revisionMany'),
+          versions: versions.join(', '),
+        })
+        : '';
+      description.textContent = t('resumes.deleteDesc', { name: position.name, label, details });
     }
 
     describe();
@@ -198,7 +204,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
   async function viewResume(position) {
     const archive = selectedArchive(position);
     await mutate(async () => {
-      announce('Opening resume…');
+      announce(t('resumes.opening'));
       if (archive.canLoad) {
         const result = await request(`/api/resumes/${encodeURIComponent(archive.id)}/load`, { body: {} });
         await activate(result);
@@ -209,7 +215,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
       const version = preferredPreviewVersion(archive);
       const data = await request(`/api/resumes/${encodeURIComponent(archive.id)}`, { body: version ? { version } : {} });
       if (!data?.draft || !data.resumeId) {
-        throw new Error('The companion could not open a preview for this resume.');
+        throw new Error(t('resumes.previewFailed'));
       }
       const viewingVersion = data.viewingVersion || data.draft.viewingVersion || data.draft.activeVersion || 1;
       const details = { ...data.draft, resumeId: data.resumeId, retrievedVersion: viewingVersion };
@@ -222,11 +228,11 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
     const archive = await confirmDeletion(position, position.archives.filter(({ canDelete }) => canDelete));
     if (!archive) return;
     await mutate(async () => {
-      announce('Deleting resume…');
+      announce(t('resumes.deleting'));
       const data = await request(`/api/resumes/${encodeURIComponent(archive.id)}/delete`, { body: {} });
       if (selections.get(position.key) === archive.id) selections.delete(position.key);
       await onDeleted(archive);
-      showCollection(data, 'Resume deleted.');
+      showCollection(data, t('resumes.deleted'));
     });
   }
 
@@ -235,33 +241,33 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
     row.dataset.position = position.key;
     const actions = element('div', '', 'resume-row-actions');
     const selectedUrl = () => safeHttpUrl(selectedArchive(position)?.sourceUrl);
-    const viewButton = action('View', 'resume-retrieve', () => { void viewResume(position); }, EYE_ICON);
-    const openJobButton = action('Job Post', 'resume-open-job', async () => {
+    const viewButton = action(t('common.view'), 'resume-retrieve', () => { void viewResume(position); }, EYE_ICON);
+    const openJobButton = action(t('common.jobPost'), 'resume-open-job', async () => {
       const url = selectedUrl();
       if (!url) return;
       try {
         await chrome.tabs.create({ url });
       } catch (error) {
-        announce(error?.message || 'Could not open job post.', true);
+        announce(error?.message || t('resumes.openJobFailed'), true);
       }
     }, OPEN_LINK_ICON);
     const syncArchiveActions = () => {
       const archive = selectedArchive(position);
       viewButton.disabled = !archive.canLoad && !canPreviewArchive(archive);
-      viewButton.title = viewButton.disabled ? 'No preview is available for this position yet.' : '';
+      viewButton.title = viewButton.disabled ? t('resumes.noPreviewYet') : '';
       const url = selectedUrl();
       openJobButton.hidden = !url;
       if (url) {
         const host = displayUrlHost(url);
-        openJobButton.title = host ? `Open job post (${host})` : 'Open job post';
-        openJobButton.setAttribute('aria-label', `Open job post for ${position.name}`);
+        openJobButton.title = host ? t('sp.openJobPostHost', { host }) : t('sp.openJobPost');
+        openJobButton.setAttribute('aria-label', t('resumes.openJobForAria', { name: position.name }));
       } else {
         openJobButton.title = '';
         openJobButton.removeAttribute('aria-label');
       }
     };
     syncArchiveActions();
-    const deleteButton = action('Delete', 'resume-delete', () => { void deleteResume(position); });
+    const deleteButton = action(t('common.delete'), 'resume-delete', () => { void deleteResume(position); });
     deleteButton.disabled = !position.archives.some(({ canDelete }) => canDelete);
     actions.append(viewButton, openJobButton, deleteButton);
     row.append(element('h2', position.name, 'resume-row-name'));
@@ -270,7 +276,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
     if (position.archives.length > 1) {
       const archiveSelect = document.createElement('select');
       archiveSelect.className = 'resume-archive-select';
-      archiveSelect.setAttribute('aria-label', 'Archive');
+      archiveSelect.setAttribute('aria-label', t('common.archive'));
       archiveSelect.replaceChildren(...position.archives.map((archive) => new Option(archiveLabel(archive), archive.id)));
       archiveSelect.value = selectedArchive(position).id;
       archiveSelect.addEventListener('change', () => {
@@ -290,7 +296,7 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
       return;
     }
     const items = filterResumePositions(positions, search.value, sort.value);
-    const empty = positions.length ? 'No positions match your search.' : 'No tailored resumes yet.';
+    const empty = positions.length ? t('resumes.noMatches') : t('resumes.empty');
     list.replaceChildren(...(items.length ? items.map(renderRow) : [element('li', empty, 'resume-list-empty')]));
     list.scrollTop = scrollTop;
   }
@@ -300,4 +306,5 @@ export function wireResumeLibrary({ getServerUrl, activate, openReadOnlyPreview,
   retry.addEventListener('click', () => { void refresh(); });
   search.addEventListener('input', renderRows);
   sort.addEventListener('change', renderRows);
+  onLanguageChange(() => { if (!view.hidden) renderRows(); });
 }
