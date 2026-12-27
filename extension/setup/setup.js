@@ -16,6 +16,13 @@ import { wireJobBoardPermission } from '../shared/job-permissions.js';
 import { companionFetch, pairCompanion, pairCompanionWithCode } from '../companion-client.js';
 import { pdfTabUrl } from '../pdf-files.js';
 import { MASTER_CHANGED_KEY, masterLabel, readMasterContext, showMasterChange } from '../shared/master-change.js';
+import {
+  DEFAULT_SYSTEM_PROMPT,
+  MAX_SYSTEM_PROMPT_LENGTH,
+  normalizeSystemPrompt,
+  resolveSystemPrompt,
+  storedSystemPrompt,
+} from '../shared/system-prompt.js';
 import { applyI18n, getLanguage, isZh, normalizeLanguage, setLanguage, t } from '../shared/i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +39,7 @@ const ids = [
   'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder',
   'success-title', 'import-capabilities', 'activate-import', 'discard-import', 'resume-folder-hint',
   'done', 'setup-form', 'auto-save-as', 'setting-fast-mode', 'save-settings', 'save-status',
+  'system-prompt-block', 'system-prompt', 'system-prompt-status', 'system-prompt-meta', 'reset-system-prompt',
   'btn-ats-permission', 'ats-permission-status',
   'btn-setup-lang-toggle', 'setup-lang-toggle-label', 'btn-pref-lang-en', 'btn-pref-lang-zh',
 ];
@@ -184,6 +192,7 @@ function readBackendChoices() {
     inferencePolicy: els['local-only-inference'].checked ? 'local-only' : '',
     autoSaveAs: els['auto-save-as'].checked,
     fastMode: els['setting-fast-mode'].checked,
+    systemPrompt: storedSystemPrompt(els['system-prompt'].value),
   };
 }
 
@@ -203,6 +212,7 @@ function savedDraftFromSettings(settings) {
     inferencePolicy: normalized.inferencePolicy || '',
     autoSaveAs: Boolean(normalized.autoSaveAs),
     fastMode: Boolean(normalized.fastMode),
+    systemPrompt: storedSystemPrompt(normalized.systemPrompt),
   };
 }
 
@@ -219,6 +229,33 @@ function changedSettings() {
     patch.customModel = draft.customModel;
   }
   return patch;
+}
+
+function renderSystemPromptState() {
+  const raw = els['system-prompt'].value;
+  const normalized = normalizeSystemPrompt(raw);
+  const draftStored = storedSystemPrompt(raw);
+  const savedStored = storedSystemPrompt(state.settings.systemPrompt);
+  const customized = Boolean(draftStored);
+  const dirty = draftStored !== savedStored;
+  const differsFromDefault = normalized !== DEFAULT_SYSTEM_PROMPT;
+
+  els['system-prompt-status'].textContent = customized
+    ? t('setup.systemPromptCustomized')
+    : t('setup.systemPromptDefault');
+  els['system-prompt-status'].dataset.ready = String(customized);
+  els['reset-system-prompt'].disabled = state.importing || state.saving || !differsFromDefault;
+
+  const stateText = !raw.trim()
+    ? t('setup.systemPromptEmptyUsesDefault')
+    : customized
+      ? (dirty ? t('setup.systemPromptMetaCustomizedUnsaved') : t('setup.systemPromptMetaCustomized'))
+      : (dirty ? t('setup.systemPromptMetaDefaultUnsaved') : t('setup.systemPromptMetaDefault'));
+  els['system-prompt-meta'].textContent = t('setup.systemPromptCount', {
+    used: raw.length,
+    max: MAX_SYSTEM_PROMPT_LENGTH,
+    state: stateText,
+  });
 }
 
 function refreshSaveButton({ preserveStatus = false } = {}) {
@@ -259,6 +296,7 @@ function applyLanguageUI() {
     els['connection-status'].textContent = els.retry.disabled ? t('common.checking') : t('setup.notConnected');
   }
   renderBackend({ preserveSaveStatus: true });
+  renderSystemPromptState();
   refreshSaveButton({ preserveStatus: true });
 }
 
@@ -773,6 +811,7 @@ async function saveUnifiedSettings(event) {
     if (Object.keys(patch).length) {
       const previousServerUrl = normalizeServerUrl(state.settings.serverUrl);
       state.settings = await saveSettings(patch);
+      els['system-prompt'].value = resolveSystemPrompt(state.settings.systemPrompt);
       apiDrafts.clear();
       applyPageHeading();
       if (normalizeServerUrl(state.settings.serverUrl) !== previousServerUrl) {
@@ -784,6 +823,7 @@ async function saveUnifiedSettings(event) {
     setSaveStatus(t('setup.settingsSaveError'), 'error');
   } finally {
     state.saving = false;
+    renderSystemPromptState();
     refreshSaveButton({ preserveStatus: true });
   }
 }
@@ -867,6 +907,7 @@ async function importResume() {
     renderEfforts();
     updateNotice();
     refreshArchiveControls();
+    renderSystemPromptState();
     refreshSaveButton({ preserveStatus: true });
   }
 }
@@ -933,6 +974,7 @@ function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
   if (!('autoSaveAs' in edits)) els['auto-save-as'].checked = saved.autoSaveAs;
   if (!('fastMode' in edits)) els['setting-fast-mode'].checked = saved.fastMode;
   if (!('inferencePolicy' in edits)) els['local-only-inference'].checked = saved.inferencePolicy === 'local-only';
+  if (!('systemPrompt' in edits)) els['system-prompt'].value = resolveSystemPrompt(saved.systemPrompt);
 
   renderBackend({
     preferredModel: !('model' in edits) ? saved.model : els.model.value,
@@ -942,6 +984,7 @@ function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
     els.effort.value = saved.effort;
   }
   applyPageHeading();
+  renderSystemPromptState();
   refreshSaveButton({ preserveStatus: keepEdits });
 }
 
@@ -1049,6 +1092,22 @@ for (const id of ['api-model-select', 'api-model', 'effort', 'auto-save-as', 'se
   els[id].addEventListener('change', () => refreshSaveButton());
 }
 
+els['system-prompt'].addEventListener('input', () => {
+  renderSystemPromptState();
+  refreshSaveButton();
+});
+els['system-prompt'].addEventListener('change', () => {
+  renderSystemPromptState();
+  refreshSaveButton();
+});
+els['reset-system-prompt'].addEventListener('click', () => {
+  if (state.importing || state.saving) return;
+  els['system-prompt'].value = DEFAULT_SYSTEM_PROMPT;
+  renderSystemPromptState();
+  refreshSaveButton();
+  els['system-prompt'].focus();
+});
+
 els['refresh-local-models'].addEventListener('click', refreshLocalModelList);
 els['local-only-inference'].addEventListener('change', () => {
   resetAgentConnectionTest();
@@ -1153,6 +1212,14 @@ function initSectionScrollspy() {
   for (const section of sections) observer.observe(section);
 }
 
+function focusSystemPromptFromHash() {
+  if (window.location.hash !== '#system-prompt-block') return;
+  els['system-prompt-block']?.scrollIntoView({ block: 'center' });
+  els['system-prompt']?.focus({ preventScroll: true });
+}
+
 initSectionScrollspy();
 wireJobBoardPermission(els['btn-ats-permission'], els['ats-permission-status']);
+focusSystemPromptFromHash();
+window.addEventListener('hashchange', focusSystemPromptFromHash);
 connect();

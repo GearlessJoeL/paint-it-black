@@ -268,7 +268,8 @@
   input[type="password"],
   input[type="text"],
   input[type="file"],
-  select {
+  select,
+  textarea {
     inline-size: 100%;
     border: 1px solid var(--border-input);
     border-radius: var(--radius-md);
@@ -291,6 +292,18 @@
       border-color: var(--border-strong);
       box-shadow: 0 0 0 3px var(--focus-ring);
     }
+  }
+
+  textarea {
+    font: inherit;
+    font-size: 13.5px;
+    line-height: 1.5;
+    padding: 10px 12px;
+    resize: vertical;
+    field-sizing: content;
+    block-size: auto;
+    min-block-size: 8lh;
+    max-block-size: 22lh;
   }
 
   select {
@@ -826,6 +839,50 @@
 
   .check-field .hint {
     margin: 2px 0 0;
+  }
+
+  .system-prompt-block {
+    margin-block-start: 18px;
+    padding-block-start: 16px;
+    border-block-start: 1px solid var(--border-color);
+    scroll-margin-top: 24px;
+  }
+
+  .system-prompt-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-block-end: 6px;
+  }
+
+  .system-prompt-header label {
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .system-prompt-block #system-prompt-hint {
+    margin-block-end: 10px;
+  }
+
+  .system-prompt-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin-block-start: 10px;
+  }
+
+  .system-prompt-meta {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .system-prompt-footer button {
+    min-block-size: 32px;
+    padding: 5px 12px;
+    font-size: 12.5px;
   }
 
   input[type="checkbox"] {

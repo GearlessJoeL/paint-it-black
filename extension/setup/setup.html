@@ -257,6 +257,24 @@
             <p class="hint" id="fast-mode-hint" data-i18n="setup.fastModeHint">Use one writing polish pass instead of two.</p>
           </div>
         </div>
+        <div id="system-prompt-block" class="system-prompt-block" tabindex="-1">
+          <div class="system-prompt-header">
+            <label for="system-prompt" data-i18n="setup.systemPromptLabel">System prompt</label>
+            <span id="system-prompt-status" class="badge" role="status" data-i18n="setup.systemPromptDefault">Default</span>
+          </div>
+          <p class="hint" id="system-prompt-hint" data-i18n="setup.systemPromptHint">Customize writing tone, bullet structure, phrasing, and keyword prioritization for tailoring and chat edits. JSON output contracts, local contact masking, truthfulness checks, and page limits always stay enforced.</p>
+          <textarea
+            id="system-prompt"
+            name="systemPrompt"
+            rows="7"
+            maxlength="8000"
+            aria-describedby="system-prompt-hint system-prompt-meta"
+          ></textarea>
+          <div class="system-prompt-footer">
+            <p id="system-prompt-meta" class="hint system-prompt-meta" role="status" aria-live="polite"></p>
+            <button id="reset-system-prompt" class="secondary" type="button" data-i18n="setup.resetSystemPrompt" disabled>Reset to default</button>
+          </div>
+        </div>
       </section>
 
       <section id="browser-section" tabindex="-1" aria-labelledby="browser-title">

@@ -50,6 +50,7 @@ import {
   saveSettings,
   settingsWithDefaults,
 } from '../settings-store.js';
+import { isCustomSystemPrompt } from '../shared/system-prompt.js';
 import { applyI18n, getLanguage, isZh, normalizeLanguage, setLanguage, t, translateApiProviderLabel, translateEffortLabel } from '../shared/i18n.js';
 
 const TRACKING_QUERY_PARAMS = new Set([
@@ -221,6 +222,8 @@ const els = {
   selectedFolderName: document.getElementById('selected-folder-name'),
   btnPickFolder: document.getElementById('btn-pick-folder'),
   btnClearFolder: document.getElementById('btn-clear-folder'),
+  systemPromptStatus: document.getElementById('system-prompt-status'),
+  btnEditSystemPrompt: document.getElementById('btn-edit-system-prompt'),
   btnToggleLanguage: document.getElementById('btn-toggle-language'),
 
   toast: document.getElementById('app-toast'),
@@ -860,7 +863,15 @@ function renderComposerPills() {
   updateComposerExperienceAction();
 }
 
+function renderSystemPromptStatus() {
+  if (!els.systemPromptStatus) return;
+  els.systemPromptStatus.textContent = isCustomSystemPrompt(state.settings.systemPrompt)
+    ? t('sp.systemPromptCustomized')
+    : t('sp.systemPromptDefault');
+}
+
 function renderFolderState() {
+  renderSystemPromptStatus();
   if (!isFolderPickerSupported()) {
     els.selectedFolderName.textContent = t('sp.saveAsDialog');
     els.btnPickFolder.disabled = true;
@@ -3340,6 +3351,7 @@ async function handleOneClickGenerate() {
       masterResume: 'auto',
       ...backendRequestSettings(),
       fastMode: Boolean(state.settings.fastMode),
+      systemPrompt: state.settings.systemPrompt || '',
     },
   });
 }
@@ -3407,6 +3419,7 @@ async function handleChatSubmit(event, retry = null) {
       masterResume: 'auto',
       ...backendRequestSettings(),
       fastMode: Boolean(state.settings.fastMode),
+      systemPrompt: state.settings.systemPrompt || '',
     },
   });
 }
@@ -4392,6 +4405,7 @@ function wireEvents() {
     setConnectionTestStatus();
   };
   const openSettings = ({ focusModel = false } = {}) => {
+    renderSystemPromptStatus();
     connectionBaselines = {
       api: getHostedApiSettings(state.settings),
       local: getLocalApiSettings(state.settings),
@@ -4571,6 +4585,22 @@ function wireEvents() {
       showToast(t('sp.couldNotOpenAdvanced'), 'error');
     }
   });
+  els.btnEditSystemPrompt?.addEventListener('click', async () => {
+    const targetUrl = chrome.runtime.getURL('setup/setup.html#system-prompt-block');
+    const baseUrl = chrome.runtime.getURL('setup/setup.html');
+    try {
+      const existing = await chrome.tabs.query({ url: `${baseUrl}*` });
+      if (existing[0]?.id) {
+        await chrome.tabs.update(existing[0].id, { url: targetUrl, active: true });
+        if (existing[0].windowId) await chrome.windows.update(existing[0].windowId, { focused: true });
+      } else {
+        await chrome.tabs.create({ url: targetUrl });
+      }
+      if (els.settingsDialog.open) els.settingsDialog.close();
+    } catch {
+      showToast(t('sp.couldNotOpenAdvanced'), 'error');
+    }
+  });
 
   els.settingsDialog.addEventListener('submit', (event) => {
     if (event.submitter?.value === 'save' && els.agentSelect.value === 'local' && !validateLocalApiUrl()) {
@@ -4674,6 +4704,7 @@ function wireEvents() {
           if (editingBackend === 'local') void refreshLocalModels();
         }
       }
+      renderSystemPromptStatus();
       renderComposerPills();
       if (['serverUrl', 'agentId', 'apiProvider', 'apiKey', 'apiBaseUrl', 'setupComplete', 'inferencePolicy']
         .some((key) => previous[key] !== state.settings[key])) {
