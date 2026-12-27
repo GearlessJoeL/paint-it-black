@@ -4596,7 +4596,6 @@ function wireEvents() {
       } else {
         await chrome.tabs.create({ url: targetUrl });
       }
-      if (els.settingsDialog.open) els.settingsDialog.close();
     } catch {
       showToast(t('sp.couldNotOpenAdvanced'), 'error');
     }

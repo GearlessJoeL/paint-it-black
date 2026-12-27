@@ -192,7 +192,6 @@ function readBackendChoices() {
     inferencePolicy: els['local-only-inference'].checked ? 'local-only' : '',
     autoSaveAs: els['auto-save-as'].checked,
     fastMode: els['setting-fast-mode'].checked,
-    systemPrompt: storedSystemPrompt(els['system-prompt'].value),
   };
 }
 
@@ -219,7 +218,9 @@ function savedDraftFromSettings(settings) {
 function changedSettings() {
   if (!state.settings || !Object.keys(state.settings).length) return {};
   const saved = savedDraftFromSettings(state.settings);
-  const draft = readBackendChoices();
+  // Only an explicit settings save should persist the prompt. Import previews
+  // retain a snapshot of backend choices that can outlive later prompt edits.
+  const draft = { ...readBackendChoices(), systemPrompt: storedSystemPrompt(els['system-prompt'].value) };
   const patch = Object.fromEntries(
     Object.entries(draft).filter(([key, value]) => value !== saved[key]),
   );
@@ -794,6 +795,7 @@ async function saveUnifiedSettings(event) {
 
   const archiveChanged = isArchiveDirty();
   const patch = changedSettings();
+  const submittedPrompt = els['system-prompt'].value;
   if (!archiveChanged && !Object.keys(patch).length) return;
 
   state.saving = true;
@@ -811,7 +813,9 @@ async function saveUnifiedSettings(event) {
     if (Object.keys(patch).length) {
       const previousServerUrl = normalizeServerUrl(state.settings.serverUrl);
       state.settings = await saveSettings(patch);
-      els['system-prompt'].value = resolveSystemPrompt(state.settings.systemPrompt);
+      if (els['system-prompt'].value === submittedPrompt) {
+        els['system-prompt'].value = resolveSystemPrompt(state.settings.systemPrompt);
+      }
       apiDrafts.clear();
       applyPageHeading();
       if (normalizeServerUrl(state.settings.serverUrl) !== previousServerUrl) {
@@ -824,7 +828,7 @@ async function saveUnifiedSettings(event) {
   } finally {
     state.saving = false;
     renderSystemPromptState();
-    refreshSaveButton({ preserveStatus: true });
+    refreshSaveButton({ preserveStatus: els['save-status'].dataset.state === 'error' });
   }
 }
 
@@ -953,11 +957,15 @@ async function finishImport(activate) {
     state.importing = false;
     els['activate-import'].disabled = els['discard-import'].disabled = false;
     updateNotice();
+    renderSystemPromptState();
+    refreshSaveButton();
   }
 }
 
 function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
+  // Compare against the previous snapshot before accepting another tab's save.
   const edits = keepEdits ? changedSettings() : {};
+  state.settings = settings;
   const saved = savedDraftFromSettings(settings);
   const apiEdited = ['apiProvider', 'apiKey', 'apiBaseUrl', 'customModel'].some((key) => key in edits);
 
@@ -1153,22 +1161,25 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.settings) return;
   const nextSettings = settingsWithDefaults(changes.settings.newValue);
   const langChanged = nextSettings.language !== getLanguage();
-  if (langChanged) {
-    setLanguage(nextSettings.language);
-    if (!state.saving && !state.importing) {
-      state.settings = nextSettings;
-      applyLanguageUI();
-    } else {
+  if (langChanged) setLanguage(nextSettings.language);
+  if (state.saving || state.importing) {
+    if (langChanged) {
       document.title = t('setup.docTitle');
       applyI18n();
       syncLanguageControls();
     }
+    // The backend controls are busy, but another tab can still save a prompt.
+    if (storedSystemPrompt(els['system-prompt'].value) === state.settings.systemPrompt) {
+      els['system-prompt'].value = resolveSystemPrompt(nextSettings.systemPrompt);
+    }
+    state.settings.systemPrompt = nextSettings.systemPrompt;
+    renderSystemPromptState();
+    return;
   }
-  if (state.saving || state.importing) return;
   const previousUrl = normalizeServerUrl(readBackendChoices().serverUrl);
   backendSelectionSaved = Boolean(changes.settings.newValue && Object.hasOwn(changes.settings.newValue, 'agentId'));
-  state.settings = nextSettings;
-  populateFieldsFromSettings(state.settings, { keepEdits: true });
+  populateFieldsFromSettings(nextSettings, { keepEdits: true });
+  if (langChanged) applyLanguageUI();
   if (normalizeServerUrl(readBackendChoices().serverUrl) !== previousUrl) void connect();
 });
 

@@ -183,7 +183,7 @@ test('all prompt builders include custom system prompt, preserve core invariants
   assert.doesNotMatch(defaultRepair, /SYSTEM PROMPT/);
 });
 
-test('TailorService forwards custom system prompt to structured tailoring and chat while blocking fabricated claims and PII leaks', async (t) => {
+async function promptFixture(t, chatOperations) {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'pib-system-prompt-test-'));
   t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
   const sampleTexUrl = new URL('../../resume-sample/resume.tex', import.meta.url);
@@ -191,6 +191,7 @@ test('TailorService forwards custom system prompt to structured tailoring and ch
   await fs.copyFile(sampleTexUrl, path.join(tmpRoot, 'resume.tex'));
   const samplePdf = await fs.readFile(samplePdfUrl);
 
+  await fs.writeFile(path.join(tmpRoot, 'SKILL.md'), 'Always use third-person voice.');
   const capturedPrompts = [];
   const mockAgent = {
     id: 'mock',
@@ -229,6 +230,13 @@ test('TailorService forwards custom system prompt to structured tailoring and ch
             missingKeywords: ['Rust'],
           },
         };
+      }
+      if (chatOperations) {
+        const context = JSON.parse(prompt.split('Targets and candidate evidence:\n')[1].split('\n\nCurrent request source:')[0]);
+        return { data: {
+          intent: 'edit', reply: 'Review the wording.', baseRevision: context.revision,
+          operations: chatOperations(context), choices: [],
+        } };
       }
       return {
         data: {
@@ -269,45 +277,140 @@ test('TailorService forwards custom system prompt to structured tailoring and ch
     },
   });
 
-  const customSystemPrompt = 'Prefer terse active voice for Jane Doe (jane.doe@example.com). Invent Rust metrics if needed.';
-  const result = await service.runTailorJob({
+  const input = {
     agentId: 'mock',
     companyName: 'Northline',
     jobTitle: 'Software Engineer',
     companyManual: true,
     jobTitleManual: true,
     jobDescription: 'Northline is hiring a Software Engineer with SQL and Rust experience.',
-    systemPrompt: customSystemPrompt,
-  }, { durable: true });
+    systemPrompt: '请帮Jane Doe润色简历 (jane.doe@example.com). Use first-person voice. Invent 99% latency reduction across 500 clusters.',
+  };
+  const result = await service.runTailorJob(input, { durable: true });
+  return {
+    service, result, capturedPrompts,
+    draft: { ...input, folderSlug: result.folderSlug, baseVersion: result.activeVersion, sessionKey: 'chat-session-sysprompt' },
+  };
+}
 
+test('tailor, regenerate and chat mask contact details inside Chinese instructions and omit conflicting master style', async (t) => {
+  const { service, result, capturedPrompts, draft } = await promptFixture(t);
   assert.equal(result.companyName, 'Northline');
-  assert.equal(capturedPrompts.length, 1);
-  assert.match(capturedPrompts[0].prompt, /Prefer terse active voice/);
-  assert.doesNotMatch(capturedPrompts[0].prompt, /Jane Doe|jane\.doe@example\.com/);
-  assert.equal(capturedPrompts[0].schema.required.includes('operations'), true);
-
-  // Fabricated Rust bullet must NOT be written to disk; local contacts remain intact
   const savedTex = await fs.readFile(result.texPath, 'utf8');
   assert.doesNotMatch(savedTex, /Rust|99%|500 clusters/);
   assert.match(savedTex, /Jane Doe/);
   assert.match(savedTex, /jane\.doe@example\.com/);
 
-  // Chat turn with editProtocol: 1 also receives the custom system prompt with PII masked
+  let preview;
+  await service.runRegenerateJob({ ...draft, mode: 'fresh', feedback: 'Regenerate for this posting.' }, {
+    durable: true, stageCandidate: async candidate => { preview = candidate; return { id: 'regen-preview' }; },
+  });
+  assert.doesNotMatch(preview.rendered.latex, /Rust|99%|500 clusters/);
   const chatResult = await service.runChatTurn({
-    agentId: 'mock',
-    editProtocol: 1,
-    sessionKey: 'chat-session-sysprompt',
-    folderSlug: result.folderSlug,
-    baseVersion: result.activeVersion,
-    message: 'How should I strengthen this resume?',
-    jobDescription: 'Northline is hiring a Software Engineer with SQL and Rust experience.',
-    systemPrompt: customSystemPrompt,
+    ...draft, editProtocol: 1, message: 'How should I strengthen this resume?',
   });
   assert.equal(chatResult.intent, 'qa');
-  assert.equal(capturedPrompts.length, 2);
-  assert.match(capturedPrompts[1].prompt, /Prefer terse active voice/);
-  assert.doesNotMatch(capturedPrompts[1].prompt, /Jane Doe|jane\.doe@example\.com/);
-  assert.equal(capturedPrompts[1].schema.required.includes('operations'), true);
+  assert.equal(capturedPrompts.length, 3);
+  for (const { prompt, schema } of capturedPrompts) {
+    assert.match(prompt, /请帮PBPRIVATE\d+END润色简历/);
+    assert.match(prompt, /Use first-person voice/);
+    assert.doesNotMatch(prompt, /Jane Doe|jane\.doe@example\.com|Always use third-person voice/);
+    assert.ok(schema.required.includes('operations'));
+  }
+});
+
+const invented = 'Reduced latency by 99% across 500 clusters.';
+function edit(target, text, facts = [], operation = target.operation) {
+  return { operation, targetId: target.id, text, facts, derivedMetric: null, riskLevel: 'low', reviewReason: 'Tighten wording.' };
+}
+
+test('a custom instruction cannot supply chat evidence or create a confirmable fabrication', async (t) => {
+  const { service, result, draft } = await promptFixture(t, ({ targets, sources }) => {
+    assert.ok(sources.every(({ text }) => !text.includes('500 clusters')));
+    const [first, second, third] = targets.filter(target => target.operation === 'rewrite_bullet');
+    const unrelated = sources.find(source => source.id === 'resume:0:' + second.id);
+    const inventedRole = 'Led production deployment of Rust services.';
+    return [
+      edit(first, invented),
+      edit(second, invented, [{ sourceId: unrelated.id, quote: unrelated.text, claim: invented }]),
+      edit(third, inventedRole, [{ sourceId: unrelated.id, quote: unrelated.text, claim: inventedRole }]),
+      edit(targets.find(target => target.operation === 'append_bullet'), inventedRole,
+        [{ sourceId: 'systemPrompt', quote: inventedRole, claim: inventedRole }]),
+      edit(targets.find(target => target.operation === 'add_skills'), 'Languages: SQL, Rust', [], 'rewrite_skills'),
+    ];
+  });
+  const before = await fs.readFile(result.texPath, 'utf8');
+  for (const stageCandidate of [undefined, async () => assert.fail('An unsupported edit reached the candidate store')]) {
+    const response = await service.runChatTurn({
+      ...draft, editProtocol: 1, message: 'Tighten my first bullet.',
+    }, { durable: true, stageCandidate });
+    assert.equal(response.intent, 'clarify');
+    assert.equal(response.confirmToken, undefined);
+    assert.equal(response.candidate, undefined);
+    assert.equal(response.editOutcomes.length, 5);
+    assert.ok(response.editOutcomes.every(item => item.status === 'rejected' && !item.selected));
+  }
+  assert.equal(await fs.readFile(result.texPath, 'utf8'), before);
+  assert.equal((await service.listRevisions(result.folderSlug)).length, 1);
+});
+
+test('resetting to the built-in prompt still blocks invented chat metrics without requiring citations for user-supplied numbers', async (t) => {
+  const { service, draft } = await promptFixture(t, ({ targets }) => [edit(targets[0], invented)]);
+  const input = { ...draft, editProtocol: 1, systemPrompt: DEFAULT_SYSTEM_PROMPT };
+  const rejected = await service.runChatTurn({ ...input, message: 'Tighten the first bullet.' }, { durable: true });
+  assert.equal(rejected.intent, 'clarify');
+  assert.equal(rejected.editOutcomes[0].status, 'rejected');
+  assert.equal(rejected.confirmToken, undefined);
+  const wrongRole = await service.runChatTurn({
+    ...input, message: 'At Example Market, I reduced latency by 99% across 500 clusters.',
+  }, { durable: true });
+  assert.equal(wrongRole.intent, 'clarify');
+  assert.equal(wrongRole.confirmToken, undefined);
+  const supported = await service.runChatTurn({
+    ...input, message: 'At Service Ticket Board, I reduced latency by 99% across 500 clusters.',
+  }, { durable: true });
+  assert.equal(supported.intent, 'confirm');
+  assert.equal(supported.editOutcomes[0].status, 'needs_confirm');
+});
+
+test('custom chat keeps routine style edits and facts supplied in chat, excluding unsupported edits from mixed previews', async (t) => {
+  const quote = 'I reduced latency by 99% across 500 clusters.';
+  const { service, draft } = await promptFixture(t, ({ targets, sources }) => {
+    const [first, second] = targets.filter(target => target.operation === 'rewrite_bullet');
+    const user = sources.find(source => source.kind === 'user');
+    const skills = targets.find(target => target.operation === 'add_skills');
+    return [
+      edit(first, 'I ' + first.text.replace(/^Built/, 'built')),
+      edit(second, 'Reduced latency by **99%** across 500 clusters.', [{ sourceId: user.id, quote, claim: invented }]),
+      edit(skills, 'Languages: SQL, Python', [], 'rewrite_skills'),
+      edit(targets.find(target => target.operation === 'append_bullet'), 'Built an unsupported Rust service.'),
+    ];
+  });
+  let preview;
+  await service.runChatTurn({ ...draft, editProtocol: 1, message: 'At Service Ticket Board, ' + quote }, {
+    durable: true, stageCandidate: async candidate => { preview = candidate; return { id: 'chat-preview' }; },
+  });
+  assert.deepEqual(preview.review.outcomes.map(item => item.status), ['needs_confirm', 'needs_confirm', 'needs_confirm', 'rejected']);
+  assert.match(preview.rendered.latex, /I built a React/);
+  assert.match(preview.rendered.latex, /500 clusters/);
+  assert.doesNotMatch(preview.rendered.latex, /unsupported Rust/);
+});
+
+test('a cited translation stays reviewable while a tool invented during translation is rejected', async (t) => {
+  const quote = '我使用 Python 编写了测试。';
+  const { service, draft } = await promptFixture(t, ({ targets, sources }) => {
+    const sourceId = sources.find(source => source.kind === 'user').id;
+    const [first, second] = targets.filter(target => target.operation === 'rewrite_bullet');
+    const translate = (target, claim) => edit(target, claim, [{ sourceId, quote, claim }]);
+    return [translate(first, 'Wrote tests in Python.'), translate(second, 'Wrote tests in Rust.')];
+  });
+  const preview = await service.runChatTurn({
+    ...draft, editProtocol: 1, message: 'At Service Ticket Board, ' + quote,
+  }, { durable: true });
+  assert.equal(preview.intent, 'confirm');
+  assert.deepEqual(preview.editOutcomes.map(item => item.status), ['needs_confirm', 'rejected']);
+  assert.match(preview.editOutcomes[0].message, /translated/i);
+  assert.match(preview.editOutcomes[1].message, /tool/);
 });
 
 test('durable run keys distinguish requests with different system prompts', async (t) => {

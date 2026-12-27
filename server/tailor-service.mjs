@@ -697,7 +697,7 @@ export class TailorService {
         jobTitleManual: input.jobTitleManual, pageTitle: input.pageTitle }),
       `Job description (requirements only):\n${posting}`,
       ...(promptSection ? [promptSection] : []),
-      ...(skillDoc ? [`Writing preferences (style only):\n${skillDoc.slice(0, 2400)}`] : []),
+      ...(!systemPrompt && skillDoc ? [`Writing preferences (style only):\n${skillDoc.slice(0, 2400)}`] : []),
       `Current user request: ${userMessage || ''}`,
       ...(degreeMatch ? [degreeMatch] : []),
       `Editable targets and candidate sources:\n${JSON.stringify(context)}`,
@@ -1781,7 +1781,7 @@ export class TailorService {
     const keepSeparateBullet = /\b(?:as (?:a )?|in (?:its )?own |(?:add|create) (?:a )?)(?:separate|standalone|new) bullet\b|\b(?:own|separate|standalone) bullet\b|(?:单独|獨立|独立|单列|單列)(?:加|写|寫|列|成)?(?:一条|一條|一项|一項)?/iu.test(userMessage);
     const resolvePlan = (candidate) => resolveStructuredEdit({
       tex: baseTexForSlots, revisionId: baseVersion, prepared, payload: candidate, privacy, verbatim,
-      allowRoutineRewrite: true,
+      requireCitations: Boolean(systemPrompt),
     });
     const prompt = prepared ? buildStructuredChatPrompt(structuredPromptOptions) : buildChatPrompt({
       privacy,
