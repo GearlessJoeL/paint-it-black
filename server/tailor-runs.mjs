@@ -33,7 +33,7 @@ export function createTailorRuns(dataDir) {
   function keyFor(route, body) {
     return createHash('sha256').update(JSON.stringify([route, body.resumeId || '', body.baseVersion ?? null,
       body.sourceUrl || '', body.folderSlug || '', body.messageId || '', body.jobDescription || '',
-      body.message || body.feedback || body.userPrompt || '', body.pageTarget ?? null, body.mode || '',
+      body.message || body.feedback || body.userPrompt || '', body.systemPrompt || '', body.pageTarget ?? null, body.mode || '',
       body.agentId || '', body.apiProvider || '', body.apiBaseUrl || '', body.model || '', body.replacesCandidateId || '',
     ])).digest('hex');
   }

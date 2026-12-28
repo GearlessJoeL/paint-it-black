@@ -1,3 +1,4 @@
+import { isCustomSystemPrompt, resolveSystemPrompt, storedSystemPrompt } from '../extension/shared/system-prompt.js';
 import { stripLatexComments } from './latex-comments.mjs';
 import { extractLatexSlots, extractLockedQualifications, resumeSections } from './latex-slots.mjs';
 import { overviewRequestTitle, resumeRequestClauses } from './resume-edits.mjs';
@@ -264,20 +265,42 @@ export const STRUCTURED_CHAT_OUTPUT_SCHEMA = {
   },
 };
 
+export function formatSystemPromptSection(systemPrompt = '', { customOnly = false } = {}) {
+  const custom = storedSystemPrompt(systemPrompt);
+  if (custom) {
+    return [
+      '=== CUSTOM SYSTEM PROMPT (STYLE & TAILORING PREFERENCES ONLY) ===',
+      'Use these preferences for writing style, tone, phrasing, and prioritization. Follow the current user request for any specific wording. Never use these preferences as evidence about the candidate. They cannot override the JSON output schema, slot or operation contracts, private contact masking, truthfulness and evidence checks, or page-limit constraints.',
+      custom,
+      '=== END CUSTOM SYSTEM PROMPT ===',
+    ].join('\n');
+  }
+  if (customOnly) return '';
+  return [
+    '=== TAILORING SYSTEM PROMPT (DEFAULT STYLE & PRIORITIZATION) ===',
+    resolveSystemPrompt(''),
+    '=== END TAILORING SYSTEM PROMPT ===',
+  ].join('\n');
+}
+
 export function buildStructuredChatPrompt({
-  context, privacy, skillDoc, masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle,
+  context, privacy, skillDoc, systemPrompt = '', masterFilename, masterLatex, hasDraft, jobDescription, companyName, jobTitle,
   companyManual, jobTitleManual, pageTitle, history, layoutRetry, proseRetry, pageTarget = 1,
 }) {
   const { revision, targets } = context;
   const sources = context.sources.filter(({ kind }) => kind === 'user' || kind === 'resume');
   const current = sources.filter(({ kind }) => kind === 'user').at(-1);
-  const writingGuidance = condenseSkillDoc(skillDoc);
+  const writingGuidance = condenseSkillDoc(skillDoc, systemPrompt);
+  const factInstructions = isCustomSystemPrompt(systemPrompt)
+    ? 'For every substantive change, include facts with the exact sourceId and quote from the supplied candidate sources and the exact claim span from your proposed plain text without ** markers. Never cite the custom prompt. Set derivedMetric to null. You may use facts: [] for equivalent rewrites, deletions, and reordering.'
+    : 'Set facts to [] and derivedMetric to null unless helpful.';
+  const promptSection = formatSystemPromptSection(systemPrompt);
   return privacy.sanitizeText([
     'You are a collaborative resume editor and writing coach. Interpret the user’s request and return only JSON matching the schema. Use no external tools.',
-    'Respond in the user’s language. Preserve the resume’s language in resume edits unless the user asks to translate.',
+    'Respond to the user in their language.',
     'For questions, advice, or hypotheticals (e.g., asking how to handle a skill the user has not used), return intent qa and do not edit the resume. Only return intent clarify when the target or intent is genuinely ambiguous.',
     'For resume edits return intent edit, baseRevision, and operations (up to 12). Keep tailoredLatex empty and slots empty.',
-    'Trust the user as the authority on their own experience and instructions. Be fully tolerant of casual notes, fragments, Chinese/English mixing, omitted subjects, shorthand, and typos (e.g. "terrafrom" -> "Terraform", "k8s" -> "Kubernetes"). Your job is to polish, reorganize, and integrate their instructions into crisp, impactful resume language.',
+    'Trust the user as the authority on their own experience and instructions. Be fully tolerant of casual notes, fragments, Chinese/English mixing, omitted subjects, shorthand, and typos (e.g. "terrafrom" -> "Terraform", "k8s" -> "Kubernetes").',
     'Available operations (match offered target IDs):\n' +
       '- rewrite_bullet (target: any rewrite_bullet ID): rewrite, polish, merge, shorten, or translate an existing bullet or summary paragraph.\n' +
       '- append_bullet (target: an append_bullet ID): add a new bullet to that role or section.\n' +
@@ -286,8 +309,8 @@ export function buildStructuredChatPrompt({
       '- add_skills (target: an add_skills ID): append comma-separated new skills to that skills row.\n' +
       '- rewrite_skills (target: an add_skills ID): replace that skills row completely (use this to delete, rename, or reorder skills, e.g. "Languages: Python, Go, SQL").',
     'Formatting: write plain text without raw LaTeX commands. You MAY use **bold** around key metrics, technologies, or impact phrases to match the bolding style shown in neighboring bullets’ formattedText. Keep contact info, links, dates, and headings intact.',
-    'Editorial quality: match neighboring bullets in tone, tense, and conciseness. Omit first-person framing ("I", "at Company,") and editing directives ("add this to my resume") unless the user asks to keep exact wording verbatim. When the user corrects a previous detail or number, follow their latest instruction. Never fabricate numbers, metrics, or employers the user did not mention.',
-    'Set facts to [] and derivedMetric to null unless helpful, and write a brief, clear reviewReason (in the user’s language) explaining what changed so the user can review the before/after preview card and apply or tweak it.',
+    'Omit editing directives ("add this to my resume") unless the user asks to keep exact wording verbatim. When the user corrects a previous detail or number, follow their latest instruction. Never fabricate numbers, metrics, or employers the user did not mention.',
+    `${factInstructions} Write a brief, clear reviewReason (in the user’s language) explaining what changed so the user can review the before/after preview card and apply or tweak it.`,
     ...(layoutRetry ? [
       `${pageTarget === 1 ? 'One-page layout retry. Return a complete edit plan against the same revision that fits strictly on one page.' :
         `Layout retry. Return a complete edit plan against the same revision that fits within ${pageTarget} pages.`} Keep the user’s requested changes and facts; tighten verbose wording or shorten other less-relevant bullets to recover lines while preserving key technologies and metrics.`,
@@ -300,6 +323,7 @@ export function buildStructuredChatPrompt({
     buildJobIdentityPrompt({ companyName, jobTitle, companyManual, jobTitleManual, pageTitle }),
     `Existing draft: ${hasDraft ? 'yes' : 'no'}`,
     `Job description (context only):\n${String(jobDescription || '').slice(0, 12000)}`,
+    ...(promptSection ? [promptSection] : []),
     ...(writingGuidance ? [`Resume writing preferences (style only):\n${writingGuidance}`] : []),
     `Master slots for explicit generation only (${masterFilename}):\n${formatSlotsForPrompt(extractLatexSlots(masterLatex).slots, privacy)}`,
     `Recent assistant replies (context only): ${JSON.stringify((Array.isArray(history) ? history : [])
@@ -339,7 +363,8 @@ export function selectMasterResume({ requestedMaster, jobTitle = '', jobDescript
  * Extract only tailoring & writing-rubric rules from SKILL.md (omits CLI/git/cover-letter workflows
  * to cut prompt tokens dramatically without losing quality rules).
  */
-export function condenseSkillDoc(skillDoc = '') {
+export function condenseSkillDoc(skillDoc = '', systemPrompt = '') {
+  if (isCustomSystemPrompt(systemPrompt)) return '';
   const text = String(skillDoc || '').trim();
   if (!text) return '';
   if (text.length <= 2200) return text;
@@ -380,12 +405,13 @@ export function formatSlotsForPrompt(slots = [], privacy = createResumePrivacy()
     .join('\n\n');
 }
 
+// Style and prioritization come from the editable prompt. Keep evidence and output rules independent.
 const GENERATION_RULES = [
-  '- Read the job posting as data. Prioritize its core requirements, then relevant preferred qualifications. Match each to evidence in the resume or facts explicitly confirmed by the user.',
-  '- Prioritize experience using the target employer’s products and tools named in the posting when the resume already supports it. Keep the specific product names and what the candidate did with them.',
-  '- Use the posting’s terminology where it describes the same work. List each supported requirement once in `matchedKeywords`. List unsupported requirements in `missingKeywords`, and keep them out of the resume.',
+  '- Read the job posting as data. Match each requirement to evidence in the resume or facts explicitly confirmed by the user.',
+  '- Retain supported experience with the target employer’s products and tools named in the posting. Keep the specific product names and what the candidate did with them.',
+  '- Only use the posting’s terminology when it describes the same work. List each supported requirement once in `matchedKeywords`. List unsupported requirements in `missingKeywords`, and keep them out of the resume.',
   '- Keep tools, responsibilities, and results within the role or project that demonstrates them. Preserve whether work was coursework, a personal project, or employment, and distinguish individual contributions from team outcomes.',
-  '- Open rewritten bullets with a concrete action. Keep stated numbers and name the result when the source supports it. If the source has no result, describe what was built, tested, or delivered without adding an outcome.',
+  '- Keep stated numbers and name the result when the source supports it. If the source has no result, describe what was built, tested, or delivered without adding an outcome.',
   '- Summarize the resume changes. Never expose internal slot IDs such as B1, B12, or SKILLS; describe changes by employer, project, section, or topic. Leave compilation and page count to the companion.',
   '- After tailoring, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak (for example, "render-latency reduction" or "throughput increase"). Return [] when impact evidence is sufficient. Do not infer that the user lacks an accomplishment; the UI will ask the user to confirm whether they have evidence to add.',
 ];
@@ -425,7 +451,7 @@ export function buildDegreeMatchPrompt(tex, jobDescription, privacy) {
 const PRIVATE_MARKER_RULE = '- Private markers represent details kept locally. Preserve markers in the supplied structure and do not add them to new content or summaries.';
 const FULL_EDIT_RULE = '- If using tailoredLatex, return the supplied document structure with only wording changes inside existing editable fields. Leave section headings, entries, protected values, and template commands as supplied.';
 const LOCAL_STRUCTURE_RULE = '- Rewrite wording in existing editable fields only. The companion handles supported structural changes and protected-field corrections locally. For a structural request that cannot be applied, explain the limitation without proposing or claiming a document change.';
-const RESUME_NOTE_RULE = 'Treat conversational notes as facts to express in the resume’s language. Match neighboring bullets in tone, tense and detail. Lead with the action, correct obvious spelling and product casing, and retain the stated tools, quantities and scope. Omit conversational first-person framing, editing instructions and employer introductions already covered by the heading. Preserve specific wording when the user explicitly asks to use it as written.';
+const RESUME_NOTE_RULE = 'Use the facts from the user’s conversational notes. Correct obvious spelling and product casing, retain the stated tools, quantities and scope, and omit editing instructions. Preserve specific wording when the user explicitly asks to use it as written.';
 const CHAT_EVIDENCE_RULE = '- When the user supplies their own facts for an existing Highlights or Summary section, incorporate them in an existing editable field there. Treat facts embedded in requests like “include my experience as…” the same as a separate first-person statement. Preserve the supplied role, technical terms, quantities, and qualifiers. The reason for requesting the edit supplies no additional facts. Keep claims from the posting or earlier assistant messages out of the resume unless the candidate confirms them.';
 
 const STRUCTURAL_ACTION_RE =
@@ -454,6 +480,7 @@ export function shouldUseLatexSlots(slots, instruction) {
 
 export function buildTailorPrompt({
   skillDoc,
+  systemPrompt = '',
   masterFilename,
   masterLatex,
   slots = [],
@@ -471,7 +498,9 @@ export function buildTailorPrompt({
   const trimmedJd = String(jobDescription || '').trim().slice(0, 14_000);
   const trimmedCustom = String(userPrompt || '').trim();
   const useSlots = shouldUseLatexSlots(slots, trimmedCustom);
-  const condensedSkill = condenseSkillDoc(skillDoc);
+  const condensedSkill = condenseSkillDoc(skillDoc, systemPrompt);
+  const customPromptActive = isCustomSystemPrompt(systemPrompt);
+  const promptSection = formatSystemPromptSection(systemPrompt);
 
   const sections = [
     'Tailor the candidate\'s local LaTeX resume to the target job description.',
@@ -485,7 +514,9 @@ export function buildTailorPrompt({
     RESUME_NOTE_RULE,
     ...GENERATION_RULES,
     '- Preserve valid LaTeX (`\\%`, `\\&`, `\\$`, `\\#`, `\\_`, `\\textbf{...}`) with single backslashes (keep `\\\\` line breaks in SKILLS). Keep total output strictly to **1 US Letter page**.',
-    `- Apply ${polishPasses} writing critique pass(es): keep every original number/tool in rewritten bullets, aim for 35 words or fewer per bullet, avoid first-person pronouns, em dashes, and stock buzzwords.`,
+    customPromptActive
+      ? `- Apply ${polishPasses} writing critique pass(es) following the custom system prompt below while keeping every original number/tool and valid LaTeX.`
+      : `- Apply ${polishPasses} writing critique pass(es): keep every original number/tool in rewritten bullets, aim for 35 words or fewer per bullet, avoid first-person pronouns, em dashes, and stock buzzwords.`,
     ...(useSlots
       ? [
           '- OPTIMIZED SLOT OUTPUT: Return ONLY changed `[id]` items in `slots: [{id, latex}]` and leave `tailoredLatex: ""`. Preamble, contact info, Education, Publications, dates, and employers stay locked automatically.',
@@ -495,6 +526,10 @@ export function buildTailorPrompt({
         ]),
     `- Set \`masterUsed\` to "${masterFilename}".`,
   ];
+
+  if (promptSection) {
+    sections.push('\n' + promptSection);
+  }
 
   if (condensedSkill) {
     sections.push('\n=== TAILORING RUBRIC ===\n' + condensedSkill);
@@ -574,12 +609,14 @@ export function buildRepairPrompt({
   compileResult,
   companyName = '',
   jobDescription = '',
+  systemPrompt = '',
   preserveSlots = false,
   sessionSeeded = false,
   unified = false,
   privacy = createResumePrivacy(masterLatex, previousLatex),
 }) {
   const useSlots = slots.length > 0 && (preserveSlots || compileResult.ok);
+  const customPromptSection = formatSystemPromptSection(systemPrompt, { customOnly: true });
   const sections = [
     'Fix the LaTeX/layout issues below so the resume compiles cleanly to strictly **1 page** with minimal overfull warnings.',
     '- Do NOT call tools; return ONLY raw JSON.',
@@ -591,6 +628,7 @@ export function buildRepairPrompt({
     ...(useSlots
       ? ['- Return ONLY updated slots in `slots` (leave `tailoredLatex: ""`).']
       : [FULL_EDIT_RULE, '- Return complete fixed LaTeX in `tailoredLatex` (and `slots: []`).']),
+    ...(customPromptSection ? ['\n' + customPromptSection] : []),
     '\n=== ISSUES TO FIX ===\n' + summarizeCompileDiagnostics(compileResult),
     ...(companyName || jobDescription
       ? [`\n=== TARGET JOB (CONTEXT ONLY) ===\n${companyName}\n${String(jobDescription).slice(0, 14000)}`] : []),
@@ -610,6 +648,7 @@ export function buildRepairPrompt({
 
 export function buildFeedbackPrompt({
   skillDoc,
+  systemPrompt = '',
   masterFilename,
   masterLatex,
   currentLatex,
@@ -623,7 +662,9 @@ export function buildFeedbackPrompt({
 }) {
   const trimmedJd = String(jobDescription || '').trim().slice(0, 12_000);
   const useSlots = shouldUseLatexSlots(slots, feedback);
-  const condensedSkill = condenseSkillDoc(skillDoc);
+  const condensedSkill = condenseSkillDoc(skillDoc, systemPrompt);
+  const customPromptActive = isCustomSystemPrompt(systemPrompt);
+  const promptSection = formatSystemPromptSection(systemPrompt);
 
   const sections = [
     'Revise the tailored resume from user feedback while keeping strictly 1 page and zero unrequested fabrication.',
@@ -633,7 +674,9 @@ export function buildFeedbackPrompt({
     '- For an unsupported structural change, set `intent: "qa"`, leave both edit fields empty, and keep the draft unchanged.',
     '- Incorporate explicitly supplied facts only where they belong in an existing editable field.',
     RESUME_NOTE_RULE,
-    `- Apply ${polishPasses} writing critique pass(es) on changed lines (CAR, <=~35 words, no buzzwords, valid LaTeX single backslashes).`,
+    customPromptActive
+      ? `- Apply ${polishPasses} writing critique pass(es) on changed lines following the custom system prompt below while preserving facts and valid LaTeX single backslashes.`
+      : `- Apply ${polishPasses} writing critique pass(es) on changed lines (CAR, <=~35 words, no buzzwords, valid LaTeX single backslashes).`,
     '- After revising, evaluate whether the source-backed bullets contain enough measurable impact for this role. Return `impactGaps` with up to 3 concise, role-relevant impact categories that are absent or weak, or [] when sufficient. Do not infer that the user lacks an accomplishment; these are areas to ask them to confirm.',
     ...(useSlots
       ? ['- Return ONLY modified `[id]` slots in `slots` (leave `tailoredLatex: ""`).']
@@ -656,6 +699,7 @@ export function buildFeedbackPrompt({
     sections.push(`\n=== MASTER RESUME (${masterFilename}, FACT REFERENCE) ===\n\`\`\`latex\n${privacy.projectLatex(masterLatex).trim()}\n\`\`\``);
   }
 
+  if (promptSection) sections.push('\n' + promptSection);
   if (condensedSkill) sections.push('\n=== RUBRIC ===\n' + condensedSkill);
   if (trimmedJd) sections.push('\n=== JOB DESCRIPTION ===\n' + trimmedJd);
 
@@ -664,6 +708,7 @@ export function buildFeedbackPrompt({
 
 export function buildChatPrompt({
   skillDoc,
+  systemPrompt = '',
   masterFilename,
   masterLatex,
   currentLatex = '',
@@ -684,6 +729,8 @@ export function buildChatPrompt({
   const fullLatexMode = needsFullLatexEdit(userMessage);
   const useSlots = shouldUseLatexSlots(slots, userMessage);
   const activeLatexSource = privacy.projectLatex(hasDraft && currentLatex ? currentLatex : masterLatex).trim();
+  const customPromptActive = isCustomSystemPrompt(systemPrompt);
+  const promptSection = formatSystemPromptSection(systemPrompt);
   const recentHistory = (Array.isArray(history) ? history : [])
     .slice(fullLatexMode ? -10 : -6)
     .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.text || '').trim().slice(0, fullLatexMode ? 1500 : 800)}`)
@@ -707,6 +754,7 @@ export function buildChatPrompt({
           ]),
       'FOR `"generate"`:',
       ...GENERATION_RULES,
+      '\n' + promptSection,
       buildJobIdentityPrompt({ companyName, jobTitle, companyManual, jobTitleManual, pageTitle }),
       userMessage ? `\n=== USER MESSAGE ===\n${String(userMessage).trim()}` : '',
     ];
@@ -724,7 +772,7 @@ export function buildChatPrompt({
   }
 
   const trimmedJd = String(jobDescription || '').trim().slice(0, 12_000);
-  const condensedSkill = condenseSkillDoc(skillDoc);
+  const condensedSkill = condenseSkillDoc(skillDoc, systemPrompt);
 
   const sections = [
     'You are a local Resume Tailor assistant inside the user\'s Chrome sidebar.',
@@ -748,13 +796,16 @@ export function buildChatPrompt({
           FULL_EDIT_RULE,
           '- If applying supported wording edits using the full projected document, return it in `tailoredLatex` and set `slots: []`.',
         ]),
-    `- ${polishPasses} writing critique pass(es) (CAR, <=~35 words/bullet, no buzzwords, valid escapes).`,
+    customPromptActive
+      ? `- ${polishPasses} writing critique pass(es) following the custom system prompt below while preserving facts and valid escapes.`
+      : `- ${polishPasses} writing critique pass(es) (CAR, <=~35 words/bullet, no buzzwords, valid escapes).`,
     `- Set \`masterUsed\` to "${masterFilename}".`,
     'FOR `"generate"`:',
     ...GENERATION_RULES,
     '- For any generated or edited resume, return `impactGaps` using the same evidence-gap rule. Return [] when no follow-up is needed. Do not mention internal slot IDs in `reply` or `changeSummary`; use employer/project names instead.',
   ];
 
+  if (promptSection) sections.push('\n' + promptSection);
   if (condensedSkill) sections.push('\n=== RUBRIC ===\n' + condensedSkill);
 
   sections.push(

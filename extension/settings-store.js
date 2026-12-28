@@ -1,3 +1,5 @@
+import { storedSystemPrompt } from './shared/system-prompt.js';
+
 export const DEFAULT_SETTINGS = {
   serverUrl: 'http://127.0.0.1:8787',
   agentId: 'antigravity',
@@ -11,6 +13,7 @@ export const DEFAULT_SETTINGS = {
   autoSaveAs: false,
   fastMode: true,
   language: 'en',
+  systemPrompt: '',
 };
 
 export const API_PROVIDER_LABELS = {
@@ -45,6 +48,7 @@ export function settingsWithDefaults(stored) {
     ...stored,
     masterResume: 'auto',
     language: normalizeLanguageSetting(stored?.language ?? DEFAULT_SETTINGS.language),
+    systemPrompt: storedSystemPrompt(stored?.systemPrompt),
   };
   if (settings.agentId === 'api' && settings.model) {
     settings.customModel ||= settings.model;

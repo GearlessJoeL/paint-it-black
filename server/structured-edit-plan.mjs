@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
+import { ExperienceLibraryError } from './experience-library-error.mjs';
+import { validateExperienceRewrite } from './experience-rewrite.mjs';
 import { applyStructuredEdits, describeStructuredEditDocument, stripInlineMarkdown } from './structured-edit-document.mjs';
-import { equivalentEditClaim } from './structured-edit-evidence.mjs';
+import {
+  changesExperienceMeasurements, equivalentEditClaim, equivalentRoutineEditClaim, evaluateVerifiedEdit,
+  hasUnsupportedChatMeasurement,
+} from './structured-edit-evidence.mjs';
 import { issueExperienceToken, structuredExperienceTargets } from './structured-edit-experiences.mjs';
 
 const MAX_THREADS = 64;
@@ -201,8 +206,64 @@ function defaultReviewMessage(operation) {
   return 'Review the polished wording below and click Apply.';
 }
 
+// The style prompt is persistent and never a candidate source. Check the
+// actual wording before it can enter either a preview token or a staged draft.
+function verifyChatEvidence({ operation, target, appliedText, step, sources, verbatim, requireCitations }) {
+  if (operation === 'delete_bullet' || operation === 'reorder_bullets') return null;
+  let text = stripInlineMarkdown(appliedText);
+  if (step.derivedMetric) {
+    // A calculated percentage may be absent from the source. Verify the
+    // cited range and arithmetic rather than trusting the proposed number.
+    if (!requireCitations) {
+      return evaluateVerifiedEdit({
+        operation, text, facts: step.facts, sources, targetRoleId: target.roleId,
+        derivedMetric: step.derivedMetric, allowRoutineRewrite: true,
+      });
+    }
+    return { reason: 'State the measured result in chat before adding it to the resume.' };
+  }
+  if (hasUnsupportedChatMeasurement(text, sources, target.roleId)) {
+    return { reason: 'State the measured result and the role it belongs to in chat before adding it to the resume.' };
+  }
+  if (!requireCitations) return null;
+  if (operation === 'rewrite_bullet' && !changesExperienceMeasurements(target.text, text) &&
+      equivalentRoutineEditClaim(target.text, text)) return null;
+
+  if (operation === 'rewrite_skills') {
+    // Reordering and removing existing skills need no new citations. Check
+    // added terms separately, including changes to the label before a colon.
+    const terms = value => value.split(/[,;:·|]/u).map(term => term.trim()).filter(Boolean);
+    const previous = new Set(terms(target.text).map(term => term.toLowerCase()));
+    text = terms(text).filter(term => !previous.has(term.toLowerCase())).join(', ');
+    if (!text) return null;
+    operation = 'add_skills';
+  }
+  const check = evaluateVerifiedEdit({
+    operation, text, facts: step.facts, sources, targetRoleId: target.roleId,
+    allowRoutineRewrite: true,
+    exactUserSourceId: verbatim ? sources.findLast(source => source.kind === 'user')?.id : undefined,
+  });
+  if (check.status !== 'needs_confirm') return check;
+
+  // A translation cannot pass the same-language wording comparison. Require
+  // matching measurements, tools and ownership, then flag it for review.
+  const han = /\p{Script=Han}/u;
+  if (!step.facts.every(({ quote, claim }) => han.test(quote) !== han.test(claim))) {
+    return { reason: 'I could not verify this wording. Provide the supporting fact and role in chat.' };
+  }
+  try {
+    for (const { quote, claim } of step.facts) {
+      validateExperienceRewrite({ text: quote, formatted: claim, target: target.role || {} });
+    }
+  } catch (error) {
+    if (error instanceof ExperienceLibraryError) return { reason: error.message };
+    throw error;
+  }
+  return check;
+}
+
 export function resolveStructuredEdit({
-  tex, revisionId, prepared, payload, privacy, confirmed = false, verbatim = null,
+  tex, revisionId, prepared, payload, privacy, confirmed = false, verbatim = null, requireCitations = false,
 }) {
   const { document } = prepared;
   const planned = payload.operations;
@@ -277,13 +338,20 @@ export function resolveStructuredEdit({
       continue;
     }
 
+    const evidence = !confirmed && verifyChatEvidence({
+      operation, target, appliedText, step, sources: prepared.sources, verbatim, requireCitations,
+    });
+    if (evidence?.reason) {
+      outcomes.push(outcome(operation, label, 'rejected', evidence.reason));
+      continue;
+    }
     usedTargets.add(target.id);
     const operationId = `op-${outcomes.length}`;
     const sourceQuote = summarizeSourceQuotes(step.facts, privacy);
     const originalText = ['rewrite_bullet', 'delete_bullet', 'rewrite_skills'].includes(operation)
       ? privacy.sanitizeText(target.formattedText || target.text)
       : '';
-    const reviewReason = safeText(step.reviewReason, 240) || defaultReviewMessage(operation);
+    const reviewReason = evidence?.reviewReason || safeText(step.reviewReason, 240) || defaultReviewMessage(operation);
     const normalizedStep = {
       ...step,
       operation,

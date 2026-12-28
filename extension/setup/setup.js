@@ -16,6 +16,13 @@ import { wireJobBoardPermission } from '../shared/job-permissions.js';
 import { companionFetch, pairCompanion, pairCompanionWithCode } from '../companion-client.js';
 import { pdfTabUrl } from '../pdf-files.js';
 import { MASTER_CHANGED_KEY, masterLabel, readMasterContext, showMasterChange } from '../shared/master-change.js';
+import {
+  DEFAULT_SYSTEM_PROMPT,
+  MAX_SYSTEM_PROMPT_LENGTH,
+  normalizeSystemPrompt,
+  resolveSystemPrompt,
+  storedSystemPrompt,
+} from '../shared/system-prompt.js';
 import { applyI18n, getLanguage, isZh, normalizeLanguage, setLanguage, t } from '../shared/i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +39,7 @@ const ids = [
   'import', 'progress', 'error', 'success', 'success-detail', 'review-pdf', 'resume-folder',
   'success-title', 'import-capabilities', 'activate-import', 'discard-import', 'resume-folder-hint',
   'done', 'setup-form', 'auto-save-as', 'setting-fast-mode', 'save-settings', 'save-status',
+  'system-prompt-block', 'system-prompt', 'system-prompt-status', 'system-prompt-meta', 'reset-system-prompt',
   'btn-ats-permission', 'ats-permission-status',
   'btn-setup-lang-toggle', 'setup-lang-toggle-label', 'btn-pref-lang-en', 'btn-pref-lang-zh',
 ];
@@ -203,13 +211,16 @@ function savedDraftFromSettings(settings) {
     inferencePolicy: normalized.inferencePolicy || '',
     autoSaveAs: Boolean(normalized.autoSaveAs),
     fastMode: Boolean(normalized.fastMode),
+    systemPrompt: storedSystemPrompt(normalized.systemPrompt),
   };
 }
 
 function changedSettings() {
   if (!state.settings || !Object.keys(state.settings).length) return {};
   const saved = savedDraftFromSettings(state.settings);
-  const draft = readBackendChoices();
+  // Only an explicit settings save should persist the prompt. Import previews
+  // retain a snapshot of backend choices that can outlive later prompt edits.
+  const draft = { ...readBackendChoices(), systemPrompt: storedSystemPrompt(els['system-prompt'].value) };
   const patch = Object.fromEntries(
     Object.entries(draft).filter(([key, value]) => value !== saved[key]),
   );
@@ -219,6 +230,33 @@ function changedSettings() {
     patch.customModel = draft.customModel;
   }
   return patch;
+}
+
+function renderSystemPromptState() {
+  const raw = els['system-prompt'].value;
+  const normalized = normalizeSystemPrompt(raw);
+  const draftStored = storedSystemPrompt(raw);
+  const savedStored = storedSystemPrompt(state.settings.systemPrompt);
+  const customized = Boolean(draftStored);
+  const dirty = draftStored !== savedStored;
+  const differsFromDefault = normalized !== DEFAULT_SYSTEM_PROMPT;
+
+  els['system-prompt-status'].textContent = customized
+    ? t('setup.systemPromptCustomized')
+    : t('setup.systemPromptDefault');
+  els['system-prompt-status'].dataset.ready = String(customized);
+  els['reset-system-prompt'].disabled = state.importing || state.saving || !differsFromDefault;
+
+  const stateText = !raw.trim()
+    ? t('setup.systemPromptEmptyUsesDefault')
+    : customized
+      ? (dirty ? t('setup.systemPromptMetaCustomizedUnsaved') : t('setup.systemPromptMetaCustomized'))
+      : (dirty ? t('setup.systemPromptMetaDefaultUnsaved') : t('setup.systemPromptMetaDefault'));
+  els['system-prompt-meta'].textContent = t('setup.systemPromptCount', {
+    used: raw.length,
+    max: MAX_SYSTEM_PROMPT_LENGTH,
+    state: stateText,
+  });
 }
 
 function refreshSaveButton({ preserveStatus = false } = {}) {
@@ -259,6 +297,7 @@ function applyLanguageUI() {
     els['connection-status'].textContent = els.retry.disabled ? t('common.checking') : t('setup.notConnected');
   }
   renderBackend({ preserveSaveStatus: true });
+  renderSystemPromptState();
   refreshSaveButton({ preserveStatus: true });
 }
 
@@ -756,6 +795,7 @@ async function saveUnifiedSettings(event) {
 
   const archiveChanged = isArchiveDirty();
   const patch = changedSettings();
+  const submittedPrompt = els['system-prompt'].value;
   if (!archiveChanged && !Object.keys(patch).length) return;
 
   state.saving = true;
@@ -773,6 +813,9 @@ async function saveUnifiedSettings(event) {
     if (Object.keys(patch).length) {
       const previousServerUrl = normalizeServerUrl(state.settings.serverUrl);
       state.settings = await saveSettings(patch);
+      if (els['system-prompt'].value === submittedPrompt) {
+        els['system-prompt'].value = resolveSystemPrompt(state.settings.systemPrompt);
+      }
       apiDrafts.clear();
       applyPageHeading();
       if (normalizeServerUrl(state.settings.serverUrl) !== previousServerUrl) {
@@ -784,7 +827,8 @@ async function saveUnifiedSettings(event) {
     setSaveStatus(t('setup.settingsSaveError'), 'error');
   } finally {
     state.saving = false;
-    refreshSaveButton({ preserveStatus: true });
+    renderSystemPromptState();
+    refreshSaveButton({ preserveStatus: els['save-status'].dataset.state === 'error' });
   }
 }
 
@@ -867,6 +911,7 @@ async function importResume() {
     renderEfforts();
     updateNotice();
     refreshArchiveControls();
+    renderSystemPromptState();
     refreshSaveButton({ preserveStatus: true });
   }
 }
@@ -912,11 +957,15 @@ async function finishImport(activate) {
     state.importing = false;
     els['activate-import'].disabled = els['discard-import'].disabled = false;
     updateNotice();
+    renderSystemPromptState();
+    refreshSaveButton();
   }
 }
 
 function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
+  // Compare against the previous snapshot before accepting another tab's save.
   const edits = keepEdits ? changedSettings() : {};
+  state.settings = settings;
   const saved = savedDraftFromSettings(settings);
   const apiEdited = ['apiProvider', 'apiKey', 'apiBaseUrl', 'customModel'].some((key) => key in edits);
 
@@ -933,6 +982,7 @@ function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
   if (!('autoSaveAs' in edits)) els['auto-save-as'].checked = saved.autoSaveAs;
   if (!('fastMode' in edits)) els['setting-fast-mode'].checked = saved.fastMode;
   if (!('inferencePolicy' in edits)) els['local-only-inference'].checked = saved.inferencePolicy === 'local-only';
+  if (!('systemPrompt' in edits)) els['system-prompt'].value = resolveSystemPrompt(saved.systemPrompt);
 
   renderBackend({
     preferredModel: !('model' in edits) ? saved.model : els.model.value,
@@ -942,6 +992,7 @@ function populateFieldsFromSettings(settings, { keepEdits = false } = {}) {
     els.effort.value = saved.effort;
   }
   applyPageHeading();
+  renderSystemPromptState();
   refreshSaveButton({ preserveStatus: keepEdits });
 }
 
@@ -1049,6 +1100,22 @@ for (const id of ['api-model-select', 'api-model', 'effort', 'auto-save-as', 'se
   els[id].addEventListener('change', () => refreshSaveButton());
 }
 
+els['system-prompt'].addEventListener('input', () => {
+  renderSystemPromptState();
+  refreshSaveButton();
+});
+els['system-prompt'].addEventListener('change', () => {
+  renderSystemPromptState();
+  refreshSaveButton();
+});
+els['reset-system-prompt'].addEventListener('click', () => {
+  if (state.importing || state.saving) return;
+  els['system-prompt'].value = DEFAULT_SYSTEM_PROMPT;
+  renderSystemPromptState();
+  refreshSaveButton();
+  els['system-prompt'].focus();
+});
+
 els['refresh-local-models'].addEventListener('click', refreshLocalModelList);
 els['local-only-inference'].addEventListener('change', () => {
   resetAgentConnectionTest();
@@ -1094,22 +1161,25 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.settings) return;
   const nextSettings = settingsWithDefaults(changes.settings.newValue);
   const langChanged = nextSettings.language !== getLanguage();
-  if (langChanged) {
-    setLanguage(nextSettings.language);
-    if (!state.saving && !state.importing) {
-      state.settings = nextSettings;
-      applyLanguageUI();
-    } else {
+  if (langChanged) setLanguage(nextSettings.language);
+  if (state.saving || state.importing) {
+    if (langChanged) {
       document.title = t('setup.docTitle');
       applyI18n();
       syncLanguageControls();
     }
+    // The backend controls are busy, but another tab can still save a prompt.
+    if (storedSystemPrompt(els['system-prompt'].value) === state.settings.systemPrompt) {
+      els['system-prompt'].value = resolveSystemPrompt(nextSettings.systemPrompt);
+    }
+    state.settings.systemPrompt = nextSettings.systemPrompt;
+    renderSystemPromptState();
+    return;
   }
-  if (state.saving || state.importing) return;
   const previousUrl = normalizeServerUrl(readBackendChoices().serverUrl);
   backendSelectionSaved = Boolean(changes.settings.newValue && Object.hasOwn(changes.settings.newValue, 'agentId'));
-  state.settings = nextSettings;
-  populateFieldsFromSettings(state.settings, { keepEdits: true });
+  populateFieldsFromSettings(nextSettings, { keepEdits: true });
+  if (langChanged) applyLanguageUI();
   if (normalizeServerUrl(readBackendChoices().serverUrl) !== previousUrl) void connect();
 });
 
@@ -1153,6 +1223,14 @@ function initSectionScrollspy() {
   for (const section of sections) observer.observe(section);
 }
 
+function focusSystemPromptFromHash() {
+  if (window.location.hash !== '#system-prompt-block') return;
+  els['system-prompt-block']?.scrollIntoView({ block: 'center' });
+  els['system-prompt']?.focus({ preventScroll: true });
+}
+
 initSectionScrollspy();
 wireJobBoardPermission(els['btn-ats-permission'], els['ats-permission-status']);
+focusSystemPromptFromHash();
+window.addEventListener('hashchange', focusSystemPromptFromHash);
 connect();

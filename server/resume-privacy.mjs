@@ -13,7 +13,10 @@ const CONTACT_URL = /(?:https?:\/\/|www\.)[^\s{}<>\\|]+|(?:[\p{L}\p{N}-]+\.)+[\p
 const STREET_ADDRESS = /\b\d{1,6}\s+(?:[\p{L}\p{N}.'’-]+\s+){1,5}(?:street|st\.?|avenue|ave\.?|road|rd\.?|drive|dr\.?|lane|ln\.?|boulevard|blvd\.?|court|ct\.?|way)\b/giu;
 const HEADER_MARKER = 'PBPRIVATEHEADEREND';
 const REFERENCES_MARKER = 'PBPRIVATEREFERENCESEND';
-const PRIVATE_VALUE_TOKEN = /(?<![\p{L}\p{N}])PBPRIVATE\d+END(?![\p{L}\p{N}])/gu;
+// Chinese prose can touch a full name without spaces. Allow the same boundaries
+// on its token so slot validation and local restoration see the same matches.
+const NAME_WORD_CHAR = String.raw`[[\p{L}\p{N}]--\p{Script=Han}]`;
+const PRIVATE_VALUE_TOKEN = new RegExp(boundedValue(String.raw`PBPRIVATE\d+END`, NAME_WORD_CHAR), 'gv');
 const REFERENCE_TITLES = new Set([
   'referees', 'referenzen', 'referenze', 'referenties', 'рекомендации', 'рекомендатели', '추천인', '추천서',
 ]);
@@ -25,6 +28,10 @@ const REFERENCE_TITLE_VARIANTS = [
 
 export function privateValueTokens(value) {
   return String(value ?? '').match(PRIVATE_VALUE_TOKEN) || [];
+}
+
+function boundedValue(pattern, wordChar = String.raw`[\p{L}\p{N}]`) {
+  return `(?<!${wordChar})${pattern}(?!${wordChar})`;
 }
 
 function escapeRegExp(value) {
@@ -228,7 +235,7 @@ export function createResumePrivacy(...latexSources) {
 
 function createPrivacyProjection(latexSources, contactText = []) {
   const values = new Map();
-  const needles = new Set();
+  const needles = new Map();
   const documents = [];
   let compiledNeedles;
 
@@ -237,13 +244,13 @@ function createPrivacyProjection(latexSources, contactText = []) {
     return values.get(value);
   };
 
-  const remember = (value) => {
-    if (value && value.length < 500) needles.add(value);
+  const remember = (value, wordChar) => {
+    if (value && value.length < 500 && (wordChar || !needles.has(value))) needles.set(value, wordChar);
   };
   const rememberName = (value) => {
-    remember(value);
+    remember(value, NAME_WORD_CHAR);
     if (/\s/.test(value)) {
-      for (const separator of ['-', '_', '\\_', '%20']) remember(value.replace(/\s+/g, separator));
+      for (const separator of ['-', '_', '\\_', '%20']) remember(value.replace(/\s+/g, separator), NAME_WORD_CHAR);
     }
   };
   for (const value of contactText) rememberName(value);
@@ -273,9 +280,9 @@ function createPrivacyProjection(latexSources, contactText = []) {
 
   if (needles.size) {
     const alternatives = [...needles]
-      .sort((a, b) => b.length - a.length)
-      .map((value) => value.split(/\s+/).map(escapeRegExp).join('\\s+'));
-    compiledNeedles = new RegExp('(?<![\\p{L}\\p{N}])(?:' + alternatives.join('|') + ')(?![\\p{L}\\p{N}])', 'giu');
+      .sort(([a], [b]) => b.length - a.length)
+      .map(([value, wordChar]) => boundedValue(value.split(/\s+/).map(escapeRegExp).join('\\s+'), wordChar));
+    compiledNeedles = new RegExp(alternatives.join('|'), 'giv');
   }
 
   function sanitizeText(value) {

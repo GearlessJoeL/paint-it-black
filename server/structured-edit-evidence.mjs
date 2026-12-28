@@ -404,6 +404,24 @@ function extractQuantities(text) {
   return extractQuantityEntries(text).map(({ qty }) => qty);
 }
 
+// Default chat permits uncited polishing. Even then, a new measurement must
+// appear in candidate evidence, never just the posting or writing preferences.
+export function hasUnsupportedChatMeasurement(text, sources, roleId) {
+  const quantities = value => extractQuantities(normalizeExperienceMeasurements(value)
+    .replace(/\p{Script=Han}+/gu, ' $& '));
+  const missing = new Set(quantities(text));
+  for (const source of sources) {
+    if (!missing.size) break;
+    if (roleId && source.roleId && source.roleId !== roleId) continue;
+    for (const part of source.rolePassages || [source]) {
+      if (roleId && part.roleId && part.roleId !== roleId) continue;
+      if (source.kind === 'user' && hasUnsupportedContext(part.text)) continue;
+      for (const quantity of quantities(part.text)) missing.delete(quantity);
+    }
+  }
+  return missing.size > 0;
+}
+
 function canonicalToken(token) {
   const lower = token.toLowerCase();
   return TECH_ALIASES.get(lower) || lower;

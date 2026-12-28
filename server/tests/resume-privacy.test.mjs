@@ -9,7 +9,7 @@ import { extractLatexSlots } from '../latex-slots.mjs';
 import { checkLatexToolchain, compileLatex } from '../latex.mjs';
 import { extractResumePdfText } from '../pdf-extract.mjs';
 import { buildChatPrompt, buildFeedbackPrompt, buildRepairPrompt, buildTailorPrompt } from '../prompt-builder.mjs';
-import { createPdfImportPrivacy, createResumePrivacy, isReferenceSectionTitle } from '../resume-privacy.mjs';
+import { createPdfImportPrivacy, createResumePrivacy, isReferenceSectionTitle, privateValueTokens } from '../resume-privacy.mjs';
 
 const MASTER = String.raw`\documentclass{article}`;
 const MASTER_BODY = [
@@ -73,6 +73,35 @@ test('private TeX projection hides headers, comments, and reference contacts whi
   assert.doesNotMatch(masked, /Mira Example|Apricot Way/);
   assert.equal(privacy.sanitizeText('Mira Example improved stock counts. 42 Apricot Way'), masked);
   assert.doesNotMatch(privacy.sanitizeText('Mira_Example.tex and Mira%20Example'), /Mira/);
+});
+
+test('known header names remain private in unspaced Chinese prose and their tokens round-trip', () => {
+  for (const name of ['陈雪宁', 'Mira Example']) {
+    const privacy = createResumePrivacy(TEMPLATE.replaceAll('Mira Example', name));
+    const token = privacy.sanitizeText(name);
+    assert.match(token, /^PBPRIVATE\d+END$/);
+    const input = '请帮' + name + '润色简历。' + name + '的经历要写清楚，署名用' + name + '。';
+    const masked = privacy.sanitizeText(input);
+    assert.equal(masked, input.replaceAll(name, token));
+    assert.deepEqual(privateValueTokens(masked), [token, token, token]);
+    assert.equal(privacy.restoreText(masked), input);
+    assert.equal(privacy.sanitizeText(masked), masked);
+  }
+});
+
+test('Chinese prose does not turn contact fragments or parts of longer words into private values', () => {
+  const privacy = createResumePrivacy(String.raw`\author{May Li}
+\address{北京}
+\begin{document}
+May Li
+\section{Experience}
+\end{document}`);
+  const text = '请保留May和Li的拼写，突出北京项目。May Liabilities / XMay Li / May Li2';
+  assert.equal(privacy.sanitizeText(text), text);
+  const token = privacy.sanitizeText('May Li');
+  const embedded = 'x' + token + ' ' + token + '2';
+  assert.deepEqual(privateValueTokens(embedded), []);
+  assert.equal(privacy.restoreText(embedded), embedded);
 });
 
 test('all prompt builders project documents and redact other inputs, including seeded chat and repair', () => {
