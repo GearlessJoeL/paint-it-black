@@ -10,6 +10,12 @@
   "scripts": {
     "start": "node server/index.mjs",
     "pair": "node scripts/companion-pair.mjs code",
+    "integration:init": "node scripts/integration-cli.mjs init",
+    "integration:rotate": "node scripts/integration-cli.mjs rotate",
+    "integration:revoke": "node scripts/integration-cli.mjs revoke",
+    "integration:disable": "node scripts/integration-cli.mjs disable",
+    "integration:status": "node scripts/integration-cli.mjs status",
+    "integration:approvals": "node scripts/integration-cli.mjs approvals",
     "test": "node --test server/tests/*.test.mjs",
     "icons": "python3 scripts/generate-icons.py"
   },

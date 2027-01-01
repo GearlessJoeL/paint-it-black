@@ -1,7 +1,126 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+
+const KNOWN_INTEGRATION_AGENTS = new Set(['codex', 'claude', 'antigravity', 'api']);
+const INFERENCE_POLICIES = new Set(['local-only', 'cli-only', 'any']);
+const APPROVAL_MODES = new Set(['review_required', 'auto']);
+
+export const DEFAULT_INTEGRATION_CONFIG = Object.freeze({
+  enabled: false,
+  inferencePolicy: 'local-only',
+  allowedAgentIds: Object.freeze([...KNOWN_INTEGRATION_AGENTS]),
+  defaultAgentId: '',
+  defaultModel: '',
+  defaultEffort: '',
+  defaultPageTarget: 1,
+  maxPageTarget: 2,
+  defaultApprovalMode: 'review_required',
+  allowUnattendedAuto: false,
+  allowContactRead: false,
+  maxQueueDepth: 10,
+  syncWaitTimeoutMs: 180_000,
+});
+
+function parseEnvBoolean(value) {
+  if (typeof value !== 'string') return undefined;
+  const lowered = value.trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(lowered)) return true;
+  if (['0', 'false', 'no', 'off'].includes(lowered)) return false;
+  return undefined;
+}
+
+function clampInteger(value, min, max, fallback) {
+  const num = Number(value);
+  return Number.isSafeInteger(num) && num >= min && num <= max ? num : fallback;
+}
+
+export function normalizeIntegrationConfig(raw = {}, env = process.env) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const enabledEnv = parseEnvBoolean(env.PIB_INTEGRATION_ENABLED);
+  const enabled = enabledEnv ?? (source.enabled === true);
+  const rawPolicy = String(env.PIB_INTEGRATION_INFERENCE_POLICY || source.inferencePolicy || '').trim();
+  const inferencePolicy = INFERENCE_POLICIES.has(rawPolicy) ? rawPolicy : DEFAULT_INTEGRATION_CONFIG.inferencePolicy;
+  const envAgents = typeof env.PIB_INTEGRATION_ALLOWED_AGENTS === 'string' && env.PIB_INTEGRATION_ALLOWED_AGENTS.trim()
+    ? env.PIB_INTEGRATION_ALLOWED_AGENTS.split(',').map((item) => item.trim()).filter(Boolean)
+    : null;
+  const rawAgents = envAgents || (Array.isArray(source.allowedAgentIds) ? source.allowedAgentIds : DEFAULT_INTEGRATION_CONFIG.allowedAgentIds);
+  const allowedAgentIds = [...new Set(rawAgents.filter((id) => typeof id === 'string' && KNOWN_INTEGRATION_AGENTS.has(id)))];
+  const defaultAgentIdRaw = String(env.PIB_INTEGRATION_AGENT ?? source.defaultAgentId ?? '').trim();
+  const defaultAgentId = KNOWN_INTEGRATION_AGENTS.has(defaultAgentIdRaw) ? defaultAgentIdRaw : '';
+  const defaultModel = String(env.PIB_INTEGRATION_MODEL ?? source.defaultModel ?? '').trim().slice(0, 120);
+  const defaultEffort = String(env.PIB_INTEGRATION_EFFORT ?? source.defaultEffort ?? '').trim().slice(0, 40);
+  const maxPageTarget = clampInteger(env.PIB_INTEGRATION_MAX_PAGE_TARGET ?? source.maxPageTarget, 1, 2, DEFAULT_INTEGRATION_CONFIG.maxPageTarget);
+  const defaultPageTarget = clampInteger(env.PIB_INTEGRATION_PAGE_TARGET ?? source.defaultPageTarget, 1, maxPageTarget, DEFAULT_INTEGRATION_CONFIG.defaultPageTarget);
+  const allowAutoEnv = parseEnvBoolean(env.PIB_INTEGRATION_ALLOW_AUTO);
+  const allowUnattendedAuto = allowAutoEnv ?? (source.allowUnattendedAuto === true);
+  const rawMode = String(env.PIB_INTEGRATION_APPROVAL_MODE ?? source.defaultApprovalMode ?? DEFAULT_INTEGRATION_CONFIG.defaultApprovalMode).trim();
+  const defaultApprovalMode = APPROVAL_MODES.has(rawMode) && (rawMode !== 'auto' || allowUnattendedAuto)
+    ? rawMode : 'review_required';
+  const allowContactEnv = parseEnvBoolean(env.PIB_INTEGRATION_ALLOW_CONTACT);
+  const allowContactRead = allowContactEnv ?? (source.allowContactRead === true);
+  const maxQueueDepth = clampInteger(env.PIB_INTEGRATION_MAX_QUEUE ?? source.maxQueueDepth, 1, 50, DEFAULT_INTEGRATION_CONFIG.maxQueueDepth);
+  const syncWaitTimeoutMs = clampInteger(env.PIB_INTEGRATION_SYNC_TIMEOUT_MS ?? source.syncWaitTimeoutMs, 1000, 600_000, DEFAULT_INTEGRATION_CONFIG.syncWaitTimeoutMs);
+
+  return {
+    enabled,
+    inferencePolicy,
+    allowedAgentIds,
+    defaultAgentId,
+    defaultModel,
+    defaultEffort,
+    defaultPageTarget,
+    maxPageTarget,
+    defaultApprovalMode,
+    allowUnattendedAuto,
+    allowContactRead,
+    maxQueueDepth,
+    syncWaitTimeoutMs,
+  };
+}
+
+export function loadIntegrationConfig(config, env = process.env) {
+  let fileIntegration = {};
+  if (config?.setupConfigPath) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(config.setupConfigPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+          parsed.integration && typeof parsed.integration === 'object' && !Array.isArray(parsed.integration)) {
+        fileIntegration = parsed.integration;
+      }
+    } catch { /* No saved setup config or unreadable. */ }
+  }
+  const merged = { ...(config?.integrationOverrides || {}), ...fileIntegration };
+  return normalizeIntegrationConfig(merged, env);
+}
+
+export function saveIntegrationConfig(config, patch = {}) {
+  if (!config?.setupConfigPath) throw new Error('Companion setupConfigPath is required.');
+  const directory = path.dirname(config.setupConfigPath);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  let existing = {};
+  try {
+    existing = JSON.parse(fs.readFileSync(config.setupConfigPath, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      throw new Error('Cannot read the setup configuration. Existing settings were preserved.', { cause: error });
+    }
+  }
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+    throw new Error('The setup configuration must be a JSON object. Existing settings were preserved.');
+  }
+  const current = existing.integration && typeof existing.integration === 'object' && !Array.isArray(existing.integration)
+    ? existing.integration : {};
+  const nextIntegration = normalizeIntegrationConfig({ ...current, ...patch }, {});
+  const next = { ...existing, integration: nextIntegration };
+  const temporary = path.join(directory, `.config-${randomBytes(10).toString('hex')}.tmp`);
+  fs.writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  try { fs.renameSync(temporary, config.setupConfigPath); }
+  finally { fs.rmSync(temporary, { force: true }); }
+  return nextIntegration;
+}
 
 function findFirstExecutable(candidates) {
   for (const candidate of candidates) {
@@ -187,6 +306,7 @@ export function loadConfig(overrides = {}) {
     texliveDirs,
     extraPathDirs,
     maxRepairAttempts: Number(overrides.maxRepairAttempts ?? process.env.MAX_REPAIR_ATTEMPTS ?? 2),
+    integrationOverrides: overrides.integration && typeof overrides.integration === 'object' ? overrides.integration : null,
   };
 }
 
