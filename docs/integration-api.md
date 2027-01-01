@@ -91,3 +91,45 @@ Never bind the Companion to `0.0.0.0`. Keep `HOST=127.0.0.1` and connect contain
 2. **macOS / Windows Docker Desktop**:
    - Enable **Docker Desktop → Settings → Resources → Network → Enable host networking** and run with `--network host`, targeting `http://127.0.0.1:8787`; **or**
    - Forward the host loopback port explicitly over a local SSH/Unix-socket bridge without exposing `0.0.0.0` on the Companion.
+
+## MCP Adapter (Phase 2 — Official TypeScript SDK v2)
+
+For MCP-compatible agents (`browser-use`, Claude Code, Codex, OpenClaw, LangGraph, etc.), Paint It Black ships a thin `stdio` MCP adapter at `server/mcp-server.mjs` built on the official [`@modelcontextprotocol/server`](https://github.com/modelcontextprotocol/typescript-sdk) (SDK v2) package.
+
+### Security Guarantees
+- **Thin REST adapter**: Every MCP tool forwards to the single local Companion process (`127.0.0.1:8787/api/v1/*`), sharing workspace locks, approval queues, and live token revocation with the Chrome extension.
+- **Dedicated integration token only**: Requires `PIB_INTEGRATION_TOKEN` (or `PIB_INTEGRATION_TOKEN_FILE`, opened with `O_NOFOLLOW`). Never falls back to `pairInstalledCompanion()` or Chrome Companion grants.
+- **Loopback-only & no redirects**: Rejects non-loopback `PIB_COMPANION_URL` values and uses `redirect: 'error'`.
+- **Dual-era protocol support**: Uses `serveStdio` from `@modelcontextprotocol/server/stdio`, supporting both current MCP protocol discovery (`server/discover` + per-request version metadata) and legacy 2025 `initialize` handshakes.
+
+### Client Configuration Example
+
+```json
+{
+  "mcpServers": {
+    "paint-it-black": {
+      "command": "node",
+      "args": ["/path/to/paint-it-black/server/mcp-server.mjs"],
+      "env": {
+        "PIB_COMPANION_URL": "http://127.0.0.1:8787",
+        "PIB_INTEGRATION_TOKEN": "pib_int_..."
+      }
+    }
+  }
+}
+```
+
+Or run via npm script: `PIB_INTEGRATION_TOKEN="pib_int_..." npm run mcp`.
+
+### Exposed MCP Tools
+
+| Tool | Underlying REST Endpoint | Notes |
+| :--- | :--- | :--- |
+| `check_health` | `GET /api/v1/health` | Verifies Companion, LaTeX, policy, and queue health |
+| `tailor_resume` | `POST /api/v1/tailor` | Strict schema (no `userPrompt`/`apiKey`/`strictPageFit`); defaults to `wait: true` and owner approval policy |
+| `get_tailor_run` | `GET /api/v1/runs/:runId` | Poll lifecycle state & verified immutable `{ resumeId, version, pdfPath, pdfSha256 }` |
+| `cancel_tailor_run` | `POST /api/v1/runs/:runId/cancel` | Cancel queued or running job |
+| `list_tailored_resumes` | `GET /api/v1/resumes` | Search archived tailored resumes by `resumeId` |
+| `get_tailored_resume` | `GET /api/v1/resumes/:resumeId` | Inspect immutable versions and approval provenance |
+| `get_application_context` | `GET /api/v1/resumes/:resumeId/versions/:version/context` | Contact-masked resume text, keywords, and confirmed master Experience Library facts |
+
