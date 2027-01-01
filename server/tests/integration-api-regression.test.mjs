@@ -247,6 +247,97 @@ test('local-only reaches verified Ollama and stops before sending a prompt if cl
   assert.equal(failed.error.code, 'LOCAL_INFERENCE_UNVERIFIED');
   assert.deepEqual(requests, ['/api/status']);
   assert.equal(f.calls(), 0);
+
+  requests.length = 0;
+  const health = async () => (await f.request('/api/v1/health')).defaultBackend;
+  assert.deepEqual(await health(), { agentId: 'api', available: false });
+  disabled = true;
+  f.update({ defaultModel: 'not-installed' });
+  assert.deepEqual(await health(), { agentId: 'api', available: false });
+  f.update({ defaultModel: 'fixture' });
+  assert.deepEqual(await health(), { agentId: 'api', available: true });
+  assert.ok(requests.every((url) => ['/api/status', '/api/tags', '/api/show'].includes(url)));
+});
+
+test('integration health checks the configured local model without changing API authentication', async (t) => {
+  const f = await fixture(t, {
+    policy: { inferencePolicy: 'any', defaultAgentId: 'api', allowedAgentIds: ['api', 'codex'] },
+  });
+  const requests = [];
+  let redirect = false;
+  const endpoint = http.createServer((req, res) => {
+    requests.push([req.method, req.url, req.headers.authorization]);
+    if (redirect) return res.writeHead(302, { Location: '/elsewhere' }).end();
+    res.end(JSON.stringify({ data: [{ id: 'loaded-model' }] }));
+  });
+  await new Promise((resolve) => endpoint.listen(0, '127.0.0.1', resolve));
+  t.after(() => endpoint.listening && new Promise((resolve) => endpoint.close(resolve)));
+  const env = {
+    API_PROVIDER: 'local', LOCAL_API_BASE_URL: 'http://127.0.0.1:' + endpoint.address().port + '/custom/v1',
+    API_MODEL: 'loaded-model',
+  };
+  const adapter = new DirectApiAdapter({ env });
+  f.registry.register(adapter);
+  const health = async () => {
+    const result = await f.request('/api/v1/health');
+    assert.equal(result.http, 200);
+    assert.doesNotMatch(JSON.stringify(result), /127\.0\.0\.1|loaded-model|secret/);
+    return result.defaultBackend;
+  };
+  assert.deepEqual(await health(), { agentId: 'api', available: true });
+  assert.equal((await adapter.checkStatus()).authenticated, false);
+  env.OPENAI_API_KEY = 'unrelated-secret';
+  f.update({ defaultModel: 'missing-model' });
+  assert.deepEqual(await health(), { agentId: 'api', available: false });
+  f.update({ defaultModel: 'loaded-model' });
+  env.LOCAL_API_KEY = 'local-secret';
+  redirect = true;
+  assert.deepEqual(await health(), { agentId: 'api', available: false });
+  f.update({ inferencePolicy: 'cli-only', defaultAgentId: 'codex' });
+  assert.deepEqual(await health(), { agentId: 'codex', available: true });
+  assert.deepEqual(requests, [
+    ['GET', '/custom/v1/models', undefined],
+    ['GET', '/custom/v1/models', undefined],
+    ['GET', '/custom/v1/models', 'Bearer local-secret'],
+  ]);
+  await new Promise((resolve) => endpoint.close(resolve));
+  f.update({ inferencePolicy: 'any', defaultAgentId: 'api' });
+  assert.deepEqual(await health(), { agentId: 'api', available: false });
+});
+
+test('automatic backend selection uses the requested local model or the sole advertised model', async (t) => {
+  const f = await fixture(t, {
+    policy: { inferencePolicy: 'any', defaultAgentId: '', allowedAgentIds: ['api'] },
+  });
+  let models = [];
+  const invoked = [];
+  const endpoint = http.createServer(async (req, res) => {
+    if (req.url === '/v1/models') return res.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+    if (req.url !== '/v1/chat/completions') return res.writeHead(404).end();
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    invoked.push(JSON.parse(Buffer.concat(chunks)).model);
+    const content = JSON.stringify({
+      companyName: job.companyName, jobTitle: job.jobTitle, baseRevision: '0',
+      operations: [], matchedKeywords: [], missingKeywords: [],
+    });
+    res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+  });
+  await new Promise((resolve) => endpoint.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => endpoint.close(resolve)));
+  f.registry.register(new DirectApiAdapter({
+    env: {}, apiDefaults: { provider: 'lmstudio', baseUrl: 'http://127.0.0.1:' + endpoint.address().port },
+  }));
+  const health = async () => (await f.request('/api/v1/health')).defaultBackend;
+  assert.deepEqual(await health(), { agentId: null, available: false });
+  models = ['first'];
+  assert.deepEqual(await health(), { agentId: 'api', available: true });
+  models.push('second');
+  assert.deepEqual(await health(), { agentId: null, available: false });
+  assert.equal((await f.post({})).code, 'NO_HEADLESS_BACKEND_CONFIGURED');
+  assert.equal((await f.post({ model: 'second' })).state, 'needs_review');
+  assert.deepEqual(invoked, ['second']);
+  assert.equal(f.calls(), 0);
 });
 
 test('an owner disabling auto publication also stops queued requests from publishing unattended', async (t) => {

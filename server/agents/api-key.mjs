@@ -1,6 +1,7 @@
 import { isIPv4 } from 'node:net';
 import { createHash } from 'node:crypto';
 import { extractJsonObject } from './antigravity.mjs';
+import { postLocalInference, qwenCompletion } from './local-inference.mjs';
 import { assertInferencePolicy, checkOllamaCloudDisabled, configuredOllamaOrigin, findWarmOllamaModel, listVerifiedOllamaModels, verifyOllamaModel } from './inference-policy.mjs';
 
 const SESSION_IDLE_TTL_MS = 10 * 60_000;
@@ -109,6 +110,17 @@ function normalizeProvider(raw) {
   throw new Error('Choose a supported API provider.');
 }
 
+async function readModelReply(response) {
+  try {
+    return await response.json();
+  } catch (error) {
+    // V8 includes response text in JSON parse errors. Run errors are saved
+    // and can be read by an integration client with only polling access.
+    if (error instanceof SyntaxError) throw new Error('The model server returned invalid JSON.');
+    throw error;
+  }
+}
+
 export class DirectApiAdapter {
   constructor({ env = process.env, apiDefaults = {} } = {}) {
     this.id = 'api';
@@ -194,6 +206,25 @@ export class DirectApiAdapter {
         ? 'Ready (API key detected in environment; can also override or choose Local URL in Settings)'
         : 'Enter an API key in Settings (OpenAI / OpenRouter / Anthropic / Gemini) or choose Local URL (Ollama / LM Studio / vLLM).',
     };
+  }
+
+  // A headless request uses the Companion's configured provider, never the
+  // extension's settings or an unrelated provider's environment credential.
+  async checkHeadlessAvailability({ model = '', inferencePolicy } = {}) {
+    try {
+      if (inferencePolicy === 'local-only') {
+        const origin = this.#verifiedOrigin({ provider: 'local' });
+        return Boolean(await verifyOllamaModel(origin, model, AbortSignal.timeout(4000)));
+      }
+      if (inferencePolicy !== 'any') return false;
+      const cfg = this.#resolveConfig({ model });
+      if (cfg.provider !== 'local') return Boolean(cfg.apiKey);
+      const models = await this.#listLocalModels(cfg);
+      return cfg.model ? models.some(({ id }) => id === cfg.model) : models.length === 1;
+    } catch {
+      // A failed probe is unavailable. Never expose endpoint errors to callers.
+      return false;
+    }
   }
 
   async checkOnDeviceAvailability({ warmCandidate = false } = {}) {
@@ -291,7 +322,7 @@ export class DirectApiAdapter {
     return entry.messages.length > 0;
   }
 
-  async #callOpenAi({ provider, baseUrl, apiKey, model, effort, messages, signal, redirect }) {
+  async #callOpenAi({ provider, baseUrl, apiKey, model, effort, messages, signal, redirect, shortTurn }) {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     if (provider === 'openrouter') {
@@ -309,28 +340,34 @@ export class DirectApiAdapter {
       body.reasoning_effort = effort === 'xhigh' ? 'high' : effort;
     }
 
-    let res = await fetch(endpoint, {
+    const local = provider === 'local' && isPrivateModelHost(new URL(endpoint).hostname);
+    const post = local ? postLocalInference : fetch;
+    const send = () => post(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
       signal,
       redirect,
     });
+    let res = await send();
 
-    // Some OpenAI-compatible servers reject response_format; retry once cleanly without it
+    // Only retry a rejected response format, never a timeout or an auth error.
     if (res.status === 400) {
       const errText = await res.text().catch(() => '');
-      if (/response_format/i.test(errText)) {
-        delete body.response_format;
-        res = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal,
-          redirect,
-        });
-      } else {
+      if (!/response_format/i.test(errText)) {
         throw new Error('The API rejected the inference request (HTTP 400).');
+      }
+      const completion = local && shortTurn && baseUrl.endsWith('/v1') && qwenCompletion(model, messages);
+      if (completion) {
+        res = await postLocalInference(baseUrl + '/completions', { headers, body: JSON.stringify(completion), signal });
+        if (res.ok) {
+          const json = await readModelReply(res);
+          return { rawText: json.choices?.[0]?.text || '', usage: json.usage || null };
+        }
+      }
+      if (!completion || [400, 404, 405, 501].includes(res.status)) {
+        delete body.response_format;
+        res = await send();
       }
     }
 
@@ -344,7 +381,7 @@ export class DirectApiAdapter {
       throw new Error(`API error (HTTP ${res.status}).`);
     }
 
-    const json = await res.json();
+    const json = await readModelReply(res);
     const content = json.choices?.[0]?.message?.content;
     const rawText = Array.isArray(content)
       ? content.map((p) => (typeof p === 'string' ? p : p?.text || '')).join('')
@@ -439,15 +476,15 @@ export class DirectApiAdapter {
   }
 
   async #callOllama({ ollamaOrigin, model, messages, schema, signal, options }) {
-    const res = await fetch(`${ollamaOrigin}/api/chat`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error', signal,
+    const res = await postLocalInference(`${ollamaOrigin}/api/chat`, {
+      headers: { 'Content-Type': 'application/json' }, signal,
       body: JSON.stringify({ model, messages, format: schema || 'json', stream: false, options }),
     });
     if (!res.ok) {
       await res.body?.cancel();
       throw new Error(`Local Ollama could not generate JSON (HTTP ${res.status}).`);
     }
-    const data = await res.json();
+    const data = await readModelReply(res);
     if (data?.remote_host || data?.remote_model) {
       throw Object.assign(new Error('Ollama reported remote inference. Check its cloud settings.'), { code: 'LOCAL_INFERENCE_UNVERIFIED' });
     }
@@ -503,9 +540,13 @@ export class DirectApiAdapter {
       session = null;
     }
 
+    const conciseGeneration = cfg.provider === 'local' && schema?.properties?.operations &&
+      schema.properties.jobIdentityEvidence && !schema.properties.intent;
     const systemPrompt = connectionTest
       ? 'Return a single JSON object that matches this schema:\n' + JSON.stringify(schema)
-      : 'You are a precise LaTeX resume tailoring assistant. Always return ONLY a single valid raw JSON object matching this exact JSON Schema (no markdown fences, no extra prose):\n' + JSON.stringify(schema);
+      : 'You are a precise LaTeX resume tailoring assistant. ' +
+        (conciseGeneration ? 'Keep the edit plan short. Skip unchanged bullets. When existing wording already fits, prefer one reorder_bullets operation moving the strongest evidence first. Use the list target ID, all its bullet IDs in the new order, facts: [] and derivedMetric: null. ' : '') +
+        'Always return ONLY a single valid raw JSON object matching this exact JSON Schema (no markdown fences, no extra prose):\n' + JSON.stringify(schema);
 
     const turnMessages = session
       ? [...session.messages, { role: 'user', content: String(prompt || '') }]
@@ -525,7 +566,7 @@ export class DirectApiAdapter {
     } else if (cfg.provider === 'gemini') {
       result = await this.#callGemini(request);
     } else {
-      result = await this.#callOpenAi({ ...request, effort });
+      result = await this.#callOpenAi({ ...request, effort, shortTurn: connectionTest || conciseGeneration });
     }
 
     const data = extractJsonObject(result.rawText);
@@ -548,6 +589,7 @@ export class DirectApiAdapter {
 
     onEvent({ kind: 'status', text: `${API_PROVIDER_DEFAULTS[cfg.provider].label} finished` });
     return {
+      provider: cfg.provider,
       data,
       rawText: result.rawText,
       conversationId: fullKey ? createHash('sha256').update(fullKey).digest('hex') : null,

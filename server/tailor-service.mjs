@@ -187,6 +187,57 @@ function compactGenerationContext(context, requirements) {
   return { revision: context.revision, targets: shortlist(context.targets, 7000), sources: shortlist(context.sources, 5000) };
 }
 
+// A local model may copy the role ID instead of the list ID. Resolve it only
+// when the proposed order identifies exactly one complete, offered list.
+function resolveLocalList(step, targets) {
+  if (step?.operation !== 'reorder_bullets' || !step.targetId || targets.has(step.targetId) ||
+      typeof step.text !== 'string' || step.text.length > 4096 || step.order !== undefined) return step;
+  const order = step.text.split(/[\s,;|]+/).filter(Boolean);
+  const ids = new Set(order);
+  if (!ids.size || ids.size !== order.length) return step;
+  const lists = [...targets.values()].filter((entry) => entry.roleId === step.targetId &&
+    entry.bulletIds?.length === ids.size && entry.bulletIds.every((id) => ids.has(id)));
+  return lists.length === 1 ? { ...step, targetId: lists[0].id } : step;
+}
+
+// Promote at most one existing bullet. Require two distinct matches from the
+// posting itself and a strict improvement over the current lead bullet.
+function relevantBulletOrder(targets, sourceSlots, protectedSlots, posting, normalizeTargetText) {
+  const optional = /\b(?:optional|preferred|welcome|bonus|nice[- ]to[- ]have|a plus|not required)\b/i;
+  let optionalSection = false;
+  const core = posting.split(/[\r\n]+|(?<=[.!?;])\s+/)
+    .filter((line) => {
+      const heading = line.replace(/[*#]/g, '').trim();
+      if (heading.endsWith(':') || /^(?:preferred|required|optional)(?: qualifications| skills)?$/i.test(heading)) {
+        optionalSection = optional.test(heading);
+      }
+      return !optionalSection && !optional.test(line);
+    })
+    .join('\n');
+  let best;
+  for (const list of targets.values()) {
+    if (!list.roleId || !list.bulletIds || !/\b(?:projects?|experience|employment|work history|internships?)\b/i.test(list.section)) continue;
+    const scores = list.bulletIds.map((id) => {
+      const bullet = targets.get(id);
+      if (bullet?.roleId !== list.roleId) return null;
+      const slots = sourceSlots.filter(({ kind, content }) => kind === 'bullet' &&
+        normalizeTargetText(content) === normalizeTargetText(bullet.text));
+      if (slots.length !== 1) return null;
+      const terms = protectedSlots.get(slots[0].id) || [];
+      return terms.filter((term) => preservesJobEvidence(core, [term]) &&
+        !terms.some((other) => other !== term && other.includes(term))).length;
+    });
+    if (scores.includes(null)) continue;
+    const top = Math.max(...scores);
+    const gain = top - scores[0];
+    if (top < 2 || gain <= (best?.gain || 0)) continue;
+    const order = [...list.bulletIds];
+    order.unshift(...order.splice(scores.indexOf(top), 1));
+    best = { gain, operation: { operation: 'reorder_bullets', targetId: list.id, text: order.join(',') } };
+  }
+  return best?.operation;
+}
+
 function resumePageOverflow(summary, pageTarget = 1) {
   return Object.assign(new Error(`The resume does not fit within ${pageLabel(pageTarget)}. The saved draft is unchanged.`), {
     code: 'RESUME_PAGE_OVERFLOW',
@@ -904,8 +955,10 @@ export class TailorService {
     const sourceSlots = extractLatexSlots(baseTex).slots;
     const normalizeTargetText = (text) => plainExperienceText(text).replace(/\s+/g, ' ').trim();
     const deletions = new Map();
+    const localInitial = agent.id === 'api' && (result.provider || apiConfig.provider) === 'local' &&
+      revisionId === 0 && !fitting && !userMessage && !systemPrompt;
     const operations = data.baseRevision === prepared.context.revision && Array.isArray(data.operations)
-      ? data.operations.slice(0, 12).filter((step) => {
+      ? data.operations.slice(0, 12).map((step) => localInitial ? resolveLocalList(step, targets) : step).filter((step) => {
         const target = targets.get(step?.targetId);
         if (!target || typeof step.text !== 'string' || step.text.length > 4096 || step.derivedMetric) return false;
         if (step.operation === 'reorder_bullets') return target.operation === 'append_bullet';
@@ -934,12 +987,35 @@ export class TailorService {
           targetRoleId: target.roleId, allowRoutineRewrite: true }).status === 'approved';
       }) : [];
     const selected = operations.filter(({ operation, targetId }) => operation !== 'reorder_bullets' || !deletions.has(targetId));
-    const plan = selected.length ? resolveStructuredEdit({ tex: baseTex, revisionId, prepared,
+    let plan = selected.length ? resolveStructuredEdit({ tex: baseTex, revisionId, prepared,
       payload: { ...data, operations: selected }, privacy, confirmed: true }) : null;
+    // Some local models repeat the offered bullets verbatim. A stale, invalid
+    // or rejected substantive proposal must never authorize a different edit.
+    const localNoOp = localInitial && !plan?.latex &&
+      data.baseRevision === prepared.context.revision && Array.isArray(data.operations) &&
+      selected.length === data.operations.length && new Set(selected.map(({ targetId }) => targetId)).size === selected.length &&
+      selected.every(({ operation, targetId, text }) => {
+        const target = targets.get(targetId);
+        if (operation === 'reorder_bullets') {
+          const ids = text.split(/[\s,;|]+/).filter(Boolean);
+          return ids.length === target.bulletIds?.length && ids.every((id, index) => id === target.bulletIds[index]);
+        }
+        return operation === 'rewrite_bullet' && target.operation === operation &&
+          text.trim() === (target.formattedText || target.text);
+      });
+    if (localNoOp) {
+      const order = relevantBulletOrder(targets, sourceSlots, protectedSlots, posting, normalizeTargetText);
+      if (order) {
+        plan = resolveStructuredEdit({ tex: baseTex, revisionId, prepared, privacy, confirmed: true,
+          payload: { baseRevision: data.baseRevision, operations: [order] } });
+      }
+    }
     const descriptions = { reorder_bullets: 'Reordered bullets in', delete_bullet: 'Removed a bullet from' };
+    const changeSummary = plan?.outcomes.filter(({ status }) => status === 'applied')
+      .map(({ operation, target }) => `${descriptions[operation] || 'Updated'} ${target}.`) || [];
+    if (localNoOp && !plan?.latex) changeSummary.push('The editable text is unchanged.');
     return { ...result, jobIdentity, latex: plan?.latex || baseTex, data: {
-      ...data, changeSummary: plan?.outcomes.filter(({ status }) => status === 'applied')
-        .map(({ operation, target }) => `${descriptions[operation] || 'Updated'} ${target}.`) || [],
+      ...data, changeSummary,
       ...(plan?.outcomes && { editOutcomes: plan.outcomes }),
     } };
   }

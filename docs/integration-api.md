@@ -50,6 +50,13 @@ The default `local-only` policy uses the `api` adapter. Set `PAINT_IT_BLACK_OLLA
 
 For an existing configuration, ensure `integration.allowedAgentIds` includes `api` and `defaultAgentId` is empty or `api`. To use Codex, Claude or Antigravity, explicitly choose `cli-only` and allow the chosen agent. These CLIs may send data to hosted services.
 
+For LM Studio, configure the Companion process with `API_PROVIDER=local`, `LOCAL_API_BASE_URL=http://127.0.0.1:1234/v1` and `API_MODEL` set to the served model ID. Choose `any` with `api` as the default and only allowed agent if you trust the endpoint. This policy does not verify on-device execution. Chrome's backend settings apply only to extension requests.
+
+- `check_health` checks the selected model against the local server's model list without sending résumé data. An unavailable result can mean discovery failed, the model is missing, or multiple models are advertised without a selection. Explicit requests can still use a manually chosen model on a server without discovery.
+- Local inference requests to loopback and private IP endpoints can wait up to 15 minutes per HTTP attempt. Clients receiving a running receipt should poll the existing run ID. Cancelling a run interrupts the model request.
+- When a local Qwen3 server rejects JSON mode, standalone generation and connection checks can use the same server's `/v1/completions` endpoint with the Qwen non-thinking template and a 2,200-token output limit. Conversation history stays on the chat endpoint. To use chat completions exclusively, configure the full `/v1/chat/completions` URL.
+- If a local model returns an empty plan or repeats existing bullets on an initial draft, the Companion can move an existing bullet ahead of weaker matches in the same role. It requires at least two matching terms and preserves the original wording. Review the change summary and PDF before approval.
+
 ## Endpoints
 
 | Method & Path | Required Scope | Description |

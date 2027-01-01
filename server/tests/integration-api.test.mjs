@@ -690,10 +690,11 @@ test('application context restricts to confirmed master experiences and masks co
 });
 
 test('workspace FIFO queue handles concurrency, queue full 429, and fail-closed page overflow', async (t) => {
+  const release = Promise.withResolvers();
   const fx = await makeFixture(t, {
     integration: { allowUnattendedAuto: true, maxQueueDepth: 2 },
     agentImpl: async ({ prompt }) => {
-      await new Promise((r) => setTimeout(r, 40));
+      await release.promise;
       const { revision } = JSON.parse(prompt.split('Editable targets and candidate sources:\n')[1]);
       const match = prompt.match(/Job description \(requirements only\):\n([^\n]+)/);
       const tag = match?.[1]?.slice(0, 20) || 'Role';
@@ -716,31 +717,29 @@ test('workspace FIFO queue handles concurrency, queue full 429, and fail-closed 
     }),
   });
 
-  // Fire 4 concurrent requests with maxQueueDepth=2: 1 running + 2 queued succeed, 4th gets 429
-  const responses = await Promise.all([
-    fire(1),
-    fire(2),
-    fire(3),
-    fire(4, { idempotencyKey: 'retry-after-429' }),
-  ]);
-  const statuses = responses.map((r) => r.status);
-  assert.ok(statuses.includes(429), `Expected a 429 when queue overflows, got ${statuses.join(',')}`);
-  const accepted = [];
-  for (const r of responses) {
-    if (r.status === 202) accepted.push(await r.json());
+  // Hold inference until the keyed request sees one active and two queued jobs.
+  const responses = await Promise.all([fire(1), fire(2), fire(3)]);
+  try {
+    assert.deepEqual(responses.map((r) => r.status), [202, 202, 202]);
+    const overflow = await fire(4, { idempotencyKey: 'retry-after-429' });
+    assert.equal(overflow.status, 429);
+    assert.equal((await overflow.json()).code, 'INTEGRATION_QUEUE_FULL');
+  } finally {
+    release.resolve();
   }
-  assert.ok(accepted.length >= 2);
 
-  // Wait for all accepted runs to finish cleanly without WORKSPACE_BUSY failures
-  for (const run of accepted) {
+  // Artifact verification can still be in progress after the final render event.
+  const deadline = Date.now() + 15_000;
+  for (const response of responses) {
+    const run = await response.json();
     let latest;
-    for (let i = 0; i < 60; i += 1) {
+    do {
       latest = await (await fetch(`${fx.baseUrl}/api/v1/runs/${run.runId}`, {
         headers: { Authorization: `Bearer ${token}` },
       })).json();
       if (!['queued', 'running'].includes(latest.state)) break;
       await new Promise((r) => setTimeout(r, 30));
-    }
+    } while (Date.now() < deadline);
     assert.equal(latest.state, 'ready', JSON.stringify(latest));
   }
 
