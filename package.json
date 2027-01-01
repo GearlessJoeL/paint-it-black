@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node server/index.mjs",
+    "mcp": "node server/mcp-server.mjs",
     "pair": "node scripts/companion-pair.mjs code",
     "integration:init": "node scripts/integration-cli.mjs init",
     "integration:rotate": "node scripts/integration-cli.mjs rotate",
@@ -20,7 +21,12 @@
     "icons": "python3 scripts/generate-icons.py"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
     "pdf-parse": "2.4.5",
-    "pdfjs-dist": "5.4.296"
+    "pdfjs-dist": "5.4.296",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0"
   }
 }
