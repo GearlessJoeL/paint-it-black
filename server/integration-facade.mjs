@@ -943,8 +943,12 @@ export function createIntegrationFacade({ config, registry, service, experienceL
     const run = parsed.idempotencyKey
       ? await store.reserveIdempotency({ tokenId, key: parsed.idempotencyKey, requestHash, runId: candidateRunId }, admit)
       : await admit();
+    // A new submission and a replay can both return 202. Callers cancelling
+    // their own request must be able to distinguish the two without a race.
+    const submission = (body) => parsed.idempotencyKey
+      ? { ...body, idempotencyReplayed: run.runId !== candidateRunId } : body;
     if (run.runId === candidateRunId && (run.cached || !parsed.wait)) {
-      return { statusCode: run.cached ? 200 : 202, body: formatRunForCaller(run, authContext.scopes) };
+      return { statusCode: run.cached ? 200 : 202, body: submission(formatRunForCaller(run, authContext.scopes)) };
     }
 
     const completion = runCompletions.get(run.runId);
@@ -952,7 +956,7 @@ export function createIntegrationFacade({ config, registry, service, experienceL
     // Replays and synchronous completions get the same integrity checks as polling.
     const latest = await getRun(run.runId, authContext);
     const statusCode = ['queued', 'running'].includes(latest.state) ? 202 : latest.state === 'failed' ? 422 : 200;
-    return { statusCode, body: latest };
+    return { statusCode, body: submission(latest) };
   }
 
   async function admitTailorRun({ candidateRunId, tokenId, parsed, policy, binding, agentId, cacheFingerprint, requestHash }) {

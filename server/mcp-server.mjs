@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -15,7 +17,9 @@ const RUN_ID_RE = /^int_[a-f0-9-]{8,80}$/i;
 const RESUME_ID_RE = /^[a-f0-9]{64}$/;
 const TEMPLATE_ENUM = ['original', ...RESUME_TEMPLATES.map(({ id }) => id)];
 const DEFAULT_COMPANION_URL = 'http://127.0.0.1:8787';
-const DEFAULT_TIMEOUT_MS = 210_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
+// Leave room for discovery and transport under the SDK client's 60s deadline.
+const MAX_SYNC_WAIT_MS = 10_000;
 
 function readTokenFile(filePath) {
   let handle;
@@ -66,53 +70,85 @@ export function resolveMcpConfig(options = {}, env = process.env) {
   return { companionOrigin, token, timeoutMs };
 }
 
+const RUN_STATES = new Set([
+  'queued', 'running', 'needs_review', 'ready', 'rejected', 'superseded', 'failed', 'cancelled', 'interrupted',
+]);
+
+function validCompanionResult(pathname, data) {
+  const route = pathname.split('?')[0];
+  const validResumeId = (id) => typeof id === 'string' && RESUME_ID_RE.test(id);
+  if (route === '/api/v1/health') return data.ok === true && data.apiVersion === 'v1';
+  const run = /^\/api\/v1\/runs\/([^/]+)(?:\/cancel)?$/.exec(route);
+  if (route === '/api/v1/tailor' || run) {
+    if (typeof data.runId !== 'string' || !RUN_ID_RE.test(data.runId) ||
+        (run && run[1] !== data.runId) || !RUN_STATES.has(data.state)) return false;
+    // Scoped tokens may receive a ready revision without PDF or context access.
+    return data.state !== 'ready' || (validResumeId(data.artifact?.resumeId) &&
+      Number.isSafeInteger(data.artifact.version) && data.artifact.version > 0);
+  }
+  if (route === '/api/v1/resumes') {
+    return Array.isArray(data.items) && data.items.every((item) => validResumeId(item?.resumeId));
+  }
+  const resume = /^\/api\/v1\/resumes\/([^/]+)(?:\/versions\/(\d+)\/context)?$/.exec(route);
+  if (resume) {
+    if (data.resumeId !== resume[1]) return false;
+    return resume[2] ? data.version === Number(resume[2]) && typeof data.resumePlainText === 'string'
+      : Array.isArray(data.versions);
+  }
+  return false;
+}
+
+function companionError(status, code, error) {
+  return { ok: false, status, data: { status, code, error } };
+}
+
 export function createCompanionClient({ companionOrigin, token, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch }) {
-  async function request(pathname, { method = 'GET', body, headers = {}, signal } = {}) {
+  async function request(pathname, { method = 'GET', body, signal, timeoutMs: limit = timeoutMs } = {}) {
     const url = `${companionOrigin}${pathname}`;
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const timeoutSignal = AbortSignal.timeout(limit);
     const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    let response;
+    let response, rawText;
     try {
+      combinedSignal.throwIfAborted();
       response = await fetchImpl(url, {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-          ...headers,
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         redirect: 'error',
         signal: combinedSignal,
       });
+      rawText = await response.text();
+      combinedSignal.throwIfAborted();
     } catch (error) {
-      return {
-        ok: false,
-        status: 0,
-        data: {
-          code: 'COMPANION_UNREACHABLE',
-          error: `Could not reach Paint It Black Companion at ${companionOrigin}: ${error?.message || String(error)}`,
-        },
-      };
+      const status = response?.status ?? 0;
+      if (signal?.aborted || (!timeoutSignal.aborted && error?.name === 'AbortError')) {
+        return companionError(status, 'REQUEST_CANCELLED', 'Companion request cancelled.');
+      }
+      if (timeoutSignal.aborted || error?.name === 'TimeoutError') {
+        return companionError(status, 'COMPANION_TIMEOUT', 'Companion request timed out.');
+      }
+      if (response) return companionError(status, 'INVALID_COMPANION_RESPONSE', 'Could not read the Companion response.');
+      return companionError(status, 'COMPANION_UNREACHABLE', 'Could not reach Paint It Black Companion.');
     }
 
-    const rawText = await response.text();
-    let data = null;
+    // Never copy an unexpected local service's response body into an agent prompt.
+    const invalid = () => companionError(response.status, 'INVALID_COMPANION_RESPONSE', 'Unexpected Companion response.');
+    let data;
     try {
-      data = rawText ? JSON.parse(rawText) : null;
+      data = JSON.parse(rawText);
     } catch {
-      data = { code: 'INVALID_COMPANION_RESPONSE', error: rawText.slice(0, 500) || `HTTP ${response.status}` };
+      return invalid();
     }
-
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return invalid();
     if (!response.ok) {
-      return {
-        ok: false,
-        status: response.status,
-        data: data && typeof data === 'object'
-          ? { status: response.status, ...data }
-          : { status: response.status, code: 'COMPANION_ERROR', error: String(data || `HTTP ${response.status}`) },
-      };
+      if (typeof data.code !== 'string' && !validCompanionResult(pathname, data)) return invalid();
+      return { ok: false, status: response.status, data: { ...data, status: response.status } };
     }
+    if (!validCompanionResult(pathname, data)) return invalid();
     return { ok: true, status: response.status, data };
   }
 
@@ -120,18 +156,61 @@ export function createCompanionClient({ companionOrigin, token, timeoutMs = DEFA
 }
 
 function toToolResult(response) {
-  if (!response.ok) {
-    return {
-      isError: true,
-      content: [{ type: 'text', text: JSON.stringify(response.data, null, 2) }],
-    };
+  const content = [{ type: 'text', text: JSON.stringify(response.data, null, 2) }];
+  return response.ok ? { content, structuredContent: response.data } : { content, isError: true };
+}
+
+async function submitTailor(client, args, signal, timeoutMs) {
+  signal.throwIfAborted();
+  const budget = AbortSignal.timeout(Math.min(timeoutMs, MAX_SYNC_WAIT_MS));
+  const idempotencyKey = args.idempotencyKey ?? randomUUID();
+  // Finish admission even if cancelled mid-POST. We need the run ID to
+  // cancel the job, and must never submit a second job to discover that ID.
+  const accepted = await client.request('/api/v1/tailor', {
+    method: 'POST',
+    body: { ...args, idempotencyKey, wait: false },
+    timeoutMs: Math.min(timeoutMs, DEFAULT_TIMEOUT_MS),
+  });
+  if (!accepted.ok) {
+    // The connection can fail after admission. A retry with this key is safe.
+    if (!accepted.status || accepted.status < 300) accepted.data.idempotencyKey = idempotencyKey;
+    return accepted;
   }
-  const payload = response.data && typeof response.data === 'object' && !Array.isArray(response.data)
-    ? response.data : { result: response.data };
-  return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
-    structuredContent: payload,
-  };
+  const { runId, idempotencyReplayed } = accepted.data;
+  const runPath = '/api/v1/runs/' + encodeURIComponent(runId);
+  const ownsRun = !args.idempotencyKey || idempotencyReplayed === false;
+  const waiting = AbortSignal.any([signal, budget]);
+  let latest = accepted;
+  let interval = 100;
+  while (latest.data.state === 'queued' || latest.data.state === 'running') {
+    if (signal.aborted) {
+      if (ownsRun) {
+        // The HTTP connection and the Companion's run have separate lifetimes.
+        await client.request(runPath + '/cancel', { method: 'POST', timeoutMs: 3000 });
+      }
+      break;
+    }
+    if (args.wait === false || budget.aborted) break;
+    try {
+      await delay(interval, undefined, { signal: waiting });
+    } catch (error) {
+      if (waiting.aborted) continue;
+      throw error;
+    }
+    interval = Math.min(interval * 2, 1000);
+    const poll = await client.request(runPath, { signal: waiting });
+    if (waiting.aborted) continue;
+    if (!poll.ok) {
+      // A write-only token can still receive its submission receipt.
+      if (poll.status === 403 && poll.data.code === 'INSUFFICIENT_SCOPE') break;
+      return { ...poll, data: { ...poll.data, runId } };
+    }
+    latest = poll;
+  }
+  if (latest.data.state === 'failed') {
+    return { ok: false, status: 422, data: { ...latest.data, status: 422 } };
+  }
+  return latest;
 }
 
 const TAILOR_INPUT_SCHEMA = z.strictObject({
@@ -156,9 +235,9 @@ const TAILOR_INPUT_SCHEMA = z.strictObject({
   approvalMode: z.enum(['review_required', 'auto']).optional()
     .describe('Defaults to owner policy ("review_required"). "auto" requires owner opt-in.'),
   wait: z.boolean().optional()
-    .describe('Wait synchronously for completion/review staging (default true). Set false to return 202 runId immediately.'),
-  idempotencyKey: z.string().min(4).max(128).optional()
-    .describe('Caller-supplied idempotency key reserved before enqueueing (409 on conflict with different inputs).'),
+    .describe('Wait up to 10 seconds by default. Set false for immediate submission. Poll unfinished work by runId.'),
+  idempotencyKey: z.string().trim().min(4).max(128).regex(/^[^\u0000-\u001f\u007f]+$/).optional()
+    .describe('Reuse a stable key for retries of one job. Different inputs with the same key return 409.'),
   agentId: z.string().min(1).max(64).optional()
     .describe('Optional backend ID permitted by the owner inference policy.'),
   model: z.string().max(120).optional()
@@ -203,8 +282,8 @@ export function createPaintItBlackMcpServer(options = {}, env = process.env) {
       description: 'Check whether the local Paint It Black Companion, LaTeX toolchain, and owner-approved headless backend are ready.',
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async (_args, extra) => toToolResult(
-      await client.request('/api/v1/health', { method: 'GET', signal: extra?.signal }),
+    async (ctx) => toToolResult(
+      await client.request('/api/v1/health', { signal: ctx.mcpReq.signal }),
     ),
   );
 
@@ -215,19 +294,13 @@ export function createPaintItBlackMcpServer(options = {}, env = process.env) {
       description: [
         'Tailor the local master LaTeX resume to a job description via Paint It Black.',
         'Respects owner inference policy and approval mode ("review_required" by default).',
-        'Returns an immutable { resumeId, version, pdfPath, pdfSha256 } artifact when state is "ready", or approvalId when state is "needs_review".',
+        'Poll queued or running work by runId. A new submission can supersede a pending review.',
+        'Ready results include the revision and permitted PDF fields. Reviews return an approvalId.',
       ].join(' '),
       inputSchema: TAILOR_INPUT_SCHEMA,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async (args, extra) => {
-      const { idempotencyKey, wait = true, ...payload } = args;
-      const body = { ...payload, wait };
-      const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
-      return toToolResult(
-        await client.request('/api/v1/tailor', { method: 'POST', body, headers, signal: extra?.signal }),
-      );
-    },
+    async (args, ctx) => toToolResult(await submitTailor(client, args, ctx.mcpReq.signal, resolved.timeoutMs)),
   );
 
   server.registerTool(
@@ -238,8 +311,8 @@ export function createPaintItBlackMcpServer(options = {}, env = process.env) {
       inputSchema: RUN_ID_SCHEMA,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ runId }, extra) => toToolResult(
-      await client.request(`/api/v1/runs/${encodeURIComponent(runId)}`, { method: 'GET', signal: extra?.signal }),
+    async ({ runId }, ctx) => toToolResult(
+      await client.request(`/api/v1/runs/${encodeURIComponent(runId)}`, { method: 'GET', signal: ctx.mcpReq.signal }),
     ),
   );
 
@@ -251,8 +324,8 @@ export function createPaintItBlackMcpServer(options = {}, env = process.env) {
       inputSchema: RUN_ID_SCHEMA,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ runId }, extra) => toToolResult(
-      await client.request(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST', signal: extra?.signal }),
+    async ({ runId }, ctx) => toToolResult(
+      await client.request(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST', signal: ctx.mcpReq.signal }),
     ),
   );
 
@@ -260,17 +333,17 @@ export function createPaintItBlackMcpServer(options = {}, env = process.env) {
     'list_tailored_resumes',
     {
       title: 'List Tailored Resumes',
-      description: 'List published tailored resumes in the local Paint It Black archive by workspace-unique resumeId.',
+      description: 'Search published resumes by company, title, or posting URL. Use get_tailored_resume for an exact resumeId.',
       inputSchema: LIST_RESUMES_SCHEMA,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ query, limit } = {}, extra) => {
+    async ({ query, limit } = {}, ctx) => {
       const params = new URLSearchParams();
       if (query) params.set('q', query);
       if (limit !== undefined) params.set('limit', String(limit));
       const qs = params.toString();
       return toToolResult(
-        await client.request(`/api/v1/resumes${qs ? `?${qs}` : ''}`, { method: 'GET', signal: extra?.signal }),
+        await client.request(`/api/v1/resumes${qs ? `?${qs}` : ''}`, { method: 'GET', signal: ctx.mcpReq.signal }),
       );
     },
   );
@@ -283,8 +356,8 @@ export function createPaintItBlackMcpServer(options = {}, env = process.env) {
       inputSchema: RESUME_ID_SCHEMA,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ resumeId }, extra) => toToolResult(
-      await client.request(`/api/v1/resumes/${encodeURIComponent(resumeId)}`, { method: 'GET', signal: extra?.signal }),
+    async ({ resumeId }, ctx) => toToolResult(
+      await client.request(`/api/v1/resumes/${encodeURIComponent(resumeId)}`, { method: 'GET', signal: ctx.mcpReq.signal }),
     ),
   );
 
@@ -292,14 +365,14 @@ export function createPaintItBlackMcpServer(options = {}, env = process.env) {
     'get_application_context',
     {
       title: 'Get Application Context for Immutable Revision',
-      description: 'Fetch contact-masked resume text, matched/missing keywords, and confirmed master Experience Library facts for an exact immutable { resumeId, version } to ground job application answers.',
+      description: 'Fetch masked resume text and keywords for one revision, plus current confirmed experience facts. Separate contact details require owner opt-in and contact:read.',
       inputSchema: VERSION_CONTEXT_SCHEMA,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ resumeId, version }, extra) => toToolResult(
+    async ({ resumeId, version }, ctx) => toToolResult(
       await client.request(
         `/api/v1/resumes/${encodeURIComponent(resumeId)}/versions/${version}/context`,
-        { method: 'GET', signal: extra?.signal },
+        { method: 'GET', signal: ctx.mcpReq.signal },
       ),
     ),
   );

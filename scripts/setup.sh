@@ -52,7 +52,7 @@ if [ "${saved_hash}" != "${dependency_hash}" ] || \
   echo '[paint-it-black] Installing application dependencies...' >&2
   mkdir -p "${PAINT_IT_BLACK_DATA_DIR}/cache/npm"
   npm_config_cache="${PAINT_IT_BLACK_DATA_DIR}/cache/npm" npm_config_update_notifier=false \
-    "${npm_bin}" ci --omit=dev --ignore-scripts --no-audit --no-fund
+    "${npm_bin}" ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=notice
   if ! "${NODE_BIN}" --input-type=module -e 'await import("pdf-parse");' >/dev/null 2>&1; then
     echo '[paint-it-black] PDF support could not be loaded after dependency installation.' >&2
     exit 1

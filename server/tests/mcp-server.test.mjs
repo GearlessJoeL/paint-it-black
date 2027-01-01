@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { AgentRegistry } from '../agents/registry.mjs';
@@ -20,9 +23,9 @@ import { resolveMcpConfig } from '../mcp-server.mjs';
 
 const SAMPLE_TEX = new URL('../../resume-sample/resume.tex', import.meta.url);
 const SAMPLE_PDF = new URL('../../resume-sample/resume.pdf', import.meta.url);
-const MCP_ENTRY = new URL('../mcp-server.mjs', import.meta.url).pathname;
+const MCP_ENTRY = fileURLToPath(new URL('../mcp-server.mjs', import.meta.url));
 
-async function startCompanionFixture(t, { integration = {} } = {}) {
+async function startCompanionFixture(t, { integration = {}, beforeTurn } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-mcp-e2e-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const dataDir = path.join(root, 'data');
@@ -52,6 +55,7 @@ async function startCompanionFixture(t, { integration = {} } = {}) {
       return { id: 'codex', label: 'Codex Fixture', installed: true, authenticated: true, models: [] };
     },
     async runUnifiedTurn({ prompt }) {
+      await beforeTurn?.();
       const { revision } = JSON.parse(prompt.split('Editable targets and candidate sources:\n')[1]);
       return {
         data: {
@@ -92,6 +96,7 @@ async function startCompanionFixture(t, { integration = {} } = {}) {
 
   return {
     root,
+    server,
     dataDir,
     repoDir,
     baseUrl,
@@ -99,12 +104,13 @@ async function startCompanionFixture(t, { integration = {} } = {}) {
   };
 }
 
-async function connectMcpClient(t, { companionUrl, token, tokenFile }) {
+async function connectMcpClient(t, { companionUrl, token, tokenFile, timeoutMs, mode = 'auto' }) {
   const env = {
     PATH: process.env.PATH || '',
     PIB_COMPANION_URL: companionUrl,
     ...(token ? { PIB_INTEGRATION_TOKEN: token } : {}),
     ...(tokenFile ? { PIB_INTEGRATION_TOKEN_FILE: tokenFile } : {}),
+    ...(timeoutMs ? { PIB_MCP_TIMEOUT_MS: String(timeoutMs) } : {}),
   };
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -112,7 +118,9 @@ async function connectMcpClient(t, { companionUrl, token, tokenFile }) {
     env,
     stderr: 'pipe',
   });
-  const client = new Client({ name: 'paint-it-black-test-client', version: '1.0.0' });
+  const client = new Client({ name: 'paint-it-black-test-client', version: '1.0.0' }, {
+    versionNegotiation: { mode },
+  });
   await client.connect(transport);
   t.after(async () => {
     await client.close().catch(() => {});
@@ -169,6 +177,7 @@ test('MCP v2 stdio adapter end-to-end: discovery, strict schema, approval flow, 
   });
 
   const client = await connectMcpClient(t, { companionUrl: fx.baseUrl, token: fullTok.token });
+  assert.equal(client.getProtocolEra(), 'modern');
 
   // 1. Tool discovery and strict schema inspection
   const { tools } = await client.listTools();
@@ -362,4 +371,180 @@ test('MCP stdio server enforces per-token scopes and supports legacy 2025 initia
   assert.equal(toolsResp.id, 2);
   assert.ok(toolsResp.result.tools.some((tool) => tool.name === 'tailor_resume'));
   rl.close();
+});
+
+const TOOL_JOB = {
+  companyName: 'Northline',
+  jobTitle: 'Backend Engineer',
+  jobDescription: 'Northline Backend Engineer building PostgreSQL and Redis services.',
+};
+
+// Hold the first generation at a known point so cancellation and retry ordering
+// depend on actual requests, not sleeps or the speed of the local TeX tools.
+async function controlledRun(t, options = {}) {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let turns = 0;
+  const fx = await startCompanionFixture(t, {
+    integration: { allowUnattendedAuto: true },
+    async beforeTurn() {
+      if (++turns === 1) {
+        started.resolve();
+        await release.promise;
+      }
+    },
+  });
+  const { token } = createIntegrationToken({ dataDir: fx.dataDir, scopes: options.scopes });
+  const client = await connectMcpClient(t, { companionUrl: fx.baseUrl, token, ...options });
+  const call = (name, args = {}, opts) => client.callTool({ name, arguments: args }, opts);
+  const tailor = (fields = {}, opts) => call('tailor_resume', { ...TOOL_JOB, ...fields }, opts);
+  const bounded = (promise) => Promise.race([
+    promise,
+    delay(5000, undefined, { ref: false }).then(() => assert.fail('Expected Companion activity did not occur')),
+  ]);
+  function observe(method, pattern) {
+    const done = Promise.withResolvers();
+    function onRequest(req, res) {
+      if (req.method !== method || !pattern.test(req.url)) return;
+      fx.server.off('request', onRequest);
+      res.once('finish', () => done.resolve(req.url));
+    }
+    fx.server.on('request', onRequest);
+    return () => bounded(done.promise);
+  }
+  async function settled(runId) {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const result = await call('get_tailor_run', { runId });
+      assert.notEqual(result.isError, true, result.content[0].text);
+      if (!['running', 'queued'].includes(result.structuredContent.state)) return result.structuredContent;
+      await delay(30);
+    }
+    assert.fail('Run did not finish');
+  }
+  return {
+    call, tailor, observe, settled, started: () => bounded(started.promise),
+    release: release.resolve, turns: () => turns,
+  };
+}
+
+test('cancelling an MCP call cancels its own admission before an auto retry publishes', async (t) => {
+  const fx = await controlledRun(t);
+  const controller = new AbortController();
+  const cancelled = fx.observe('POST', /^\/api\/v1\/runs\/int_[a-f0-9]+\/cancel$/);
+  const first = fx.tailor({ approvalMode: 'auto' }, { signal: controller.signal });
+  await fx.started();
+  controller.abort();
+  await assert.rejects(first);
+  const retry = await fx.tailor({ approvalMode: 'auto', wait: false });
+  const cancelledId = (await cancelled()).split('/')[4];
+  fx.release();
+  assert.equal((await fx.settled(cancelledId)).state, 'cancelled');
+  assert.equal((await fx.settled(retry.structuredContent.runId)).state, 'ready');
+  const list = await fx.call('list_tailored_resumes');
+  assert.equal(list.structuredContent.items.length, 1);
+});
+
+test('aborting a synchronous replay leaves the original run intact', async (t) => {
+  const fx = await controlledRun(t, { mode: 'legacy' });
+  const input = { idempotencyKey: 'replay-shared' };
+  const first = await fx.tailor({ ...input, wait: false });
+  const { runId, idempotencyReplayed } = first.structuredContent;
+  assert.equal(idempotencyReplayed, false);
+  await fx.started();
+  const polling = fx.observe('GET', /^\/api\/v1\/runs\//);
+  const controller = new AbortController();
+  const replay = fx.tailor({ ...input, wait: true }, { signal: controller.signal });
+  assert.equal(await polling(), '/api/v1/runs/' + runId);
+  controller.abort();
+  await assert.rejects(replay);
+  const receipt = await fx.tailor({ ...input, wait: false });
+  assert.equal(receipt.structuredContent.idempotencyReplayed, true);
+  assert.equal(receipt.structuredContent.runId, runId);
+  fx.release();
+  assert.equal((await fx.settled(runId)).state, 'needs_review');
+  assert.equal(fx.turns(), 1);
+});
+
+for (const [label, timeoutMs] of [['default SDK deadline', undefined], ['short adapter timeout', 1100]]) {
+  test('a slow generation returns a pollable run before the ' + label, async (t) => {
+    const fx = await controlledRun(t, { timeoutMs });
+    const pending = fx.tailor({ idempotencyKey: 'slow-run' });
+    await fx.started();
+    const receipt = await pending;
+    assert.notEqual(receipt.isError, true, receipt.content[0].text);
+    const { runId, state } = receipt.structuredContent;
+    assert.ok(['running', 'queued'].includes(state));
+    assert.match(runId, /^int_[a-f0-9]+$/);
+    fx.release();
+    assert.equal((await fx.settled(runId)).state, 'needs_review');
+    const retry = await fx.tailor({ idempotencyKey: 'slow-run' });
+    assert.equal(retry.structuredContent.runId, runId);
+    assert.equal(fx.turns(), 1);
+  });
+}
+
+test('a write-only token keeps its submission receipt when polling is forbidden', async (t) => {
+  const fx = await controlledRun(t, { scopes: ['tailor:write'] });
+  const idempotencyKey = 'write-only-submission';
+  const submitted = await fx.tailor({ wait: true, idempotencyKey });
+  assert.notEqual(submitted.isError, true);
+  const { runId } = submitted.structuredContent;
+  assert.match(runId, /^int_[a-f0-9]+$/);
+  const denied = await fx.call('get_tailor_run', { runId });
+  assert.equal(JSON.parse(denied.content[0].text).code, 'INSUFFICIENT_SCOPE');
+  const cancellation = await fx.call('cancel_tailor_run', { runId });
+  assert.equal(cancellation.structuredContent.runId, runId);
+  fx.release();
+  // A write-only caller can recover its own result by submitting the same key.
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const replay = await fx.tailor({ wait: false, idempotencyKey });
+    assert.equal(replay.structuredContent.runId, runId);
+    if (replay.structuredContent.state === 'cancelled') return;
+    await delay(30);
+  }
+  assert.fail('The cancelled run never reached a terminal state');
+});
+
+test('a Unicode idempotency key identifies the same run over REST and MCP', async (t) => {
+  const fx = await startCompanionFixture(t);
+  const { token } = createIntegrationToken({ dataDir: fx.dataDir });
+  const client = await connectMcpClient(t, { companionUrl: fx.baseUrl, token });
+  const args = { ...TOOL_JOB, idempotencyKey: '岗位-3482', wait: true };
+  const response = await fetch(fx.baseUrl + '/api/v1/tailor', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify(args),
+  });
+  assert.equal(response.status, 200);
+  const original = await response.json();
+  const replay = await client.callTool({ name: 'tailor_resume', arguments: args });
+  assert.notEqual(replay.isError, true, replay.content[0].text);
+  assert.equal(replay.structuredContent.runId, original.runId);
+  assert.equal(replay.structuredContent.approvalId, original.approvalId);
+  const conflict = await client.callTool({ name: 'tailor_resume', arguments: { ...args, jobTitle: 'Designer' } });
+  assert.equal(JSON.parse(conflict.content[0].text).code, 'IDEMPOTENCY_KEY_CONFLICT');
+});
+
+test('malformed 2xx responses and stalled bodies produce safe structured tool errors', async (t) => {
+  const replies = ['<html>private fixture</html>', '', 'null', '[]', '{"unrelated":"private fixture"}'];
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (replies.length) res.end(replies.shift());
+    else res.write('{"incomplete":');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const client = await connectMcpClient(t, {
+    companionUrl: 'http://127.0.0.1:' + server.address().port,
+    token: 'pib_int_' + 'a'.repeat(16) + '_' + 'B'.repeat(43),
+    timeoutMs: 1000,
+  });
+  for (const code of [...replies.map(() => 'INVALID_COMPANION_RESPONSE'), 'COMPANION_TIMEOUT']) {
+    const result = await client.callTool({ name: 'check_health', arguments: {} });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.equal(JSON.parse(result.content[0].text).code, code);
+    assert.doesNotMatch(result.content[0].text, /private fixture/);
+  }
 });

@@ -65,7 +65,8 @@ For an existing configuration, ensure `integration.allowedAgentIds` includes `ap
 
 ### Retries and version consistency
 
-- Concurrent submissions with the same token, idempotency key and inputs share a run. A retry with different inputs returns `409 IDEMPOTENCY_KEY_CONFLICT`. Ready responses and downloads require a readable PDF with a matching stored checksum and valid page count. Older snapshots without a checksum fail verification.
+- Concurrent submissions with the same token, idempotency key and inputs share a run. Keyed POST responses include `idempotencyReplayed`, which is true when the run already existed. A retry with different inputs returns `409 IDEMPOTENCY_KEY_CONFLICT`.
+- Ready responses and downloads require a readable PDF with a matching stored checksum and valid page count. Older snapshots without a checksum fail verification.
 - Runs recheck the token, owner policy and selected master before inference and publication. If the owner changes the active workspace before approving an initial draft, approval returns `409 RESUME_VERSION_CONFLICT`. Retrying a completed approval returns the committed revision.
 - Resume text and authorized contact details come from the requested revision. The API masks contact data in text and filters sensitive URL parameters. `experienceFacts` reflects current confirmed library entries only while the original master identity and contents still match. Deleting an entry removes it from subsequent responses.
 
@@ -119,17 +120,23 @@ For MCP-compatible agents (`browser-use`, Claude Code, Codex, OpenClaw, LangGrap
 }
 ```
 
-Or run via npm script: `PIB_INTEGRATION_TOKEN="pib_int_..." npm run mcp`.
+For an npm launch, set the token in the environment and use `npm run --silent mcp` so only JSON-RPC messages reach stdout. In a source checkout, the project's `.npmrc` also makes plain `npm run mcp` quiet. This setting suppresses npm's own diagnostics across the checkout. Use `npm --loglevel=notice ci` or `npm --loglevel=notice test` when troubleshooting.
+
+### Waiting, retries and cancellation
+
+1. Supply a stable `idempotencyKey` for each job. The adapter sends it in JSON so Unicode keys work. If a connection fails before the adapter receives a run ID, retry with the same inputs and key. When the adapter generated the key, use the key returned in the error.
+2. `tailor_resume` submits asynchronously and waits for up to 10 seconds for a result by default. Set `wait: false` for an immediate receipt. A shorter `PIB_MCP_TIMEOUT_MS` also shortens the wait. The default HTTP timeout is 30 seconds.
+3. For `queued` or `running`, save the returned `runId` and call `get_tailor_run` with a token that has `runs:read`. A write-only token still receives a submission receipt. For `needs_review`, the owner must decide on the staged revision. A fresh submission can supersede an earlier review.
+4. When a client cancels while waiting, the adapter requests cancellation only for a run that this call started. Cancelling a replay leaves the original job running. After receiving a receipt, use `cancel_tailor_run` to stop queued or running work. A completed publication cannot be undone by cancellation.
 
 ### Exposed MCP Tools
 
 | Tool | Underlying REST Endpoint | Notes |
 | :--- | :--- | :--- |
 | `check_health` | `GET /api/v1/health` | Verifies Companion, LaTeX, policy, and queue health |
-| `tailor_resume` | `POST /api/v1/tailor` | Strict schema (no `userPrompt`/`apiKey`/`strictPageFit`); defaults to `wait: true` and owner approval policy |
+| `tailor_resume` | `POST /api/v1/tailor` | Uses owner policy and returns a run ID for unfinished work |
 | `get_tailor_run` | `GET /api/v1/runs/:runId` | Poll lifecycle state & verified immutable `{ resumeId, version, pdfPath, pdfSha256 }` |
 | `cancel_tailor_run` | `POST /api/v1/runs/:runId/cancel` | Cancel queued or running job |
-| `list_tailored_resumes` | `GET /api/v1/resumes` | Search archived tailored resumes by `resumeId` |
+| `list_tailored_resumes` | `GET /api/v1/resumes` | Search by company, job title or posting URL |
 | `get_tailored_resume` | `GET /api/v1/resumes/:resumeId` | Inspect immutable versions and approval provenance |
-| `get_application_context` | `GET /api/v1/resumes/:resumeId/versions/:version/context` | Contact-masked resume text, keywords, and confirmed master Experience Library facts |
-
+| `get_application_context` | `GET /api/v1/resumes/:resumeId/versions/:version/context` | Masked text, keywords and live confirmed facts. Separate contact details require owner opt-in and `contact:read` |
