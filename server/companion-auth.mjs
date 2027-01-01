@@ -6,6 +6,14 @@ export const PAIRING_PROTOCOL = 1;
 export const COMPANION_API_MAJOR = 1;
 export const PAIRING_NONCE_HEADER = 'x-paint-it-black-pairing-nonce';
 export const PAIRING_PROOF_HEADER = 'x-paint-it-black-pairing-proof';
+export const INTEGRATION_SCOPES = Object.freeze([
+  'tailor:write', 'runs:read', 'resumes:list', 'pdf:read', 'context:read', 'contact:read',
+]);
+export const DEFAULT_INTEGRATION_SCOPES = Object.freeze([
+  'tailor:write', 'runs:read', 'resumes:list', 'pdf:read', 'context:read',
+]);
+const INTEGRATION_SCOPE_SET = new Set(INTEGRATION_SCOPES);
+const INTEGRATION_TOKEN_RE = /^Bearer (pib_int_([a-f0-9]{16})_([\w-]{43}))$/;
 const GRANT_TTL_MS = 15 * 60_000;
 const CODE_TTL_MS = 5 * 60_000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -43,15 +51,140 @@ function privateDirectory(dataDir, create = false) {
   return directory;
 }
 
-function readPrivateFile(filename) {
+function readPrivateFile(filename, maxBytes = 1024) {
   const handle = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
   try {
     const info = fs.fstatSync(handle);
-    ownerOnly(info, info.isFile() && info.size <= 1024, 'pairing file');
+    ownerOnly(info, info.isFile() && info.size <= maxBytes, 'pairing file');
     return fs.readFileSync(handle);
   } finally {
     fs.closeSync(handle);
   }
+}
+
+function writePrivateJsonAtomic(directory, filename, value) {
+  const target = path.join(directory, filename);
+  const temporary = path.join(directory, `.${filename}-${randomBytes(12).toString('hex')}`);
+  fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  try { fs.renameSync(temporary, target); }
+  finally { fs.rmSync(temporary, { force: true }); }
+  return target;
+}
+
+function integrationTokensPath(dataDir) {
+  return path.join(pairingDirectory(dataDir), 'integration-tokens.json');
+}
+
+function normalizeIntegrationScopes(scopes) {
+  const list = Array.isArray(scopes) ? scopes : DEFAULT_INTEGRATION_SCOPES;
+  const unique = [...new Set(list.map((scope) => String(scope || '').trim()).filter(Boolean))];
+  if (!unique.length) throw new Error('Specify at least one valid integration scope.');
+  for (const scope of unique) {
+    if (!INTEGRATION_SCOPE_SET.has(scope)) throw new Error(`Unknown integration scope "${scope}".`);
+  }
+  return unique;
+}
+
+function readIntegrationTokenStore(dataDir) {
+  if (!dataDir) return { version: 1, tokens: [] };
+  const file = integrationTokensPath(dataDir);
+  try {
+    privateDirectory(dataDir, false);
+    const parsed = JSON.parse(readPrivateFile(file, 64 * 1024).toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tokens)) return { version: 1, tokens: [] };
+    return { version: 1, tokens: parsed.tokens };
+  } catch (error) {
+    if (error.code === 'ENOENT') return { version: 1, tokens: [] };
+    throw error;
+  }
+}
+
+export function createIntegrationToken({ dataDir, label = 'default', scopes = DEFAULT_INTEGRATION_SCOPES } = {}) {
+  if (!dataDir) throw new Error('Companion dataDir is required to create an integration token.');
+  const normalizedScopes = normalizeIntegrationScopes(scopes);
+  const cleanLabel = String(label || 'default').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'default';
+  const directory = privateDirectory(dataDir, true);
+  const store = readIntegrationTokenStore(dataDir);
+  const id = randomBytes(8).toString('hex');
+  const secret = randomBytes(32).toString('base64url');
+  const digest = createHash('sha256').update(secret).digest('base64url');
+  const createdAt = new Date().toISOString();
+  const record = { id, label: cleanLabel, scopes: normalizedScopes, digest, createdAt, revokedAt: null };
+  store.tokens.push(record);
+  writePrivateJsonAtomic(directory, 'integration-tokens.json', store);
+  return {
+    token: `pib_int_${id}_${secret}`,
+    id,
+    label: cleanLabel,
+    scopes: normalizedScopes,
+    createdAt,
+  };
+}
+
+export function listIntegrationTokens({ dataDir } = {}) {
+  const store = readIntegrationTokenStore(dataDir);
+  return store.tokens.map(({ id, label, scopes, createdAt, revokedAt }) => ({
+    id, label, scopes: Array.isArray(scopes) ? [...scopes] : [], createdAt, revokedAt: revokedAt || null,
+    active: !revokedAt,
+  }));
+}
+
+export function revokeIntegrationToken({ dataDir, id } = {}) {
+  if (!dataDir || !/^[a-f0-9]{16}$/.test(String(id || ''))) return false;
+  const directory = privateDirectory(dataDir, true);
+  const store = readIntegrationTokenStore(dataDir);
+  const target = store.tokens.find((entry) => entry.id === id && !entry.revokedAt);
+  if (!target) return false;
+  target.revokedAt = new Date().toISOString();
+  writePrivateJsonAtomic(directory, 'integration-tokens.json', store);
+  return true;
+}
+
+export function rotateIntegrationTokens({ dataDir, label = 'default', scopes = DEFAULT_INTEGRATION_SCOPES } = {}) {
+  if (!dataDir) throw new Error('Companion dataDir is required to rotate integration tokens.');
+  const normalizedScopes = normalizeIntegrationScopes(scopes);
+  const cleanLabel = String(label || 'default').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'default';
+  const directory = privateDirectory(dataDir, true);
+  const store = readIntegrationTokenStore(dataDir);
+  const now = new Date().toISOString();
+  let revokedCount = 0;
+  for (const entry of store.tokens) {
+    if (!entry.revokedAt) {
+      entry.revokedAt = now;
+      revokedCount += 1;
+    }
+  }
+  const id = randomBytes(8).toString('hex');
+  const secret = randomBytes(32).toString('base64url');
+  const digest = createHash('sha256').update(secret).digest('base64url');
+  store.tokens.push({ id, label: cleanLabel, scopes: normalizedScopes, digest, createdAt: now, revokedAt: null });
+  writePrivateJsonAtomic(directory, 'integration-tokens.json', store);
+  return {
+    token: `pib_int_${id}_${secret}`,
+    id,
+    label: cleanLabel,
+    scopes: normalizedScopes,
+    createdAt: now,
+    revokedCount,
+  };
+}
+
+export function clearIntegrationTokens({ dataDir } = {}) {
+  if (!dataDir) return 0;
+  const store = readIntegrationTokenStore(dataDir);
+  const now = new Date().toISOString();
+  let revokedCount = 0;
+  for (const entry of store.tokens) {
+    if (!entry.revokedAt) {
+      entry.revokedAt = now;
+      revokedCount += 1;
+    }
+  }
+  if (revokedCount > 0 || fs.existsSync(integrationTokensPath(dataDir))) {
+    const directory = privateDirectory(dataDir, true);
+    writePrivateJsonAtomic(directory, 'integration-tokens.json', store);
+  }
+  return revokedCount;
 }
 
 function installationKey(dataDir, initialize = false) {
@@ -92,6 +225,33 @@ function grant(key, origin, now = Date.now()) {
 export function createCompanionAuth({ dataDir, secret } = {}) {
   let key = secret;
   const getKey = () => (key ||= installationKey(dataDir, true));
+  let tokenCache = { key: null, tokens: [] };
+
+  function loadTokensLive() {
+    if (!dataDir) return [];
+    const file = integrationTokensPath(dataDir);
+    let stat;
+    try {
+      stat = fs.lstatSync(file);
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        tokenCache = { key: null, tokens: [] };
+        return [];
+      }
+      return [];
+    }
+    const cacheKey = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    if (tokenCache.key === cacheKey) return tokenCache.tokens;
+    try {
+      const store = readIntegrationTokenStore(dataDir);
+      tokenCache = { key: cacheKey, tokens: store.tokens };
+      return store.tokens;
+    } catch {
+      tokenCache = { key: null, tokens: [] };
+      return [];
+    }
+  }
+
   return {
     originAllowed: (origin) => !origin || origin === COMPANION_EXTENSION_ORIGIN,
     issueGrant: (origin) => grant(getKey(), origin),
@@ -114,6 +274,19 @@ export function createCompanionAuth({ dataDir, secret } = {}) {
       const now = Date.now();
       if (expiresAt <= now || expiresAt > now + GRANT_TTL_MS) return false;
       return sameSecret(sign(getKey(), 'request', origin, expiresAt, match[2]), match[3]);
+    },
+    verifyIntegration(req, origin) {
+      if (!origin || req.headers.origin) return null;
+      const match = INTEGRATION_TOKEN_RE.exec(req.headers.authorization || '');
+      if (!match) return null;
+      const [, , id, secretValue] = match;
+      const tokens = loadTokensLive();
+      const entry = tokens.find((item) => item && item.id === id && !item.revokedAt && typeof item.digest === 'string');
+      if (!entry) return null;
+      const receivedDigest = createHash('sha256').update(secretValue).digest('base64url');
+      if (!sameSecret(entry.digest, receivedDigest)) return null;
+      const scopes = new Set((Array.isArray(entry.scopes) ? entry.scopes : []).filter((scope) => INTEGRATION_SCOPE_SET.has(scope)));
+      return { tokenId: entry.id, label: entry.label || 'default', scopes };
     },
     redeem(origin, code) {
       const requestOrigin = loopbackOrigin(origin);

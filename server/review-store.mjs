@@ -70,6 +70,7 @@ export function createReviewStore(dataDir) {
 
   async function stage(resumeId, { baseVersion, baseFingerprint, pageTarget, rendered, mode,
     changeSummary = [], warnings = [], candidateId, replacesId, sourceUrl = '', evidenceHash = '', review = null, basePageTarget, applied,
+    matchedKeywords, missingKeywords, jobDescription, jobHash, companyName, jobTitle,
   }) {
     const { latex, pdf, logSummary, experience } = rendered;
     if (typeof latex !== 'string' || Buffer.byteLength(latex) > MAX_TEX ||
@@ -81,6 +82,12 @@ export function createReviewStore(dataDir) {
       id: candidateId || randomUUID(), resumeId, baseVersion, baseFingerprint, pageTarget,
       pageCount: logSummary.pageCount, mode, changeSummary, warnings, createdAt: new Date().toISOString(),
       sourceUrl, evidenceHash, review, basePageTarget,
+      ...(Array.isArray(matchedKeywords) && { matchedKeywords }),
+      ...(Array.isArray(missingKeywords) && { missingKeywords }),
+      ...(typeof jobDescription === 'string' && jobDescription && { jobDescription }),
+      ...(typeof jobHash === 'string' && jobHash && { jobHash }),
+      ...(typeof companyName === 'string' && companyName && { companyName }),
+      ...(typeof jobTitle === 'string' && jobTitle && { jobTitle }),
       latex, latexHash: digest(latex), pdf: pdf.toString('base64'), pdfHash: digest(pdf), logSummary, experience,
     };
     if (applied) {

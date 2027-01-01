@@ -13,6 +13,8 @@ import { TailorService } from './tailor-service.mjs';
 import { createTailorRuns } from './tailor-runs.mjs';
 import { createResumeSetup } from './resume-setup.mjs';
 import { createResumeLibraryRoutes } from './resume-library-routes.mjs';
+import { createIntegrationFacade } from './integration-facade.mjs';
+import { createIntegrationRoutes } from './integration-routes.mjs';
 import { saveChatExperience } from './structured-edit-experiences.mjs';
 import { ConnectionTestError, testAgentConnection } from './test-connection.mjs';
 
@@ -105,11 +107,63 @@ export function createCompanionServer({ config: customConfig, registry: customRe
     config, registry, service, experienceLibrary, resumeSetup, sendJson, readJsonBody,
     manualTexCompiler: renderer,
   });
+  const integrationFacade = createIntegrationFacade({
+    config, registry, service, experienceLibrary, libraryRoutes,
+  });
+  const integrationRoutes = createIntegrationRoutes({
+    facade: integrationFacade, sendJson, readJsonBody,
+  });
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin;
     const requestOrigin = auth.requestOrigin(req);
-    if (!requestOrigin || !auth.originAllowed(origin)) {
+    if (!requestOrigin) {
+      sendJson(res, 403, { error: 'Open the local companion from Paint It Black.' });
+      return;
+    }
+
+    let url;
+    try {
+      url = new URL(req.url || '/', requestOrigin);
+    } catch {
+      sendJson(res, 400, { error: 'Invalid request URL.' });
+      return;
+    }
+    const pathname = url.pathname;
+
+    if (pathname.startsWith('/api/v1/')) {
+      if (origin) {
+        sendJson(res, 403, {
+          error: 'Browser-originated requests are not allowed on /api/v1 endpoints.',
+          code: 'ORIGIN_FORBIDDEN',
+        });
+        return;
+      }
+      const authContext = typeof auth.verifyIntegration === 'function'
+        ? auth.verifyIntegration(req, requestOrigin)
+        : null;
+      if (!authContext) {
+        res.setHeader('WWW-Authenticate', 'Bearer');
+        sendJson(res, 401, {
+          error: 'A valid integration token is required for /api/v1 endpoints.',
+          code: 'INTEGRATION_AUTH_REQUIRED',
+        });
+        return;
+      }
+      try {
+        await integrationRoutes.handleExternal(req, res, url, authContext);
+      } catch (err) {
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, err.statusCode || 400, {
+            error: err.message || 'Bad request',
+            code: err.code || 'INTEGRATION_ERROR',
+          });
+        }
+      }
+      return;
+    }
+
+    if (!auth.originAllowed(origin)) {
       sendJson(res, 403, { error: 'Open the local companion from Paint It Black.' });
       return;
     }
@@ -123,8 +177,6 @@ export function createCompanionServer({ config: customConfig, registry: customRe
     }
 
     try {
-      const url = new URL(req.url || '/', requestOrigin);
-      const pathname = url.pathname;
       if (req.method === 'GET' && pathname === '/api/ping') {
         const proof = auth.proof(requestOrigin, req.headers[PAIRING_NONCE_HEADER]);
         if (proof) res.setHeader(PAIRING_PROOF_HEADER, proof);
@@ -147,6 +199,14 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         return;
       }
 
+      if (/^Bearer pib_int_/i.test(req.headers.authorization || '')) {
+        sendJson(res, 403, {
+          error: 'Integration tokens may only access /api/v1 endpoints.',
+          code: 'INTEGRATION_ROUTE_FORBIDDEN',
+        });
+        return;
+      }
+
       if (!auth.verify(req, requestOrigin)) {
         res.setHeader('WWW-Authenticate', 'Bearer');
         sendJson(res, 401, { error: 'Reconnect Paint It Black to the local companion.', code: 'COMPANION_PAIRING_REQUIRED' });
@@ -158,6 +218,8 @@ export function createCompanionServer({ config: customConfig, registry: customRe
         sendJson(res, 200, { ok: true });
         return;
       }
+
+      if (await integrationRoutes.handleOwnerApprovals(req, res, url)) return;
 
       if (await libraryRoutes.handle(req, res, url)) return;
 
@@ -580,6 +642,7 @@ export function createCompanionServer({ config: customConfig, registry: customRe
 
   server.once('listening', () => { void libraryRoutes.probeEditor().catch(() => {}); });
   server.on('close', () => {
+    integrationFacade.dispose();
     libraryRoutes.disposeEditor();
     registry.disposeAll?.();
   });

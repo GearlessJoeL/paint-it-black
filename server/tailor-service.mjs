@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildToolEnv, listMasterResumes } from './config.mjs';
 import { resolveJobIdentity } from '../extension/shared/job-identity.js';
+import { applyResumeTemplate } from '../extension/shared/resume-templates.js';
 import { storedSystemPrompt } from '../extension/shared/system-prompt.js';
 import { requestBackendSettings, runPrivateResumeModel } from './agents/private-run.mjs';
 import { ExperienceLibrary, ExperienceLibraryError, plainExperienceText } from './experience-library.mjs';
@@ -39,7 +40,7 @@ import {
   shouldUseLatexSlots,
 } from './prompt-builder.mjs';
 import { ResumeEditRejected, applyAuthorizedResumeEdit, applyResumeEdits, protectedJobEvidence, preservesJobEvidence } from './resume-edits.mjs';
-import { createResumePrivacy } from './resume-privacy.mjs';
+import { assertContactHeaderUnchanged, createResumePrivacy } from './resume-privacy.mjs';
 import { applyStructuredEdits, describeStructuredEditDocument, stripInlineMarkdown } from './structured-edit-document.mjs';
 import { changesExperienceMeasurements, equivalentRoutineEditClaim, evaluateVerifiedEdit } from './structured-edit-evidence.mjs';
 import {
@@ -365,12 +366,20 @@ export class TailorService {
     const revPdfPath = path.join(revDir, `v${nextVersion}.pdf`);
     const revMetaPath = path.join(revDir, `v${nextVersion}.json`);
 
+    const resolvedPdfBytes = pdfBytes || (pdfPath ? await readArchiveFile(pdfPath) : null);
+    const pdfSha256 = resolvedPdfBytes ? crypto.createHash('sha256').update(resolvedPdfBytes).digest('hex') : null;
+    const jobDescription = typeof meta.jobDescription === 'string' && meta.jobDescription.trim() ? meta.jobDescription : undefined;
+    const jobHash = meta.jobHash || (jobDescription
+      ? crypto.createHash('sha256').update(jobDescription.normalize('NFKC').replace(/\s+/g, ' ').trim()).digest('hex')
+      : undefined);
+
     const snapshotMeta = {
       version: nextVersion,
       createdAt: meta.createdAt || new Date().toISOString(),
       feedback: meta.feedback || '',
       mode: meta.mode || (nextVersion === 1 ? 'initial' : 'iterate'),
-      hasPdf: Boolean(pdfPath || pdfBytes),
+      hasPdf: Boolean(resolvedPdfBytes),
+      ...(pdfSha256 && { pdfSha256 }),
       pageCount: meta.pageCount ?? null,
       overfullHboxCount: meta.overfullHboxCount ?? 0,
       pdfFilename: meta.pdfFilename || `resume-${folderSlug}.pdf`,
@@ -379,6 +388,16 @@ export class TailorService {
       changeSummary: Array.isArray(meta.changeSummary) ? meta.changeSummary : [],
       ...(Array.isArray(meta.editOutcomes) && { editOutcomes: meta.editOutcomes }),
       ...(safeHttpUrl(meta.sourceUrl) && { sourceUrl: safeHttpUrl(meta.sourceUrl) }),
+      ...(meta.companyName && { companyName: meta.companyName }),
+      ...(meta.jobTitle && { jobTitle: meta.jobTitle }),
+      ...(jobDescription && { jobDescription }),
+      ...(jobHash && { jobHash }),
+      ...(meta.masterId && { masterId: meta.masterId }),
+      ...(meta.masterFingerprint && { masterFingerprint: meta.masterFingerprint }),
+      ...(meta.templateId && { templateId: meta.templateId }),
+      ...(meta.cacheFingerprint && { cacheFingerprint: meta.cacheFingerprint }),
+      ...(meta.approvalProvenance && { approvalProvenance: meta.approvalProvenance }),
+      ...(meta.integrationRunId && { integrationRunId: meta.integrationRunId }),
       experience: meta.experience || null,
       ...(Number.isSafeInteger(meta.pageTarget) && { pageTarget: meta.pageTarget }),
       ...(meta.candidateId && { candidateId: meta.candidateId }),
@@ -394,10 +413,7 @@ export class TailorService {
     };
     try {
       await write(revTexPath, texContent);
-      if (pdfBytes) await write(revPdfPath, pdfBytes);
-      else if (pdfPath) {
-        await write(revPdfPath, await readArchiveFile(pdfPath));
-      }
+      if (resolvedPdfBytes) await write(revPdfPath, resolvedPdfBytes);
       await write(revMetaPath, JSON.stringify(snapshotMeta, null, 2) + '\n');
     } catch (error) {
       await Promise.allSettled(created.map((filename) => fs.rm(filename, { force: true })));
@@ -406,6 +422,10 @@ export class TailorService {
 
     return {
       version: nextVersion,
+      pdfPath: resolvedPdfBytes ? revPdfPath : null,
+      texPath: revTexPath,
+      pdfSha256,
+      meta: snapshotMeta,
       revisions: [...existing, { ...snapshotMeta, pdfUrl: snapshotMeta.hasPdf ? `/api/tailored/${folderSlug}/revisions/${nextVersion}/pdf` : null }],
       rollback: () => Promise.allSettled(created.map((file) => fs.rm(file, { force: true }))),
     };
@@ -430,6 +450,19 @@ export class TailorService {
     const revision = await this.#getRevision(folderSlug, verNum);
     const pdfFilename = archivePdfFilename(revision?.metadata.pdfFilename, `resume-${folderSlug}.pdf`);
     return revision?.pdfPath ? { pdfPath: revision.pdfPath, pdfFilename, version: verNum } : null;
+  }
+
+  async readRevisionSnapshot(folderSlug, version) {
+    const verNum = Number(version);
+    if (!Number.isSafeInteger(verNum) || verNum < 1) return null;
+    const revision = await this.#getRevision(folderSlug, verNum);
+    if (!revision) return null;
+    return {
+      version: verNum,
+      pdfPath: revision.pdfPath || null,
+      texPath: revision.texPath || null,
+      metadata: revision.metadata || {},
+    };
   }
 
   async restoreRevision(folderSlug, version) {
@@ -569,9 +602,18 @@ export class TailorService {
         : ['Edited LaTeX in the Resume Viewer.']);
       const updatedPageTarget = pageTarget ?? original.pageTarget ?? 1;
       const overfullHboxCount = logSummary.overfullHboxCount ?? logSummary.overfullHbox?.length ?? 0;
+      const effectiveSourceUrl = retainedReview.sourceUrl || original.sourceUrl || '';
+      const effectiveCompany = retainedReview.companyName || original.companyName || '';
+      const effectiveTitle = retainedReview.jobTitle || original.jobTitle || '';
+      const effectiveJobDescription = typeof retainedReview.jobDescription === 'string' && retainedReview.jobDescription.trim()
+        ? retainedReview.jobDescription : original.jobDescription || '';
       const revisionMeta = {
         ...retainedReview, createdAt: updatedAt, mode, pageCount: logSummary.pageCount, pageTarget: updatedPageTarget,
-        overfullHboxCount, pdfFilename, changeSummary, experience, sourceUrl: original.sourceUrl,
+        overfullHboxCount, pdfFilename, changeSummary, experience,
+        sourceUrl: effectiveSourceUrl,
+        companyName: effectiveCompany,
+        jobTitle: effectiveTitle,
+        ...(effectiveJobDescription && { jobDescription: effectiveJobDescription }),
         candidateId, restoredFrom,
       };
       snapshot = await this.#saveRevisionSnapshot({
@@ -580,13 +622,22 @@ export class TailorService {
       const result = {
         ...existingMeta, ...original,
         intent: 'edit', reply: '', updatedAt, masterUsed: masterFilename,
+        companyName: effectiveCompany || original.companyName,
+        jobTitle: effectiveTitle || original.jobTitle,
+        sourceUrl: effectiveSourceUrl,
         texPath, pdfPath, standardPdfPath, pdfSizeBytes: pdf.length,
+        pdfSha256: snapshot.pdfSha256,
+        snapshotPdfPath: snapshot.pdfPath,
+        snapshotTexPath: snapshot.texPath,
         hasPdf: true, hasTex: true, pageCount: revisionMeta.pageCount,
         pageTarget: updatedPageTarget, isOnePage: revisionMeta.pageCount === 1,
         overfullHboxCount: revisionMeta.overfullHboxCount, maxOverfullHboxPt: logSummary.maxOverfullHboxPt || 0,
         overfullVboxCount: logSummary.overfullVbox?.length || 0, repairAttempts: 0, repairNotes: [],
         matchedKeywords: retainedReview.matchedKeywords || [], missingKeywords: retainedReview.missingKeywords || [],
         impactGaps: [], editOutcomes: retainedReview.editOutcomes || [], changeSummary, experience,
+        ...(retainedReview.cacheFingerprint && { cacheFingerprint: retainedReview.cacheFingerprint }),
+        ...(retainedReview.approvalProvenance && { approvalProvenance: retainedReview.approvalProvenance }),
+        ...(retainedReview.integrationRunId && { integrationRunId: retainedReview.integrationRunId }),
         activeVersion: snapshot.version, revisions: snapshot.revisions,
       };
       const files = new Map([
@@ -595,6 +646,17 @@ export class TailorService {
         [pdfPath, { data: pdf }],
         [metadataPath, { text: JSON.stringify(result, null, 2) + '\n' }],
       ]);
+      if (typeof retainedReview.jobDescription === 'string' && retainedReview.jobDescription.trim()) {
+        const jobMd = buildJobMarkdown({
+          companyName: result.companyName,
+          jobTitle: result.jobTitle,
+          sourceUrl: effectiveSourceUrl,
+          matchedKeywords: result.matchedKeywords,
+          missingKeywords: result.missingKeywords,
+          jobDescription: retainedReview.jobDescription,
+        });
+        files.set(path.join(targetDir, 'job.md'), { text: jobMd });
+      }
       await publishArchiveFiles(files, checkBase);
       return result;
     } catch (error) {
@@ -602,6 +664,134 @@ export class TailorService {
       await baseline?.rollback();
       throw error;
     }
+  }
+
+  async commitApprovedInitialDraft(staged, { signal } = {}) {
+    const resumeRepoDir = this.config.resumeRepoDir;
+    const names = buildOutputNames(staged.companyName, staged.jobTitle);
+    let folderSlug = staged.folderSlug || names.folderSlug;
+    let targetDir = await resolveLocalDraftDirectory(resumeRepoDir, folderSlug);
+    if (await localPathStat(path.join(targetDir, 'resume.tex'))) {
+      const suffix = crypto.createHash('sha256').update(staged.integrationRunId || staged.approvalId || crypto.randomUUID()).digest('hex').slice(0, 8);
+      folderSlug = `${folderSlug}-${suffix}`;
+      targetDir = await resolveLocalDraftDirectory(resumeRepoDir, folderSlug);
+      if (await localPathStat(path.join(targetDir, 'resume.tex'))) {
+        throw revisionConflict();
+      }
+    }
+    const pdfFilename = archivePdfFilename(staged.pdfFilename, `resume-${folderSlug}.pdf`);
+    await assertArchiveFiles(targetDir, ['metadata.json', 'job.md', 'resume.tex', 'resume.pdf', pdfFilename]);
+    await preserveLegacyOwnership(this.config, folderSlug);
+    await fs.mkdir(targetDir, { recursive: true });
+
+    const jobMdPath = path.join(targetDir, 'job.md');
+    const texPath = path.join(targetDir, 'resume.tex');
+    const namedPdfPath = path.join(targetDir, pdfFilename);
+    const standardPdfPath = path.join(targetDir, 'resume.pdf');
+    const metadataPath = path.join(targetDir, 'metadata.json');
+    const completedAt = new Date().toISOString();
+    const jobMd = buildJobMarkdown({
+      companyName: staged.companyName,
+      jobTitle: staged.jobTitle,
+      sourceUrl: staged.sourceUrl || '',
+      matchedKeywords: staged.matchedKeywords || [],
+      missingKeywords: staged.missingKeywords || [],
+      jobDescription: staged.jobDescription || '',
+    });
+
+    const snapshot = await this.#saveRevisionSnapshot({
+      folderSlug,
+      texContent: staged.latex,
+      pdfBytes: staged.pdfBytes,
+      meta: {
+        createdAt: completedAt,
+        feedback: '',
+        mode: 'initial',
+        pageTarget: staged.pageTarget,
+        runId: staged.integrationRunId,
+        candidateId: staged.approvalId,
+        pageCount: staged.pageCount,
+        overfullHboxCount: staged.overfullHboxCount ?? 0,
+        pdfFilename,
+        companyName: staged.companyName,
+        jobTitle: staged.jobTitle,
+        jobDescription: staged.jobDescription || '',
+        matchedKeywords: staged.matchedKeywords || [],
+        missingKeywords: staged.missingKeywords || [],
+        changeSummary: staged.changeSummary || [],
+        experience: staged.experience || null,
+        sourceUrl: staged.sourceUrl || '',
+        masterId: staged.masterId,
+        masterFingerprint: staged.masterFingerprint,
+        templateId: staged.templateId,
+        cacheFingerprint: staged.cacheFingerprint,
+        approvalProvenance: staged.approvalProvenance || 'owner_approved',
+        integrationRunId: staged.integrationRunId,
+      },
+    });
+
+    const resultRecord = {
+      jobId: staged.jobId || crypto.randomUUID(),
+      createdAt: completedAt,
+      updatedAt: completedAt,
+      startedAt: staged.startedAt || completedAt,
+      agentId: staged.agentId || '',
+      agentLabel: staged.agentLabel || '',
+      model: staged.model || 'default',
+      masterUsed: staged.masterFilename,
+      companyName: staged.companyName,
+      jobTitle: staged.jobTitle,
+      sourceUrl: staged.sourceUrl || '',
+      folderSlug,
+      pdfFilename,
+      wslDir: targetDir,
+      texPath,
+      jobMdPath,
+      pdfPath: namedPdfPath,
+      standardPdfPath,
+      pdfSizeBytes: staged.pdfBytes.length,
+      pdfSha256: snapshot.pdfSha256,
+      snapshotPdfPath: snapshot.pdfPath,
+      snapshotTexPath: snapshot.texPath,
+      pageCount: staged.pageCount,
+      pageTarget: staged.pageTarget,
+      ...(staged.integrationRunId && { runId: staged.integrationRunId, integrationRunId: staged.integrationRunId }),
+      ...(staged.cacheFingerprint && { cacheFingerprint: staged.cacheFingerprint }),
+      approvalProvenance: staged.approvalProvenance || 'owner_approved',
+      isOnePage: staged.pageCount === 1,
+      overfullHboxCount: staged.overfullHboxCount ?? 0,
+      maxOverfullHboxPt: 0,
+      overfullVboxCount: 0,
+      repairAttempts: 0,
+      repairNotes: [],
+      matchedKeywords: staged.matchedKeywords || [],
+      missingKeywords: staged.missingKeywords || [],
+      changeSummary: staged.changeSummary || [],
+      experience: staged.experience || null,
+      impactGaps: [],
+      activeVersion: snapshot.version,
+      revisions: snapshot.revisions,
+      downloadUrl: `/api/tailored/${folderSlug}/pdf`,
+      tailoredDownloadUrl: `/api/tailored/${folderSlug}/pdf`,
+    };
+
+    try {
+      await publishArchiveFiles(new Map([
+        [texPath, { text: staged.latex }],
+        [standardPdfPath, { data: staged.pdfBytes }],
+        [namedPdfPath, { data: staged.pdfBytes }],
+        [jobMdPath, { text: jobMd }],
+        [metadataPath, { text: JSON.stringify(resultRecord, null, 2) + '\n' }],
+      ]), async () => {
+        signal?.throwIfAborted();
+        if (await localPathStat(texPath)) throw revisionConflict();
+      });
+    } catch (error) {
+      await snapshot.rollback();
+      throw error;
+    }
+
+    return resultRecord;
   }
 
   async getHealth({ forceRefresh = false, inferencePolicy, warmCandidate = false } = {}) {
@@ -958,6 +1148,7 @@ export class TailorService {
     signal,
     emit,
     durable = false,
+    checkRun,
     pageTarget = 1,
   }, texFilename, texPath) {
     let currentTex = tailoredLatex;
@@ -991,6 +1182,7 @@ export class TailorService {
       });
 
       if (durable) {
+        await checkRun?.();
         const fitted = await this.#generateStructured({ input: { model, effort }, agent, sessionKey, jobId,
           baseTex: currentTex, masterLatex, privacy, skillDoc, systemPrompt, jobDescription, companyName, userMessage: userEvidence,
           revisionId: 'fit', pageTarget, apiConfig, signal, emit, fitting: true });
@@ -1071,7 +1263,10 @@ export class TailorService {
   /**
    * Run the full initial tailoring pipeline and emit progress events to `emit(eventName, payload)`.
    */
-  async runTailorJob(input, { signal, emit = () => {}, durable = false } = {}) {
+  async runTailorJob(input, {
+    signal, emit = () => {}, durable = false, untrustedCaller = false,
+    stageInitial = null, integrationMeta = null, checkRun,
+  } = {}) {
     const jobId = crypto.randomUUID();
     const startedAt = new Date().toISOString();
 
@@ -1111,13 +1306,18 @@ export class TailorService {
       fs.readFile(masterPath, 'utf8'),
       fs.readFile(path.join(resumeRepoDir, 'SKILL.md'), 'utf8').catch(() => ''),
     ]);
+    if (integrationMeta && crypto.createHash('sha256').update(masterSource).digest('hex') !== integrationMeta.masterFingerprint) {
+      throw revisionConflict();
+    }
+    await checkRun?.();
     const { latex: masterLatex } = unwrapExperience(masterSource);
     const pageTarget = pageTargetFor(input.pageTarget);
-    const systemPrompt = storedSystemPrompt(input.systemPrompt);
+    const systemPrompt = untrustedCaller ? '' : storedSystemPrompt(input.systemPrompt);
+    const effectiveUserPrompt = untrustedCaller ? '' : (input.userPrompt || '');
 
     const masterSlots = extractLatexSlots(masterLatex).slots;
     const privacy = createResumePrivacy(masterLatex);
-    const authorizedEdit = applyAuthorizedResumeEdit(masterLatex, input.userPrompt);
+    const authorizedEdit = untrustedCaller ? null : applyAuthorizedResumeEdit(masterLatex, effectiveUserPrompt);
     const sessionKey = jobId;
     const polishPasses = input.fastMode === false ? 2 : 1;
     const prompt = buildTailorPrompt({
@@ -1133,7 +1333,7 @@ export class TailorService {
       companyManual: Boolean(input.companyManual),
       jobTitleManual: Boolean(input.jobTitleManual),
       pageTitle: input.pageTitle || '',
-      userPrompt: input.userPrompt || '',
+      userPrompt: effectiveUserPrompt,
       polishPasses,
       unified: typeof agent.runUnifiedTurn === 'function',
     });
@@ -1148,7 +1348,7 @@ export class TailorService {
     const apiConfig = this.#extractApiConfig(input);
     const agentResult = authorizedEdit ? localEditResult(authorizedEdit, 'generate') : durable ? await this.#generateStructured({
       input, agent, sessionKey, jobId, baseTex: masterLatex, masterLatex, privacy, skillDoc, systemPrompt, jobDescription,
-      companyName: input.companyName, jobTitle: input.jobTitle, userMessage: input.userPrompt, revisionId: 0,
+      companyName: input.companyName, jobTitle: input.jobTitle, userMessage: effectiveUserPrompt, revisionId: 0,
       pageTarget, apiConfig, signal, emit,
     }) : await this.#invokeAgent({
       agent,
@@ -1167,14 +1367,22 @@ export class TailorService {
     const identity = agentResult.jobIdentity || resolveJobIdentity(input, payload);
     requireJobIdentity(identity);
     const { companyName, jobTitle } = identity;
-    const tailoredLatex = authorizedEdit?.latex || agentResult.latex || this.#resolveOutputLatex(masterLatex, payload, {
-      privacy, evidenceTex: masterLatex, jobDescription, companyName, preserveJobEvidence: true, userEvidence: input.userPrompt, emit, jobId,
+    let tailoredLatex = authorizedEdit?.latex || agentResult.latex || this.#resolveOutputLatex(masterLatex, payload, {
+      privacy, evidenceTex: masterLatex, jobDescription, companyName, preserveJobEvidence: true, userEvidence: effectiveUserPrompt, emit, jobId,
     });
+    if (untrustedCaller) {
+      assertContactHeaderUnchanged(masterLatex, tailoredLatex);
+    }
+    if (input.template && input.template !== 'original') {
+      tailoredLatex = applyResumeTemplate(tailoredLatex, input.template);
+    }
 
     const names = buildOutputNames(companyName, jobTitle);
     let targetDir = await resolveLocalDraftDirectory(resumeRepoDir, names.folderSlug);
-    if (durable && await localPathStat(path.join(targetDir, 'resume.tex'))) {
-      const jobKey = input.sourceUrl || input.runId;
+    if (!stageInitial && durable && await localPathStat(path.join(targetDir, 'resume.tex'))) {
+      const jobKey = untrustedCaller && input.runId
+        ? `${input.sourceUrl || ''}\0${input.runId}`
+        : (input.sourceUrl || input.runId);
       const suffix = crypto.createHash('sha256').update(jobKey).digest('hex').slice(0, 8);
       names.folderSlug += `-${suffix}`;
       targetDir = await resolveLocalDraftDirectory(resumeRepoDir, names.folderSlug);
@@ -1182,9 +1390,11 @@ export class TailorService {
         throw reviewError('This job already has a saved draft. Open it from Resumes to regenerate.', 'RESUME_REVIEW_EXISTS');
       }
     }
-    await assertArchiveFiles(targetDir, ['metadata.json', 'job.md', 'resume.tex', 'resume.pdf', names.pdfFilename]);
-    await preserveLegacyOwnership(this.config, names.folderSlug);
-    await fs.mkdir(targetDir, { recursive: true });
+    if (!stageInitial) {
+      await assertArchiveFiles(targetDir, ['metadata.json', 'job.md', 'resume.tex', 'resume.pdf', names.pdfFilename]);
+      await preserveLegacyOwnership(this.config, names.folderSlug);
+      await fs.mkdir(targetDir, { recursive: true });
+    }
 
     const jobMdPath = path.join(targetDir, 'job.md');
     const texPath = path.join(targetDir, 'resume.tex');
@@ -1214,12 +1424,13 @@ export class TailorService {
       masterLatex,
       companyName,
       jobDescription,
-      userEvidence: input.userPrompt,
+      userEvidence: effectiveUserPrompt,
       privacy,
       skillDoc,
       systemPrompt,
       allowRepair: !authorizedEdit,
       experience: null,
+      checkRun,
       agent,
       sessionKey,
       model: input.model || '',
@@ -1233,7 +1444,54 @@ export class TailorService {
         ? [...protectedJobEvidence(masterLatex, { companyName, jobDescription }).values()].flat() : undefined,
     };
 
+    if (stageInitial) {
+      const stagingBuildDir = await fs.mkdtemp(path.join(os.tmpdir(), 'paint-it-black-stage-'));
+      try {
+        return await this.#withCompiledDraft({
+          ...compileOptions,
+          targetDir: stagingBuildDir,
+          texPath: path.join(stagingBuildDir, 'resume.tex'),
+        }, async (compiled) => {
+          if (untrustedCaller) {
+            assertContactHeaderUnchanged(masterLatex, compiled.tailoredLatex);
+          }
+          const pdfBytes = await fs.readFile(compiled.compileResult.pdfPath);
+          const pdfSha256 = crypto.createHash('sha256').update(pdfBytes).digest('hex');
+          return stageInitial({
+            jobId,
+            startedAt,
+            agentId: agent.id,
+            agentLabel: agent.label,
+            model: input.model || 'default',
+            masterFilename,
+            companyName,
+            jobTitle,
+            sourceUrl: input.sourceUrl || '',
+            jobDescription,
+            folderSlug: names.folderSlug,
+            pdfFilename: names.pdfFilename,
+            latex: compiled.tailoredLatex + '\n',
+            pdfBytes,
+            pdfSha256,
+            pageCount: compiled.compileResult.logSummary.pageCount,
+            pageTarget,
+            overfullHboxCount: compiled.compileResult.logSummary.overfullHbox.length,
+            matchedKeywords: Array.isArray(payload.matchedKeywords) ? payload.matchedKeywords : [],
+            missingKeywords: Array.isArray(payload.missingKeywords) ? payload.missingKeywords : [],
+            changeSummary: Array.isArray(payload.changeSummary) ? payload.changeSummary : [],
+            experience: compiled.experience || null,
+            ...(integrationMeta || {}),
+          });
+        });
+      } finally {
+        await fs.rm(stagingBuildDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
     const finish = async (compiled, buildTexPath) => {
+      if (untrustedCaller) {
+        assertContactHeaderUnchanged(masterLatex, compiled.tailoredLatex);
+      }
 
       const { compileResult, attempts, repairNotes, experience = null } = compiled;
       noteExperience(payload, experience);
@@ -1250,13 +1508,16 @@ export class TailorService {
         pdfPath: buildTexPath ? compileResult.pdfPath : namedPdfPath,
         meta: {
           createdAt: completedAt,
-          feedback: String(input.userPrompt || '').trim(),
+          feedback: String(effectiveUserPrompt).trim(),
           mode: 'initial',
           pageTarget,
           runId: input.runId,
           pageCount: compileResult.logSummary.pageCount,
           overfullHboxCount: compileResult.logSummary.overfullHbox.length,
           pdfFilename: names.pdfFilename,
+          companyName,
+          jobTitle,
+          jobDescription,
           matchedKeywords: payload.matchedKeywords,
           missingKeywords: payload.missingKeywords,
           changeSummary: payload.changeSummary,
@@ -1264,6 +1525,7 @@ export class TailorService {
           experience,
           impactGaps: Array.isArray(payload.impactGaps) ? payload.impactGaps : [],
           sourceUrl: input.sourceUrl || '',
+          ...(integrationMeta || {}),
         },
       });
 
@@ -1287,9 +1549,15 @@ export class TailorService {
         pdfPath: namedPdfPath,
         standardPdfPath: path.join(targetDir, 'resume.pdf'),
         pdfSizeBytes: compileResult.pdfSizeBytes,
+        pdfSha256: snapshot.pdfSha256,
+        snapshotPdfPath: snapshot.pdfPath,
+        snapshotTexPath: snapshot.texPath,
         pageCount: compileResult.logSummary.pageCount,
         pageTarget,
         ...(input.runId && { runId: input.runId }),
+        ...(integrationMeta?.integrationRunId && { integrationRunId: integrationMeta.integrationRunId }),
+        ...(integrationMeta?.cacheFingerprint && { cacheFingerprint: integrationMeta.cacheFingerprint }),
+        ...(integrationMeta?.approvalProvenance && { approvalProvenance: integrationMeta.approvalProvenance }),
         isOnePage: compileResult.logSummary.isOnePage,
         overfullHboxCount: compileResult.logSummary.overfullHbox.length,
         maxOverfullHboxPt: compileResult.logSummary.maxOverfullHboxPt,
@@ -1323,6 +1591,7 @@ export class TailorService {
             if (await fs.readFile(masterPath, 'utf8').catch(() => null) !== masterSource || await localPathStat(texPath)) {
               throw revisionConflict();
             }
+            await checkRun?.();
           });
         } catch (error) {
           await snapshot.rollback();
@@ -1503,6 +1772,12 @@ export class TailorService {
         if (await fs.readFile(masterPath, 'utf8').catch(() => null) !== masterSource) throw revisionConflict();
         const candidate = await stageCandidate({ baseVersion, baseFingerprint: reviewFingerprint(baseVersion, currentDraft),
           pageTarget, mode: 'regenerate', changeSummary: payload.changeSummary || [], evidenceHash: reviewFingerprint(0, masterSource),
+          matchedKeywords: Array.isArray(payload.matchedKeywords) ? payload.matchedKeywords : [],
+          missingKeywords: Array.isArray(payload.missingKeywords) ? payload.missingKeywords : [],
+          jobDescription,
+          sourceUrl: input.sourceUrl || existingMeta.sourceUrl || '',
+          companyName: existingMeta.companyName || '',
+          jobTitle: existingMeta.jobTitle || '',
           ...(payload.editOutcomes && { review: { outcomes: payload.editOutcomes } }),
           rendered: { latex: compiled.tailoredLatex + '\n', pdf: await fs.readFile(compiled.compileResult.pdfPath),
             logSummary: compiled.compileResult.logSummary, experience: compiled.experience || null },

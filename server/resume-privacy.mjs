@@ -8,6 +8,8 @@ const CONTACT_DEFINITIONS = /\\(?:newcommand|renewcommand|providecommand)\*?\s*\
 const PDF_AUTHOR = /\bpdfauthor\s*=\s*\{/gi;
 const EMAIL = /(?<![\p{L}\p{N}._%+@-])(?:[\p{L}\p{N}._%+&'-]|\\[_%&])+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/giu;
 const PHONE = /(?<![\p{L}\p{N}])(?:\+\d(?:[ .()-]*\d){6,14}|\(\d{2,4}\)[ .-]*\d{3,4}[ .-]*\d{3,4}|\d{3}[ .-]\d{3}[ .-]\d{4})(?![\p{L}\p{N}])/gu;
+// The integration API also receives plain, unformatted phone numbers in free text.
+const COMPACT_PHONE = /(?<!\d)\d{10,15}(?!\d)/g;
 const PROFILE = /(?:https?:\/\/)?(?:www\.)?(?:linkedin\.com\/(?:in|pub)\/[\p{L}\p{N}._%/-]+|github\.com\/[\p{L}\p{N}._-]+\/?(?![\p{L}\p{N}._/-]))/giu;
 const CONTACT_URL = /(?:https?:\/\/|www\.)[^\s{}<>\\|]+|(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,}\/[^\s{}<>\\|]+/giu;
 const STREET_ADDRESS = /\b\d{1,6}\s+(?:[\p{L}\p{N}.'’-]+\s+){1,5}(?:street|st\.?|avenue|ave\.?|road|rd\.?|drive|dr\.?|lane|ln\.?|boulevard|blvd\.?|court|ct\.?|way)\b/giu;
@@ -199,6 +201,88 @@ function privateDocument(source) {
     source, clean, header: headerRange(clean, structure, sections), fields: contactValues(clean, structure),
     privateSections: privateSections(structure, sections),
   };
+}
+
+function normalizeContactSignature(value) {
+  return String(value ?? '').replace(/\r\n/g, '\n');
+}
+
+export function assertContactHeaderUnchanged(masterTex, candidateTex) {
+  const masterDoc = privateDocument(String(masterTex ?? ''));
+  const candidateDoc = privateDocument(String(candidateTex ?? ''));
+  const masterHeader = normalizeContactSignature(masterDoc.header?.value ?? '');
+  const candidateHeader = normalizeContactSignature(candidateDoc.header?.value ?? '');
+  const masterFields = masterDoc.fields.map(({ kind, value }) => `${kind || ''}:${normalizeContactSignature(value)}`);
+  const candidateFields = candidateDoc.fields.map(({ kind, value }) => `${kind || ''}:${normalizeContactSignature(value)}`);
+  const masterPrivate = masterDoc.privateSections.map(({ start, end }) => normalizeContactSignature(masterDoc.clean.slice(start, end)));
+  const candidatePrivate = candidateDoc.privateSections.map(({ start, end }) => normalizeContactSignature(candidateDoc.clean.slice(start, end)));
+
+  const fieldsMatch = masterFields.length === candidateFields.length &&
+    masterFields.every((entry, idx) => entry === candidateFields[idx]);
+  const privateMatch = masterPrivate.length === candidatePrivate.length &&
+    masterPrivate.every((entry, idx) => entry === candidatePrivate[idx]);
+
+  if (masterHeader !== candidateHeader || !fieldsMatch || !privateMatch) {
+    throw Object.assign(
+      new Error('Generated resume altered protected contact details.'),
+      { code: 'CONTACT_HEADER_MUTATION_BLOCKED', statusCode: 422 },
+    );
+  }
+}
+
+export function extractContactInfo(latexSource) {
+  const doc = privateDocument(String(latexSource ?? ''));
+  const names = new Set();
+  const emails = new Set();
+  const phones = new Set();
+  const profiles = new Set();
+  const urls = new Set();
+  const scan = (plain) => {
+    for (const match of plain.matchAll(EMAIL)) emails.add(match[0].replace(/[.,;]+$/, ''));
+    for (const match of plain.matchAll(PHONE)) phones.add(match[0].replace(/[.,;]+$/, ''));
+    for (const match of plain.replace(PHONE, '').matchAll(COMPACT_PHONE)) phones.add(match[0]);
+    for (const match of plain.matchAll(PROFILE)) profiles.add(match[0].replace(/[.,;]+$/, ''));
+    for (const match of plain.matchAll(CONTACT_URL)) urls.add(match[0].replace(/[.,;]+$/, ''));
+  };
+  if (doc.header?.value) {
+    for (const name of headerNames(doc.header.value)) names.add(name);
+    scan(plainLatexText(doc.header.value));
+  }
+  for (const { kind, value, fullName, start } of doc.fields) {
+    // A referee's \email or \phone is never the applicant's contact.
+    if (doc.privateSections.some((section) => section.replacement.includes(REFERENCES_MARKER) &&
+        start >= section.start && start < section.end)) continue;
+    const plain = plainLatexText(fullName || value);
+    if (!plain) continue;
+    if (kind === 'name' || kind === 'author') names.add(plain);
+    scan(plain);
+  }
+  return {
+    names: [...names],
+    emails: [...emails],
+    phones: [...phones],
+    profiles: [...profiles],
+    urls: [...urls],
+  };
+}
+
+function maskApplicationText(privacy, value) {
+  return privacy.sanitizeText(value)
+    .replace(/PBPRIVATE\d+END/g, '[REDACTED]')
+    .replace(COMPACT_PHONE, '[REDACTED]');
+}
+
+export function createApplicationContextPrivacy(versionTex) {
+  const privacy = createResumePrivacy(versionTex);
+  // Project while the header and reference section boundaries are still available.
+  // Never send the private placeholders used internally for reversible model edits.
+  const projectedLatex = privacy.projectLatex(versionTex)
+    .replaceAll(HEADER_MARKER, '').replaceAll(REFERENCES_MARKER, '');
+  return { projectedLatex, mask: (value) => maskApplicationText(privacy, value) };
+}
+
+export function maskContactText(value, ...latexSources) {
+  return maskApplicationText(createResumePrivacy(...latexSources), value);
 }
 
 const HEADER_LABEL = /^(?:résumé|resume|cv|curriculum vitae|contact(?: details| information)?|personal details)\s*:?$/iu;

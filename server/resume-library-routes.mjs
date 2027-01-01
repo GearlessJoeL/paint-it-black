@@ -445,14 +445,18 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
   }
 
   async function inWorkspace(resumeId, task) {
-    if (mutatingLibrary) fail(409, 'Wait for the resume library operation to finish.');
+    if (mutatingLibrary) {
+      throw Object.assign(new Error('Wait for the resume library operation to finish.'), { statusCode: 409, code: 'WORKSPACE_BUSY' });
+    }
     pendingJobs += 1;
     let workspace;
     let reserved = false;
     try {
       const item = resumeId ? await library.lookup(resumeId) : null;
       workspace = item?.workspace || await fs.realpath(config.resumeRepoDir).catch(() => path.resolve(config.resumeRepoDir));
-      if (activeWorkspaces.has(workspace)) fail(409, 'A resume operation is already running in this workspace.');
+      if (activeWorkspaces.has(workspace)) {
+        throw Object.assign(new Error('A resume operation is already running in this workspace.'), { statusCode: 409, code: 'WORKSPACE_BUSY' });
+      }
       activeWorkspaces.add(workspace);
       reserved = true;
       return await task(item, workspace);
@@ -571,7 +575,15 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
         const result = await tailor.saveManualRevision({ folderSlug: item.folderSlug, masterFilename: item.masterFilename,
           base, rendered: { ...reviewStore.rendered(entry), changeSummary: entry.changeSummary }, checkExperience,
           candidateId, pageTarget: body.pageTarget ?? (entry.mode === 'manual' ? existing?.pageTarget : entry.pageTarget), mode: entry.mode,
-          retainedReview: { editOutcomes: entry.review?.outcomes } });
+          retainedReview: {
+            editOutcomes: entry.review?.outcomes,
+            ...(Array.isArray(entry.matchedKeywords) && { matchedKeywords: entry.matchedKeywords }),
+            ...(Array.isArray(entry.missingKeywords) && { missingKeywords: entry.missingKeywords }),
+            ...(entry.jobDescription && { jobDescription: entry.jobDescription }),
+            ...(entry.sourceUrl && { sourceUrl: entry.sourceUrl }),
+            ...(entry.companyName && { companyName: entry.companyName }),
+            ...(entry.jobTitle && { jobTitle: entry.jobTitle }),
+          } });
         await remove().catch(() => {});
         const draft = presentDraft(result, workspace);
         return { candidate: null, draft, revision: draft.revisions.find(({ version }) => version === draft.activeVersion) };
@@ -688,6 +700,7 @@ export function createResumeLibraryRoutes({ config, registry, service, experienc
   }
 
   return { handle, runJob, recoverRunResult, confirmPendingEdit, previewPendingEdit, discardPendingEdit: discardPendingEditRoute, readExperienceMaster, probeEditor: editor.probe, disposeEditor: editor.dispose, withLibraryMutation: exclusive,
+    library, inWorkspace, scopedService, openAsset,
     importResume: (body) => exclusive(() => importResume(body)),
     restoreRevision: (slug, version) => exclusive(() => service.restoreRevision(slug, version)) };
 }
