@@ -269,7 +269,7 @@ export function createIntegrationFacade({ config, registry, service, experienceL
     });
   }
 
-  async function resolveBackend(policy, requestedAgentId, statuses) {
+  async function resolveBackend(policy, { requestedAgentId, model = policy.defaultModel, health } = {}) {
     const allowed = allowedBackends(policy);
     // Only the direct adapter can verify Ollama and the selected model on-device.
     const selected = requestedAgentId || policy.defaultAgentId ||
@@ -281,11 +281,27 @@ export function createIntegrationFacade({ config, registry, service, experienceL
       if (!registry.get(selected)) {
         throw integrationError('The selected backend is unavailable.', 'BACKEND_UNAVAILABLE', 503);
       }
-      return selected;
+      // Explicit submissions can still use a manually configured model on a
+      // server without discovery. Health and automatic selection require proof.
+      if (!health) return { agentId: selected };
     }
-    const agents = statuses ?? await registry.checkAllStatuses({ agentIds: allowed });
-    const ready = agents.find((item) => allowed.includes(item.id) && item.installed && item.authenticated);
-    if (ready) return ready.id;
+    const agents = health?.agents ?? await registry.checkAllStatuses({ agentIds: allowed });
+    for (const agent of agents) {
+      if (!agent.installed || !allowed.includes(agent.id) || (selected && agent.id !== selected)) continue;
+      let available = agent.authenticated;
+      if (agent.id === 'api') {
+        const api = registry.get('api');
+        if (policy.inferencePolicy === 'local-only') {
+          if (!health?.inferenceRouting?.onDeviceVerified) continue;
+          available = true;
+        }
+        if (api?.checkHeadlessAvailability) {
+          available = await api.checkHeadlessAvailability({ model, inferencePolicy: policy.inferencePolicy });
+        }
+      }
+      if (available) return { agentId: agent.id, available: true };
+    }
+    if (selected) return { agentId: selected, available: false };
     throw integrationError('No allowed headless AI backend is configured.', 'NO_HEADLESS_BACKEND_CONFIGURED', 503);
   }
 
@@ -919,7 +935,7 @@ export function createIntegrationFacade({ config, registry, service, experienceL
     const policy = assertEnabled();
     const parsed = validateTailorBody(body, policy, idempotencyKeyHeader);
     const binding = await resolveWorkspaceAndMaster({ resumeId: parsed.resumeId, masterResume: parsed.masterResume });
-    const agentId = await resolveBackend(policy, parsed.requestedAgentId);
+    const { agentId } = await resolveBackend(policy, { requestedAgentId: parsed.requestedAgentId, model: parsed.model });
     const cacheFingerprint = computeCacheFingerprint({
       ...parsed,
       masterId: binding.masterId,
@@ -943,8 +959,12 @@ export function createIntegrationFacade({ config, registry, service, experienceL
     const run = parsed.idempotencyKey
       ? await store.reserveIdempotency({ tokenId, key: parsed.idempotencyKey, requestHash, runId: candidateRunId }, admit)
       : await admit();
+    // A new submission and a replay can both return 202. Callers cancelling
+    // their own request must be able to distinguish the two without a race.
+    const submission = (body) => parsed.idempotencyKey
+      ? { ...body, idempotencyReplayed: run.runId !== candidateRunId } : body;
     if (run.runId === candidateRunId && (run.cached || !parsed.wait)) {
-      return { statusCode: run.cached ? 200 : 202, body: formatRunForCaller(run, authContext.scopes) };
+      return { statusCode: run.cached ? 200 : 202, body: submission(formatRunForCaller(run, authContext.scopes)) };
     }
 
     const completion = runCompletions.get(run.runId);
@@ -952,7 +972,7 @@ export function createIntegrationFacade({ config, registry, service, experienceL
     // Replays and synchronous completions get the same integrity checks as polling.
     const latest = await getRun(run.runId, authContext);
     const statusCode = ['queued', 'running'].includes(latest.state) ? 202 : latest.state === 'failed' ? 422 : 200;
-    return { statusCode, body: latest };
+    return { statusCode, body: submission(latest) };
   }
 
   async function admitTailorRun({ candidateRunId, tokenId, parsed, policy, binding, agentId, cacheFingerprint, requestHash }) {
@@ -1238,11 +1258,7 @@ export function createIntegrationFacade({ config, registry, service, experienceL
   async function getHealth() {
     const policy = assertEnabled();
     const health = await service.getHealth({ inferencePolicy: policy.inferencePolicy });
-    const agentId = await resolveBackend(policy, '', health.agents).catch(() => null);
-    const status = health.agents.find((agent) => agent.id === agentId);
-    const available = policy.inferencePolicy === 'local-only'
-      ? agentId === 'api' && health.inferenceRouting.onDeviceVerified
-      : status?.installed && status.authenticated;
+    const defaultBackend = await resolveBackend(policy, { health }).catch(() => ({ agentId: null, available: false }));
     return {
       ok: true,
       apiVersion: 'v1',
@@ -1253,7 +1269,7 @@ export function createIntegrationFacade({ config, registry, service, experienceL
       defaultApprovalMode: policy.defaultApprovalMode,
       allowUnattendedAuto: policy.allowUnattendedAuto,
       allowContactRead: policy.allowContactRead,
-      defaultBackend: { agentId, available: Boolean(available) },
+      defaultBackend,
       queue: { ...queueStats(), maxDepth: policy.maxQueueDepth },
     };
   }
